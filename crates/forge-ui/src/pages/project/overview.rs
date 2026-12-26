@@ -40,8 +40,7 @@ use crate::common::bug_read::{
 use crate::common::dialogs::{
     CommitDetailDialogState, CommitDialogHost, DetailLinkAction, DocFile, DocSequenceState,
     TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
-    doc_failure_parts, doc_path_of, doc_sequence_dialog, doc_size_label, doc_updated_label,
-    read_doc_file, transition_dialog,
+    doc_failure_parts, doc_path_of, doc_sequence_dialog, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
@@ -55,6 +54,7 @@ use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KernelOverview, KpiCounts, LoadFailure,
     OverviewReadSource, TimelineRow, WorkerDetailView,
 };
+use crate::studio_read::{doc_size_label, doc_updated_label, read_doc_file};
 
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
@@ -1239,7 +1239,12 @@ impl OverviewPage {
         cx.spawn(async move |page, cx| {
             let files = task.await;
             let _ = page.update_in(cx, |_, window, cx| {
-                let state = DocSequenceState::new(files, |_, _, _| (), cx);
+                let state = DocSequenceState::new(
+                    files,
+                    |_, _, _| (),
+                    crate::studio_read::decode_image_file,
+                    cx,
+                );
                 window.open_dialog(cx, move |_, window, cx| {
                     doc_sequence_dialog(&state, window, cx)
                 });

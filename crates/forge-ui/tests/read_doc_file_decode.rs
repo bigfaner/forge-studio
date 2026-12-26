@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use forge_ui::pages::project::spec_detail::docs::{DocReadFailure, read_doc_file};
+use forge_ui::studio_read::{DocReadFailure, read_doc_file};
 
 fn join_rel(root: &Path, segments: &[&str]) -> PathBuf {
     let mut path = root.to_path_buf();

@@ -40,9 +40,9 @@ use forge_task::transition::{TransitionInput, transition_human};
 use crate::common::bug_read::BugDetailReader;
 pub(crate) use crate::common::bug_read::report_degraded;
 pub use crate::common::bug_read::{ReadDiagSink, TaskDetailReader};
-use crate::common::dialogs::{
-    CommitReadDeps, DocFile, doc_failure_parts, doc_path_of, doc_size_label, doc_updated_label,
-    read_doc_file,
+use crate::common::dialogs::{CommitReadDeps, classify_io_error, decode_doc_text};
+pub use crate::common::dialogs::{
+    DocFile, DocReadFailure, doc_failure_parts, doc_path_of, doc_rel_display,
 };
 use crate::common::widgets::is_image_artifact;
 use crate::project_list::ProjectRow;
@@ -566,6 +566,93 @@ fn doc_file_label(rel: &Path) -> SharedString {
         || rel.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     ))
+}
+
+#[must_use]
+pub fn doc_size_label(path: &Path) -> String {
+    std::fs::metadata(path).map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()))
+}
+
+#[must_use]
+pub fn doc_updated_label(path: &Path) -> Option<String> {
+    std::fs::metadata(path).ok()?.modified().ok().map(|time| {
+        chrono::DateTime::<chrono::Local>::from(time)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    })
+}
+
+pub fn read_doc_file(
+    root: &Path,
+    rel_path: &str,
+) -> Result<(String, PathBuf, String, String, Option<String>), DocReadFailure> {
+    let path = doc_path_of(root, rel_path);
+    let bytes = std::fs::read(&path).map_err(|error| classify_io_error(&error))?;
+    let markdown = decode_doc_text(&bytes)?;
+    let name = path.file_name().map_or_else(
+        || rel_path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let size = std::fs::metadata(&path)
+        .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
+    let updated = doc_updated_label(&path);
+    Ok((name, path, markdown, size, updated))
+}
+
+pub fn doc_dir_files(dir: &Path, rel: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    let mut markdowns = Vec::new();
+    for entry in entries.flatten() {
+        let child_rel = rel.join(entry.file_name());
+        if entry.path().is_dir() {
+            subdirs.push((entry.path(), child_rel));
+        } else if entry
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        {
+            markdowns.push(child_rel);
+        }
+    }
+    markdowns.sort_by_key(|rel| rel.file_name().map(std::ffi::OsStr::to_os_string));
+    files.extend(markdowns);
+    subdirs.sort_by(|a, b| a.1.file_name().cmp(&b.1.file_name()));
+    for (path, child_rel) in subdirs {
+        doc_dir_files(&path, &child_rel, files);
+    }
+}
+
+#[must_use]
+pub fn spec_dir_doc_files(root: &Path, slug: &str) -> Vec<DocFile> {
+    let spec_dir = root.join(".forge").join("specs").join(slug);
+    let mut rels: Vec<PathBuf> = Vec::new();
+    doc_dir_files(&spec_dir, Path::new(""), &mut rels);
+    if let Some(spec_ix) = rels
+        .iter()
+        .position(|rel| rel.file_name().is_some_and(|name| name == "spec.md"))
+    {
+        let spec = rels.remove(spec_ix);
+        rels.insert(0, spec);
+    }
+    rels.iter()
+        .map(|rel| {
+            let rel_str = rel.to_string_lossy().into_owned();
+            let (name, path, markdown, size, updated) = read_doc_file(&spec_dir, &rel_str)
+                .unwrap_or_else(|failure| doc_failure_parts(&spec_dir, &rel_str, failure));
+            DocFile {
+                name: SharedString::from(name),
+                path,
+                markdown: SharedString::from(markdown),
+                kind: SharedString::from("文档"),
+                updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
+                size: SharedString::from(size),
+                related: Vec::new(),
+            }
+        })
+        .collect()
 }
 
 #[must_use]

@@ -822,12 +822,17 @@ impl RoadmapXrayPage {
     /// Spec 摘要弹窗「查看文档」pill → 规格目录文档序列弹窗（spec.md 在前）。
     fn open_spec_docs(&self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         let files =
-            crate::common::dialogs::spec_dir_doc_files(&decision_doc_root(&self.project_key), slug);
+            crate::studio_read::spec_dir_doc_files(&decision_doc_root(&self.project_key), slug);
         if files.is_empty() {
             window.push_notification(Notification::info("该规格暂无文档"), cx);
             return;
         }
-        let state = crate::common::dialogs::DocSequenceState::new(files, |_, _, _| (), cx);
+        let state = crate::common::dialogs::DocSequenceState::new(
+            files,
+            |_, _, _| (),
+            crate::studio_read::decode_image_file,
+            cx,
+        );
         window.open_dialog(cx, move |_, window, cx| {
             crate::common::dialogs::doc_sequence_dialog(&state, window, cx)
         });

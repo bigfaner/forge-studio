@@ -38,6 +38,7 @@ use gpui_kit::{
 /// 可注入的「打开所属文件夹」opener（裁决 23：UI 档只发请求，不真开）。
 /// 回调只在主线程触发，不要求 Send/Sync。
 pub type FolderOpener = Arc<dyn Fn(&Path, &mut Window, &mut App) + 'static>;
+pub type ImageDecoder = Arc<dyn Fn(&Path) -> Option<Arc<Image>> + 'static>;
 
 /// 单个文档条目：文件、元信息与 markdown 正文（图片引用走 `![…](路径)` 语法）。
 #[derive(Debug)]
@@ -117,6 +118,7 @@ pub struct DocSequenceState {
     decode_count: usize,
     zoomed: Option<usize>,
     opener: FolderOpener,
+    image_decoder: ImageDecoder,
     last_folder_request: Option<PathBuf>,
     /// ←/→ 翻页的按键接收焦点：弹窗内容容器持焦，按键沿焦点路径冒泡到此。
     focus: FocusHandle,
@@ -193,7 +195,7 @@ pub enum DocReadFailure {
     ReadDenied,
 }
 
-fn classify_io_error(error: &std::io::Error) -> DocReadFailure {
+pub(crate) fn classify_io_error(error: &std::io::Error) -> DocReadFailure {
     match error.kind() {
         std::io::ErrorKind::NotFound => DocReadFailure::NotFound,
         _ => DocReadFailure::ReadDenied,
@@ -218,7 +220,7 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, DocReadFail
     String::from_utf16(&units).map_err(|_| DocReadFailure::UnsupportedEncoding)
 }
 
-fn decode_doc_text(bytes: &[u8]) -> Result<String, DocReadFailure> {
+pub(crate) fn decode_doc_text(bytes: &[u8]) -> Result<String, DocReadFailure> {
     match bytes {
         [0xFF, 0xFE, rest @ ..] => decode_utf16(rest, true),
         [0xFE, 0xFF, rest @ ..] => decode_utf16(rest, false),
@@ -236,12 +238,6 @@ pub fn doc_path_of(root: &Path, rel_path: &str) -> PathBuf {
         })
 }
 
-/// 大小显示：文件字节数；元数据不可得落「—」占位（无值才占位）。
-#[must_use]
-pub fn doc_size_label(path: &Path) -> String {
-    std::fs::metadata(path).map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()))
-}
-
 #[must_use]
 pub fn doc_rel_display(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
@@ -257,17 +253,6 @@ fn doc_failure_text(root: &Path, rel_path: &str, failure: DocReadFailure) -> Str
         DocReadFailure::UnsupportedEncoding => format!("文档编码不支持，无法预览：{rel}"),
         DocReadFailure::ReadDenied => format!("文档读取被拒：{rel}"),
     }
-}
-
-/// 更新时间显示：文件 mtime → 本地短格式（同 `labels::time_label` 口径）；
-/// 元数据不可得返回 None（弹窗元信息行按无值处理）。
-#[must_use]
-pub fn doc_updated_label(path: &Path) -> Option<String> {
-    std::fs::metadata(path).ok()?.modified().ok().map(|time| {
-        chrono::DateTime::<chrono::Local>::from(time)
-            .format("%Y-%m-%d %H:%M")
-            .to_string()
-    })
 }
 
 /// 缺失走「文档未找到」占位——空数据与读失败可区分（走查复用同一装配入口）。
@@ -291,82 +276,6 @@ pub fn doc_failure_parts(
     )
 }
 
-/// 读失败按 `DocReadFailure` 分类上抛，不吞错；正文支持 BOM UTF-16 LE/BE 解码。
-pub fn read_doc_file(
-    root: &Path,
-    rel_path: &str,
-) -> Result<(String, PathBuf, String, String, Option<String>), DocReadFailure> {
-    let path = doc_path_of(root, rel_path);
-    let bytes = std::fs::read(&path).map_err(|error| classify_io_error(&error))?;
-    let markdown = decode_doc_text(&bytes)?;
-    let name = path.file_name().map_or_else(
-        || rel_path.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let size = std::fs::metadata(&path)
-        .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
-    let updated = doc_updated_label(&path);
-    Ok((name, path, markdown, size, updated))
-}
-
-fn doc_dir_files(dir: &Path, rel: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut subdirs = Vec::new();
-    let mut markdowns = Vec::new();
-    for entry in entries.flatten() {
-        let child_rel = rel.join(entry.file_name());
-        if entry.path().is_dir() {
-            subdirs.push((entry.path(), child_rel));
-        } else if entry
-            .path()
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        {
-            markdowns.push(child_rel);
-        }
-    }
-    markdowns.sort_by_key(|rel| rel.file_name().map(std::ffi::OsStr::to_os_string));
-    files.extend(markdowns);
-    subdirs.sort_by(|a, b| a.1.file_name().cmp(&b.1.file_name()));
-    for (path, child_rel) in subdirs {
-        doc_dir_files(&path, &child_rel, files);
-    }
-}
-
-/// 规格目录 markdown 文档 → 序列条目（spec.md 在前，其余按目录深度优先）。
-/// 读失败按分类落占位文案；无文档返回空序列（调用方给「暂无文档」反馈）。
-#[must_use]
-pub fn spec_dir_doc_files(root: &Path, slug: &str) -> Vec<DocFile> {
-    let spec_dir = root.join(".forge").join("specs").join(slug);
-    let mut rels: Vec<PathBuf> = Vec::new();
-    doc_dir_files(&spec_dir, Path::new(""), &mut rels);
-    if let Some(spec_ix) = rels
-        .iter()
-        .position(|rel| rel.file_name().is_some_and(|name| name == "spec.md"))
-    {
-        let spec = rels.remove(spec_ix);
-        rels.insert(0, spec);
-    }
-    rels.iter()
-        .map(|rel| {
-            let rel_str = rel.to_string_lossy().into_owned();
-            let (name, path, markdown, size, updated) = read_doc_file(&spec_dir, &rel_str)
-                .unwrap_or_else(|failure| doc_failure_parts(&spec_dir, &rel_str, failure));
-            DocFile {
-                name: SharedString::from(name),
-                path,
-                markdown: SharedString::from(markdown),
-                kind: SharedString::from("文档"),
-                updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
-                size: SharedString::from(size),
-                related: Vec::new(),
-            }
-        })
-        .collect()
-}
-
 /// 当前页图片槽：已解码复用 `Arc<Image>`（LRU 命中零拷贝），失败落 None。
 pub type ImageSlot = Option<Arc<Image>>;
 
@@ -375,6 +284,7 @@ impl DocSequenceState {
     pub fn new(
         files: Vec<DocFile>,
         opener: impl Fn(&Path, &mut Window, &mut App) + 'static,
+        image_decoder: impl Fn(&Path) -> Option<Arc<Image>> + 'static,
         cx: &mut App,
     ) -> Entity<Self> {
         let first = files
@@ -390,6 +300,7 @@ impl DocSequenceState {
             decode_count: 0,
             zoomed: None,
             opener: Arc::new(opener),
+            image_decoder: Arc::new(image_decoder),
             last_folder_request: None,
             focus: cx.focus_handle(),
             focus_seeded: false,
@@ -495,10 +406,8 @@ impl DocSequenceState {
         if let Some(image) = self.images.get(path) {
             return Some(image);
         }
-        let bytes = std::fs::read(path).ok()?;
-        let format = crate::common::widgets::image_format(path)?;
+        let image = (self.image_decoder)(path)?;
         self.decode_count += 1;
-        let image = Arc::new(Image::from_bytes(format, bytes));
         self.images.put(path.to_path_buf(), Arc::clone(&image));
         Some(image)
     }
@@ -2643,7 +2552,7 @@ mod tests {
 
         let window = setup_dialog_window(cx, 1280., 800.);
         cx.update_window(window.into(), |_, window, cx| {
-            let state = DocSequenceState::new(Vec::new(), |_, _, _| {}, cx);
+            let state = DocSequenceState::new(Vec::new(), |_, _, _| {}, |_| None, cx);
             state.update(cx, |dialog, cx| {
                 assert_eq!(dialog.current_image_slots().len(), 0);
                 dialog.open_containing_folder(window, cx);
@@ -2975,6 +2884,7 @@ mod tests {
                     related: Vec::new(),
                 }],
                 |_, _, _| {},
+                |_| None,
                 cx,
             );
             window.open_dialog(cx, move |_, window, cx| {

@@ -280,6 +280,7 @@ fn doc_dialog_scenario() -> Scenario {
                     move |dir: &Path, _, _| {
                         *requested_cell.borrow_mut() = Some(dir.to_path_buf());
                     },
+                    forge_ui::studio_read::decode_image_file,
                     cx,
                 );
                 let open_state = state.clone();
@@ -465,7 +466,12 @@ fn doc_dialog_single_scenario() -> Scenario {
                     "overview",
                     "# 单文件文档\n\n正文。\n",
                 )];
-                let state = DocSequenceState::new(files, |_, _, _| (), cx);
+                let state = DocSequenceState::new(
+                    files,
+                    |_, _, _| (),
+                    forge_ui::studio_read::decode_image_file,
+                    cx,
+                );
                 let open_state = state.clone();
                 window.open_dialog(cx, move |_, window, cx| {
                     doc_sequence_dialog(&open_state, window, cx)
@@ -1042,11 +1048,9 @@ const UTF16_MARK: &str = "DOC-UTF16-MARK-正文片段";
 fn production_doc_file(root: &Path, rel: &Path) -> forge_ui::common::dialogs::DocFile {
     let rel_str = rel.to_string_lossy().into_owned();
     let (name, path, markdown, size, updated) =
-        forge_ui::pages::project::spec_detail::docs::read_doc_file(root, &rel_str).unwrap_or_else(
-            |failure| {
-                forge_ui::pages::project::spec_detail::docs::doc_failure_parts(root, &rel_str, failure)
-            },
-        );
+        forge_ui::studio_read::read_doc_file(root, &rel_str).unwrap_or_else(|failure| {
+            forge_ui::studio_read::doc_failure_parts(root, &rel_str, failure)
+        });
     forge_ui::common::dialogs::DocFile {
         name: SharedString::from(name),
         path,
@@ -1124,6 +1128,7 @@ fn failure_case_steps(
                 let state = forge_ui::common::dialogs::DocSequenceState::new(
                     vec![production_doc_file(&root, &rel_for_open)],
                     |_, _, _| (),
+                    forge_ui::studio_read::decode_image_file,
                     cx,
                 );
                 let open_state = state.clone();
@@ -1230,7 +1235,12 @@ fn dialog_drag_resize_scenario() -> Scenario {
                     "overview",
                     "# 拖动走查文档\n\n正文。\n",
                 )];
-                let state = DocSequenceState::new(files, |_, _, _| (), cx);
+                let state = DocSequenceState::new(
+                    files,
+                    |_, _, _| (),
+                    forge_ui::studio_read::decode_image_file,
+                    cx,
+                );
                 let open_state = state.clone();
                 window.open_dialog(cx, move |_, window, cx| {
                     doc_sequence_dialog(&open_state, window, cx)

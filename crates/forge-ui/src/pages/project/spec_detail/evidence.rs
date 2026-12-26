@@ -70,7 +70,12 @@ impl SpecDetailPage {
                 .position(|file| file.path == clicked)
                 .unwrap_or(0);
             let _ = page.update_in(cx, |page, window, cx| {
-                let state = DocSequenceState::new(std::mem::take(&mut files), folder_opener(), cx);
+                let state = DocSequenceState::new(
+                    std::mem::take(&mut files),
+                    folder_opener(),
+                    crate::studio_read::decode_image_file,
+                    cx,
+                );
                 state.update(cx, |docs, cx| docs.start_at(start, cx));
                 page.evidence_docs = Some(state.clone());
                 window.open_dialog(cx, move |_, window, cx| {

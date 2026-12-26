@@ -2,11 +2,10 @@ use std::path::Path;
 
 use super::helpers::folder_opener;
 use super::*;
-pub use crate::common::dialogs::{
-    DocReadFailure, doc_failure_parts, doc_path_of, doc_rel_display, doc_size_label,
-    doc_updated_label, read_doc_file,
+pub use crate::common::dialogs::{DocReadFailure, doc_failure_parts, doc_path_of, doc_rel_display};
+pub use crate::studio_read::{
+    DocTreeRow, doc_size_label, doc_tree_rows, doc_updated_label, read_doc_file,
 };
-pub use crate::studio_read::{DocTreeRow, doc_tree_rows};
 
 /// 序列只来自读模型 `goals[].acs[].tasks[].artifacts`，装配期不取结算。
 #[must_use]
@@ -95,7 +94,12 @@ impl SpecDetailPage {
         cx.spawn(async move |this, cx| {
             let file = task.await;
             this.update_in(cx, |page, window, cx| {
-                let state = DocSequenceState::new(vec![file], folder_opener(), cx);
+                let state = DocSequenceState::new(
+                    vec![file],
+                    folder_opener(),
+                    crate::studio_read::decode_image_file,
+                    cx,
+                );
                 page.ins_doc = Some(state.clone());
                 window.open_dialog(cx, move |_, window, cx| {
                     doc_sequence_dialog(&state, window, cx)
