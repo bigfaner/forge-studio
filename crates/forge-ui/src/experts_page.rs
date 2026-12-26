@@ -618,7 +618,13 @@ fn pick_agent_action(
 impl ExpertsPage {
     fn render_toolbar(&mut self, view: ExpertView, cx: &mut Context<Self>) -> AnyElement {
         let leading = (view == ExpertView::AgentRender).then(|| {
-            widgets::agent_select(cx, &self.agent_select, "experts-agent-select").into_any_element()
+            widgets::agent_select(
+                cx,
+                &self.agent_select,
+                "experts-agent-select",
+                &catalog::agent_display_names(),
+            )
+            .into_any_element()
         });
         widgets::view_toolbar(
             cx,
@@ -2159,25 +2165,25 @@ impl ExpertsPage {
         let page = cx.entity().downgrade();
         let page_edit = page.clone();
         let open_edit: std::rc::Rc<widgets::DetailAction> =
-            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            std::rc::Rc::new(move |name: &str, window, cx| {
                 let _ = page_edit.upgrade().map(|page| {
-                    page.update(cx, |page, cx| page.begin_existing(&entry.name, window, cx));
+                    page.update(cx, |page, cx| page.begin_existing(name, window, cx));
                 });
             });
         let page_delete = page.clone();
         let open_delete: std::rc::Rc<widgets::DetailAction> =
-            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            std::rc::Rc::new(move |name: &str, window, cx| {
                 let _ = page_delete.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
-                        page.open_delete_dialog(&entry.name, window, cx);
+                        page.open_delete_dialog(name, window, cx);
                     });
                 });
             });
         let open_install: std::rc::Rc<widgets::DetailAction> =
-            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            std::rc::Rc::new(move |name: &str, window, cx| {
                 let _ = page.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
-                        page.open_install_dialog(&entry.name, window, cx);
+                        page.open_install_dialog(name, window, cx);
                     });
                 });
             });
@@ -2189,7 +2195,9 @@ impl ExpertsPage {
         let head = widgets::detail_head(
             cx,
             "expert",
-            &entry,
+            &entry.name,
+            entry.origin == catalog::Origin::Builtin,
+            entry.enabled,
             busy,
             !catalog::pending_uninstall_agents(&entry).is_empty(),
             badges,
@@ -3222,9 +3230,9 @@ mod tests {
         page: &gpui_kit::WeakEntity<ExpertsPage>,
     ) -> std::rc::Rc<widgets::DetailAction> {
         let page = page.clone();
-        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+        std::rc::Rc::new(move |name: &str, window, cx| {
             let _ = page.upgrade().map(|page| {
-                page.update(cx, |page, cx| page.begin_existing(&entry.name, window, cx));
+                page.update(cx, |page, cx| page.begin_existing(name, window, cx));
             });
         })
     }
@@ -3233,10 +3241,10 @@ mod tests {
         page: &gpui_kit::WeakEntity<ExpertsPage>,
     ) -> std::rc::Rc<widgets::DetailAction> {
         let page = page.clone();
-        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+        std::rc::Rc::new(move |name: &str, window, cx| {
             let _ = page.upgrade().map(|page| {
                 page.update(cx, |page, cx| {
-                    page.open_install_dialog(&entry.name, window, cx);
+                    page.open_install_dialog(name, window, cx);
                 });
             });
         })
@@ -3250,7 +3258,9 @@ mod tests {
             widgets::detail_head(
                 cx,
                 "expert",
-                &self.entry,
+                &self.entry.name,
+                self.entry.origin == catalog::Origin::Builtin,
+                self.entry.enabled,
                 false,
                 false,
                 badges,

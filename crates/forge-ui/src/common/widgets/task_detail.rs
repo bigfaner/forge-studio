@@ -26,8 +26,8 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::common::bug_read::{ReadDiagSink, TaskDetailReader, report_degraded};
 use crate::common::widgets::{PillVariant, markdown_block, pill, pill_preset, tier_chip};
-use crate::studio_read::{ReadDiagSink, SharedReader};
 
 /// 任务详情弹窗 state：点开时按需读 1 次，同任务（slug/local_id）缓存命中不重拉。
 #[derive(Debug, Default)]
@@ -41,7 +41,7 @@ impl TaskDialogState {
     /// 装载任务详情卡：缓存命中直接返回；未命中经读面取一次后入缓存。
     pub fn load(
         &mut self,
-        reader: &SharedReader,
+        reader: &dyn TaskDetailReader,
         slug: &str,
         local_id: &str,
         sink: &ReadDiagSink,
@@ -59,13 +59,7 @@ impl TaskDialogState {
                 Some(card)
             }
             Err(failure) => {
-                crate::studio_read::report_degraded(
-                    sink,
-                    "task_dialog",
-                    slug,
-                    failure.code,
-                    &failure.detail,
-                );
+                report_degraded(sink, "task_dialog", slug, failure.code, &failure.detail);
                 None
             }
         }

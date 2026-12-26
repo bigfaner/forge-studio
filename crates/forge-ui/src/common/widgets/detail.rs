@@ -17,21 +17,21 @@ use super::tag::{
     status_pills, status_word,
 };
 use super::text::{mono_text_block, mono_text_lines};
-use crate::catalog::{Entry, Origin};
 
-pub type DetailAction = dyn Fn(&Entry, &mut Window, &mut App);
+pub type DetailAction = dyn Fn(&str, &mut Window, &mut App);
 
 #[must_use]
 pub fn detail_badges(
     cx: &App,
     builtin: bool,
     install: impl FnOnce() -> Vec<InstallBadge>,
+    agent_names: &[&'static str],
     statuses: &[EntryStatus],
 ) -> AnyElement {
     if builtin {
         install_badges(cx, &install()).into_any_element()
     } else {
-        status_pills(cx, &crate::catalog::agent_display_names(), statuses)
+        status_pills(cx, agent_names, statuses)
     }
 }
 
@@ -40,13 +40,19 @@ pub fn detail_badges(
     reason = "详情头签名按 studio-ui-kit-reuse architecture §2 固定，参数均为渲染所需上下文"
 )]
 #[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "详情头渲染四个独立布尔状态（内置/启用/忙/卸载），拆枚举反而增加调用样板"
+)]
+#[expect(
     clippy::too_many_lines,
     reason = "详情头两行结构（标题行 + 次行状态）一体成形，拆分会割裂布局上下文"
 )]
 pub fn detail_head(
     cx: &App,
     id_prefix: &'static str,
-    entry: &Entry,
+    name: &str,
+    builtin: bool,
+    enabled: bool,
     busy: bool,
     uninstalling: bool,
     badges: AnyElement,
@@ -59,32 +65,32 @@ pub fn detail_head(
     let muted = theme.muted_foreground;
     let popover = theme.popover;
     let border = theme.border;
-    let builtin = entry.origin == Origin::Builtin;
-    let install_id = SharedString::from(format!("{id_prefix}-install-{}", entry.name));
-    let delete_id = SharedString::from(format!("{id_prefix}-delete-{}", entry.name));
-    let edit_id = SharedString::from(format!("{id_prefix}-edit-{}", entry.name));
-    let install_disabled = busy || (!builtin && !entry.enabled && !uninstalling);
-    let entry = entry.clone();
-    let entry_for_delete = entry.clone();
-    let entry_for_edit = entry.clone();
+    let install_id = SharedString::from(format!("{id_prefix}-install-{name}"));
+    let delete_id = SharedString::from(format!("{id_prefix}-delete-{name}"));
+    let edit_id = SharedString::from(format!("{id_prefix}-edit-{name}"));
+    let install_disabled = busy || (!builtin && !enabled && !uninstalling);
+    let entry_name = name.to_owned();
+    let entry_for_delete = entry_name.clone();
+    let entry_for_edit = entry_name.clone();
+    let entry_for_install = entry_name.clone();
     let status_row = h_flex()
         .gap_2()
         // 状态文案用启用词表值（与列表开关、toast 同源同词）；
         // 独占次行且不与行尾动作按钮同排（bounds 不相交）。
         .when(!builtin, |row| {
-            let (variant, word) = if entry.enabled {
+            let (variant, word) = if enabled {
                 (PillVariant::Green, "已启用")
             } else {
                 (PillVariant::Default, "已禁用")
             };
             row.child(
                 div()
-                    .id(SharedString::from(format!("{id_prefix}-status-{}", entry.name)))
+                    .id(SharedString::from(format!("{id_prefix}-status-{name}")))
                     .test_support()
                     .aria_label(word)
                     .gap_2()
                     .child(pill(cx, variant, word))
-                    .when(!entry.enabled, |cell| {
+                    .when(!enabled, |cell| {
                         cell.child(
                             div()
                                 .text_size(px(10.5))
@@ -116,7 +122,7 @@ pub fn detail_head(
                         .font_family(mono)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.))
-                        .child(entry.name.clone()),
+                        .child(entry_name),
                 )
                 .child(badges)
                 .child(
@@ -147,9 +153,8 @@ pub fn detail_head(
                                     "安装到 Agent"
                                 })
                                 .disabled(install_disabled)
-                                .on_click({
-                                    let entry = entry.clone();
-                                    move |_, window, cx| on_install(&entry, window, cx)
+                                .on_click(move |_, window, cx| {
+                                    on_install(&entry_for_install, window, cx);
                                 }),
                         )
                         .when(!builtin, |row| match on_delete {

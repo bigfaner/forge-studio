@@ -3,11 +3,34 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use forge_dispatch::studio_read::{BugIdInput, GetBugResponse, ReadError};
+use forge_dispatch::studio_read::{
+    BugIdInput, GetBugResponse, ReadError, TaskDetailCard, TaskDetailCardInput,
+};
 use forge_infra::ports::Clock;
 
 use crate::read_cache::{Lookup, PageCache, ReadKind};
-use crate::studio_read::SharedReader;
+
+pub trait BugDetailReader {
+    fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError>;
+}
+
+pub trait TaskDetailReader {
+    fn task_detail_card(&self, input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError>;
+}
+
+pub type ReadDiagSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+pub(crate) fn report_degraded(
+    sink: &ReadDiagSink,
+    face: &str,
+    project_key: &str,
+    code: &str,
+    detail: &str,
+) {
+    sink(&format!(
+        "studio-read degraded: face={face} project={project_key} code={code} detail={detail}\n"
+    ));
+}
 
 pub type BugDetailCache = PageCache<String, GetBugResponse>;
 
@@ -18,7 +41,7 @@ pub fn new_detail_cache() -> BugDetailCache {
 
 pub fn open_bug(
     cache: &mut BugDetailCache,
-    reader: &SharedReader,
+    reader: &dyn BugDetailReader,
     bug_id: &str,
 ) -> Result<Arc<GetBugResponse>, ReadError> {
     let key = bug_id.to_owned();
@@ -44,7 +67,7 @@ pub struct BugPredecessor {
 
 #[must_use]
 pub fn load_predecessors(
-    reader: &SharedReader,
+    reader: &dyn BugDetailReader,
     ids: impl IntoIterator<Item = String>,
 ) -> HashMap<String, BugPredecessor> {
     let unique: HashSet<String> = ids.into_iter().filter(|id| !id.trim().is_empty()).collect();

@@ -982,7 +982,13 @@ impl SkillsPage {
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
         let leading = (view == SkillView::AgentRender).then(|| {
-            widgets::agent_select(cx, &self.agent_select, "skills-agent-select").into_any_element()
+            widgets::agent_select(
+                cx,
+                &self.agent_select,
+                "skills-agent-select",
+                &catalog::agent_display_names(),
+            )
+            .into_any_element()
         });
         let trailing = target_dir.map(|dir| {
             div()
@@ -2742,28 +2748,28 @@ impl SkillsPage {
         let page = cx.entity().downgrade();
         let page_delete = page.clone();
         let open_delete: std::rc::Rc<widgets::DetailAction> =
-            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            std::rc::Rc::new(move |name: &str, window, cx| {
                 let _ = page_delete.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
-                        page.open_delete_dialog(&entry.name, window, cx);
+                        page.open_delete_dialog(name, window, cx);
                     });
                 });
             });
         let page_install = page.clone();
         let open_install: std::rc::Rc<widgets::DetailAction> =
-            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            std::rc::Rc::new(move |name: &str, window, cx| {
                 let _ = page_install.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
-                        page.open_install_dialog(&entry.name, window, cx);
+                        page.open_install_dialog(name, window, cx);
                     });
                 });
             });
         let page_edit = page.clone();
         let open_edit: std::rc::Rc<widgets::DetailAction> =
-            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            std::rc::Rc::new(move |name: &str, window, cx| {
                 let _ = page_edit.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
-                        page.begin_existing(&entry.name, window, cx);
+                        page.begin_existing(name, window, cx);
                     });
                 });
             });
@@ -2775,7 +2781,9 @@ impl SkillsPage {
         let head = widgets::detail_head(
             cx,
             "skill",
-            &entry,
+            &entry.name,
+            entry.origin == catalog::Origin::Builtin,
+            entry.enabled,
             busy,
             !pending_uninstall_agents(&entry).is_empty(),
             badges,
@@ -4108,10 +4116,10 @@ mod tests {
         page: &gpui_kit::WeakEntity<SkillsPage>,
     ) -> std::rc::Rc<widgets::DetailAction> {
         let page = page.clone();
-        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+        std::rc::Rc::new(move |name: &str, window, cx| {
             let _ = page.upgrade().map(|page| {
                 page.update(cx, |page, cx| {
-                    page.begin_existing(&entry.name, window, cx);
+                    page.begin_existing(name, window, cx);
                 });
             });
         })
@@ -4121,10 +4129,10 @@ mod tests {
         page: &gpui_kit::WeakEntity<SkillsPage>,
     ) -> std::rc::Rc<widgets::DetailAction> {
         let page = page.clone();
-        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+        std::rc::Rc::new(move |name: &str, window, cx| {
             let _ = page.upgrade().map(|page| {
                 page.update(cx, |page, cx| {
-                    page.open_install_dialog(&entry.name, window, cx);
+                    page.open_install_dialog(name, window, cx);
                 });
             });
         })
@@ -4138,7 +4146,9 @@ mod tests {
             widgets::detail_head(
                 cx,
                 "skill",
-                &self.entry,
+                &self.entry.name,
+                self.entry.origin == catalog::Origin::Builtin,
+                self.entry.enabled,
                 false,
                 false,
                 badges,

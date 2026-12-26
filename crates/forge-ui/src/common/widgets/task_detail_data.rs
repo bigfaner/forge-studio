@@ -2,7 +2,7 @@
 
 use forge_dispatch::studio_read::{TaskDetailCard, TaskDetailCardInput};
 
-use crate::studio_read::{ReadDiagSink, SharedReader, report_degraded};
+use crate::common::bug_read::{ReadDiagSink, TaskDetailReader, report_degraded};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskDetailLoadFailure {
@@ -11,7 +11,7 @@ pub struct TaskDetailLoadFailure {
 }
 
 pub fn load_task_detail(
-    reader: &SharedReader,
+    reader: &dyn TaskDetailReader,
     slug: &str,
     local_id: &str,
     sink: &ReadDiagSink,

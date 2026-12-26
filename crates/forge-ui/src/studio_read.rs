@@ -13,7 +13,10 @@ use gpui_kit::{Image, SharedString};
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
 use forge_dispatch::pending::{PendingDecision, pending_decisions};
-use forge_dispatch::studio_read::{ReadError, ShellStatusInput, SqliteStudioReader, StudioReader};
+use forge_dispatch::studio_read::{
+    BugIdInput, GetBugResponse, ReadError, ShellStatusInput, SqliteStudioReader, StudioReader,
+    TaskDetailCard, TaskDetailCardInput,
+};
 use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_timeline};
 use forge_infra::ports::{Clock, SystemClock, SystemRunner};
 use forge_project::service::{BugService, ListBugsInput};
@@ -34,6 +37,9 @@ use forge_task::machines::TaskStatus;
 use forge_task::query::{TaskDetailInput, task_detail};
 use forge_task::transition::{TransitionInput, transition_human};
 
+use crate::common::bug_read::BugDetailReader;
+pub(crate) use crate::common::bug_read::report_degraded;
+pub use crate::common::bug_read::{ReadDiagSink, TaskDetailReader};
 use crate::common::dialogs::{
     CommitReadDeps, DocFile, doc_failure_parts, doc_path_of, doc_size_label, doc_updated_label,
     read_doc_file,
@@ -333,8 +339,17 @@ pub fn production_reader(forge_root: &Path) -> SharedReader {
     Arc::new(SqliteStudioReader::new(forge_db_path(forge_root)))
 }
 
-/// 降级诊断出口：一行一条结构化诊断文本（forge-mcp / forge-cli 的 stderr 缝同形）。
-pub type ReadDiagSink = Arc<dyn Fn(&str) + Send + Sync>;
+impl BugDetailReader for SharedReader {
+    fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError> {
+        (**self).bug_detail(input)
+    }
+}
+
+impl TaskDetailReader for SharedReader {
+    fn task_detail_card(&self, input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError> {
+        (**self).task_detail_card(input)
+    }
+}
 
 #[must_use]
 pub fn stderr_diag_sink() -> &'static ReadDiagSink {
@@ -348,19 +363,6 @@ pub fn stderr_diag_sink() -> &'static ReadDiagSink {
 )]
 fn print_diag(line: &str) {
     eprintln!("{line}");
-}
-
-/// 降级诊断行：读面名 + 项目键 + 错误码 + 明细；`none` 表示该失败点无 typed 错误码。
-pub(crate) fn report_degraded(
-    sink: &ReadDiagSink,
-    face: &str,
-    project_key: &str,
-    code: &str,
-    detail: &str,
-) {
-    sink(&format!(
-        "studio-read degraded: face={face} project={project_key} code={code} detail={detail}\n"
-    ));
 }
 
 pub trait DecisionWrite: Send + Sync {

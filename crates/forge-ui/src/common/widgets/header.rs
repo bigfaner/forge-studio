@@ -1,5 +1,4 @@
 use super::section::segmented;
-use crate::catalog;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::h_flex;
@@ -93,6 +92,7 @@ pub fn agent_select(
     cx: &App,
     state: &Entity<AgentSelectState>,
     id: &'static str,
+    agent_names: &[&'static str],
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let font = Font {
@@ -100,7 +100,7 @@ pub fn agent_select(
         ..Font::default()
     };
     let text_system = WindowTextSystem::new(std::sync::Arc::clone(cx.text_system()));
-    let longest = catalog::agent_display_names()
+    let longest = agent_names
         .iter()
         .map(|name| text_width(name, &font, px(13.), &text_system).as_f32())
         .fold(0.0_f32, f32::max);

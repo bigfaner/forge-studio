@@ -24,18 +24,9 @@ language: Rust
 severity: error
 files:
   - "crates/forge-ui/src/common/**/*.rs"
-ignores:
-  - "crates/forge-ui/src/common/bug_read.rs"
-  - "crates/forge-ui/src/common/widgets/header.rs"
-  - "crates/forge-ui/src/common/widgets/detail.rs"
-  - "crates/forge-ui/src/common/widgets/task_detail.rs"
-  - "crates/forge-ui/src/common/widgets/task_detail_data.rs"
 message: "common/ 禁止引用 crate::catalog 与 crate::studio_read"
 note: |
   修复：将目录扫描与读面依赖注入留在页面或装配层，common/ 只消费纯展示数据与自身类型。
-  存量豁免（待 Wave 2b forge-ui-layering-read-paths 清零）：
-  common/bug_read.rs、common/widgets/header.rs、common/widgets/detail.rs、
-  common/widgets/task_detail.rs、common/widgets/task_detail_data.rs。
 rule:
   all:
     - any:
