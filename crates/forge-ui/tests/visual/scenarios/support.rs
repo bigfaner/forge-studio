@@ -688,11 +688,13 @@ pub(super) fn select_pick(
 }
 
 pub(super) fn select_pick_other(
-    exclude_label_contains: &'static str,
+    exclude: impl Fn(&str) -> bool + 'static,
     describe: &'static str,
     settled: impl Fn(&Studio, &App) -> bool + 'static,
-) -> Vec<Step> {
-    vec![
+) -> (Vec<Step>, Rc<std::cell::RefCell<Option<String>>>) {
+    let picked_label = Rc::new(std::cell::RefCell::new(None::<String>));
+    let captured = Rc::clone(&picked_label);
+    let steps = vec![
         Step::Act {
             describe: "在弹层渲染行中锚定非当前项目并点击",
             action: Box::new(move |_, window, cx| {
@@ -715,40 +717,23 @@ pub(super) fn select_pick_other(
                 };
                 for _ in 0..5 {
                     let rows = rendered_rows(window);
-                    if let Some((_, bounds)) = rows
-                        .iter()
-                        .find(|(label, _)| !label.contains(exclude_label_contains))
-                    {
+                    if let Some((label, bounds)) = rows.iter().find(|(label, _)| !exclude(label)) {
+                        *captured.borrow_mut() = Some(label.clone());
                         click_at(window, &Anchor::At(bounds.center()), cx);
                         return;
                     }
                     let Some((_, first)) = rows.first() else {
                         break;
                     };
-                    // 目标行未渲染：指针落到弹层行上（滚轮按悬停位置路由），滚一屏再找
-
-                    window.dispatch_event(
-                        MouseMoveEvent {
-                            position: first.center(),
-                            modifiers: Modifiers::default(),
-                            pressed_button: None,
-                        }
-                        .to_platform_input(),
+                    crate::harness::scroll(
+                        window,
+                        &Anchor::At(first.center()),
+                        point(px(0.), px(240.)),
                         cx,
                     );
-                    window.dispatch_event(
-                        ScrollEvent {
-                            position: first.center(),
-                            delta: ScrollDelta::Pixels(point(px(0.), px(240.))),
-                            ..Default::default()
-                        }
-                        .to_platform_input(),
-                        cx,
-                    );
-                    crate::harness::frame(window, cx);
                 }
                 panic!(
-                    "{describe}: 弹层渲染行无非当前项目可选，最终渲染行 {:?}",
+                    "{describe}: 弹层渲染行无可选项目，最终渲染行 {:?}",
                     rendered_rows(window)
                         .iter()
                         .map(|(label, _)| label.as_str())
@@ -757,7 +742,8 @@ pub(super) fn select_pick_other(
             }),
         },
         settle_when(describe, move |studio, _, cx| settled(studio, cx)),
-    ]
+    ];
+    (steps, picked_label)
 }
 
 pub(super) const WALK_SKILL: &str = "walk-skill";

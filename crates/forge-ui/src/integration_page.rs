@@ -70,7 +70,7 @@ impl InstallEnv {
     #[must_use]
     pub fn collect() -> Self {
         Self {
-            home_root: user_root(env_var),
+            home_root: catalog::user_root(),
             base_dir: std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
@@ -270,16 +270,6 @@ pub fn user_base_dir(definition: &AgentDefinition, root: &Path) -> PathBuf {
             PathBuf::from(component.as_os_str())
         });
     root.join(top_dir)
-}
-
-#[must_use]
-pub fn user_root(env_var: impl Fn(&str) -> Option<String>) -> PathBuf {
-    env_var("USERPROFILE")
-        .or_else(|| env_var("HOME"))
-        .map_or_else(
-            || std::env::current_dir().unwrap_or_default(),
-            PathBuf::from,
-        )
 }
 
 #[must_use]
@@ -519,10 +509,6 @@ impl EventEmitter<ScopeEvent> for IntegrationPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for IntegrationPage {}
 
-fn env_var(name: &str) -> Option<String> {
-    std::env::var(name).ok()
-}
-
 pub fn build(
     window: &mut Window,
     cx: &mut Context<Studio>,
@@ -536,7 +522,7 @@ pub fn build(
     if let Some(agent) = &seed.selection {
         state = state.apply(IntegrationEvent::SelectAgent(Some(agent.clone())));
     }
-    let root = user_root(env_var);
+    let root = catalog::user_root();
     let env = InstallEnv::collect();
     let exe = forge_exe(&env);
     let claude_command = claude_command(&env.path_entries);
@@ -1581,22 +1567,6 @@ mod tests {
             user_base_dir(claude, dir.path()),
             dir.path().join(".claude")
         );
-    }
-
-    #[test]
-    fn user_root_prefers_userprofile_over_home() {
-        let root = user_root(|name| match name {
-            "USERPROFILE" => Some("C:\\Users\\demo".into()),
-            "HOME" => Some("/home/demo".into()),
-            _ => None,
-        });
-        assert_eq!(root, PathBuf::from("C:\\Users\\demo"));
-    }
-
-    #[test]
-    fn user_root_falls_back_to_home() {
-        let root = user_root(|name| (name == "HOME").then(|| "/home/demo".into()));
-        assert_eq!(root, PathBuf::from("/home/demo"));
     }
 
     #[test]

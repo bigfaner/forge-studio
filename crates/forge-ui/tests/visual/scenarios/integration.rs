@@ -463,8 +463,8 @@ fn toast_jump_scenario() -> Scenario {
         super::support::popup_rows_below_trigger("integration-project-select"),
     ));
     let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-    steps.extend(super::support::select_pick_other(
-        "徽标口径走查项目",
+    let (pick_steps, _) = super::support::select_pick_other(
+        |label| label.contains("徽标口径走查项目"),
         "落点项目切到跳转目标",
         {
             let picked = std::rc::Rc::clone(&picked);
@@ -482,7 +482,8 @@ fn toast_jump_scenario() -> Scenario {
                 }
             }
         },
-    ));
+    );
+    steps.extend(pick_steps);
     steps.extend([
         click("执行安装（跳转目标）", id("confirm-install")),
         settle_run_done("跳转目标安装回流"),

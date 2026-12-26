@@ -10,11 +10,15 @@ use std::sync::{Arc, OnceLock};
 
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
-use forge_dispatch::studio_read::{ShellStatusInput, SqliteStudioReader, StudioReader};
-use forge_dispatch::timeline::{TimelineFilter, TimelinePage};
+use forge_dispatch::pending::{PendingDecision, pending_decisions};
+use forge_dispatch::studio_read::{ReadError, ShellStatusInput, SqliteStudioReader, StudioReader};
+use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_timeline};
 use forge_infra::ports::{Clock, SystemClock, SystemRunner};
-use forge_project::service::BugService;
-use forge_project::{ProjectCounters, ProjectSummary, list_projects as kernel_list_projects};
+use forge_project::service::{BugService, ListBugsInput};
+use forge_project::{
+    BugRow, BugStatus, ListSort, ProjectCounters, ProjectSummary,
+    list_projects as kernel_list_projects,
+};
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::errors::SpecErrorCode;
 use forge_spec::machines::{ObjectiveStatus, SpecStatus};
@@ -29,13 +33,242 @@ use forge_task::query::{TaskDetailInput, task_detail};
 use forge_task::transition::{TransitionInput, transition_human};
 
 use crate::common::dialogs::CommitReadDeps;
-use crate::pages::project::overview_data::{
-    BugTopPage, DecisionItem, DecisionSource, KernelDecisions, KernelTimeline, LoadFailure,
-    OpenBugSource, ProjectBugs, TimelineSource,
-};
 use crate::pages::project::tree_source::forge_db_path;
 use crate::project_list::ProjectRow;
 use crate::shell_counts::ShellCounts;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadFailure {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+impl std::fmt::Display for LoadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.detail)
+    }
+}
+
+impl LoadFailure {
+    pub(crate) fn from_read(error: &ReadError) -> Self {
+        Self {
+            code: error.code(),
+            detail: error.to_string(),
+        }
+    }
+
+    pub(crate) fn kernel(code: &'static str, error: impl std::fmt::Display) -> Self {
+        Self {
+            code,
+            detail: error.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionItem {
+    pub key: String,
+    pub phase: String,
+    pub title: String,
+    pub refs: Vec<String>,
+    pub actions: Vec<String>,
+}
+
+impl From<&PendingDecision> for DecisionItem {
+    fn from(row: &PendingDecision) -> Self {
+        Self {
+            key: row.key.clone(),
+            phase: row.phase.to_owned(),
+            title: row.title.clone(),
+            refs: row.ref_paths.clone(),
+            actions: row
+                .actions
+                .iter()
+                .map(|action| (*action).to_owned())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BugTopRow {
+    pub id: String,
+    pub summary: String,
+    pub source_task_id: Option<String>,
+    pub reporter: String,
+    pub previous: Option<String>,
+    pub error_type: Option<String>,
+    pub status: String,
+}
+
+impl From<&BugRow> for BugTopRow {
+    fn from(row: &BugRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            summary: row.summary.clone(),
+            source_task_id: row.source_task_id.clone(),
+            reporter: row.reporter.clone(),
+            previous: row.recurrence_of.clone(),
+            error_type: row.error_type.clone(),
+            status: row.bug_status.as_str().to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BugTopPage {
+    pub rows: Vec<BugTopRow>,
+    pub total: u64,
+}
+
+pub trait DecisionSource: Send + Sync {
+    fn decisions(&self, project_key: &str) -> Result<Vec<DecisionItem>, LoadFailure>;
+}
+
+pub trait OpenBugSource: Send + Sync {
+    fn open_bugs_top(&self, project_key: &str, limit: u64) -> Result<BugTopPage, LoadFailure>;
+}
+
+pub struct KernelDecisions {
+    specs: SpecService,
+    dispatch: DispatchService,
+}
+
+impl std::fmt::Debug for KernelDecisions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelDecisions").finish_non_exhaustive()
+    }
+}
+
+impl KernelDecisions {
+    #[must_use]
+    pub fn new(specs: SpecService, dispatch: DispatchService) -> Self {
+        Self { specs, dispatch }
+    }
+}
+
+impl DecisionSource for KernelDecisions {
+    fn decisions(&self, project_key: &str) -> Result<Vec<DecisionItem>, LoadFailure> {
+        let awaiting = self
+            .specs
+            .list_awaiting_acceptance(project_key)
+            .map_err(|error| LoadFailure::kernel(error.code.as_str(), &error))?;
+        self.dispatch
+            .with_event_log(|conn, _| pending_decisions(conn, &awaiting, project_key))
+            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
+            .map(|rows| rows.iter().map(DecisionItem::from).collect())
+    }
+}
+
+pub struct ProjectBugs {
+    service: BugService,
+}
+
+impl std::fmt::Debug for ProjectBugs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectBugs").finish_non_exhaustive()
+    }
+}
+
+impl ProjectBugs {
+    #[must_use]
+    pub const fn new(service: BugService) -> Self {
+        Self { service }
+    }
+}
+
+impl OpenBugSource for ProjectBugs {
+    fn open_bugs_top(&self, project_key: &str, limit: u64) -> Result<BugTopPage, LoadFailure> {
+        let status = [BugStatus::Open];
+        let page = self
+            .service
+            .list_bugs(&ListBugsInput {
+                project_key,
+                status: &status,
+                search: None,
+                error_types: &[],
+                recurrence_only: None,
+                sort: ListSort::Active,
+                offset: 0,
+                limit: Some(limit),
+            })
+            .map_err(|error| LoadFailure::kernel(error.code(), &error))?;
+        Ok(BugTopPage {
+            rows: page
+                .cards
+                .iter()
+                .map(|card| BugTopRow::from(&card.row))
+                .collect(),
+            total: page.total,
+        })
+    }
+}
+
+pub trait TimelineSource: Send + Sync {
+    fn timeline(
+        &self,
+        project_key: &str,
+        filter: &TimelineFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure>;
+
+    fn audit(
+        &self,
+        project_key: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure>;
+}
+
+pub struct KernelTimeline {
+    specs: SpecService,
+    dispatch: DispatchService,
+}
+
+impl std::fmt::Debug for KernelTimeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelTimeline").finish_non_exhaustive()
+    }
+}
+
+impl KernelTimeline {
+    #[must_use]
+    pub fn new(specs: SpecService, dispatch: DispatchService) -> Self {
+        Self { specs, dispatch }
+    }
+}
+
+impl TimelineSource for KernelTimeline {
+    fn timeline(
+        &self,
+        project_key: &str,
+        filter: &TimelineFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        let transitions = self
+            .specs
+            .list_project_transitions(project_key, 0, u64::MAX)
+            .map_err(|error| LoadFailure::kernel(error.code.as_str(), &error))?;
+        self.dispatch
+            .with_event_log(|conn, _| {
+                list_timeline(conn, &transitions, project_key, filter, offset, limit)
+            })
+            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
+    }
+
+    fn audit(
+        &self,
+        project_key: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        self.dispatch
+            .with_event_log(|conn, _| list_audit(conn, project_key, offset, limit))
+            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
+    }
+}
 
 /// 壳级计数按项目粒度拆分的投影（spec G5：ShellStatus 按项目拆 key 缓存）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

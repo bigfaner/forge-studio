@@ -3,204 +3,28 @@
 
 use std::sync::Arc;
 
-use forge_dispatch::DispatchService;
-use forge_dispatch::pending::{PendingDecision, pending_decisions};
 use forge_dispatch::studio_read::{
     AttemptPage, AttemptPageInput, OverviewInput, OverviewSummary, ProjectInput, ProjectTree,
     ReadError, SpecCardPage, SpecCardsInput, TraceEvent, WorkerCard, WorkerDetail,
     WorkerDetailInput,
 };
-use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_timeline};
+use forge_dispatch::timeline::{TimelineFilter, TimelinePage};
 
 pub use forge_dispatch::timeline::{TimelineRow, TimelineStream};
-use forge_project::ListSort;
-use forge_project::service::{BugService, ListBugsInput};
-use forge_project::{BugRow, BugStatus};
-use forge_spec::service::SpecService;
 
 use crate::studio_read::SharedReader;
+pub use crate::studio_read::{
+    BugTopPage, BugTopRow, DecisionItem, DecisionSource, KernelDecisions, KernelTimeline,
+    LoadFailure, OpenBugSource, ProjectBugs, TimelineSource,
+};
 
 pub const SPEC_PAGE_SIZE: u64 = 10;
 pub const ATTEMPT_PAGE_SIZE: u64 = 10;
 pub const BUG_TOP_LIMIT: u64 = 3;
 
-/// 装配失败：`code` 为读面 / 领域门的 typed 错误码，页面按通用兜底渲染。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadFailure {
-    pub code: &'static str,
-    pub detail: String,
-}
-
-impl std::fmt::Display for LoadFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{}] {}", self.code, self.detail)
-    }
-}
-
-impl LoadFailure {
-    fn from_read(error: &ReadError) -> Self {
-        Self {
-            code: error.code(),
-            detail: error.to_string(),
-        }
-    }
-
-    fn kernel(code: &'static str, error: impl std::fmt::Display) -> Self {
-        Self {
-            code,
-            detail: error.to_string(),
-        }
-    }
-}
-
 pub type KpiCounts = OverviewSummary;
 
-/// 待裁决行（api-usage §2.2）：阶段 pill + 标题 + 参考文件 chip 序列 + 动作组。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecisionItem {
-    pub key: String,
-    pub phase: String,
-    pub title: String,
-    pub refs: Vec<String>,
-    pub actions: Vec<String>,
-}
-
-impl From<&PendingDecision> for DecisionItem {
-    fn from(row: &PendingDecision) -> Self {
-        Self {
-            key: row.key.clone(),
-            phase: row.phase.to_owned(),
-            title: row.title.clone(),
-            refs: row.ref_paths.clone(),
-            actions: row
-                .actions
-                .iter()
-                .map(|action| (*action).to_owned())
-                .collect(),
-        }
-    }
-}
-
-/// 待修复 Bug 行（ui-usage §1.2 ⑤）：BUG-xx + 摘要 / 首发任务 · 报告人 · 前序 / 错误类型 + 状态。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BugTopRow {
-    pub id: String,
-    pub summary: String,
-    pub source_task_id: Option<String>,
-    pub reporter: String,
-    pub previous: Option<String>,
-    pub error_type: Option<String>,
-    pub status: String,
-}
-
-impl From<&BugRow> for BugTopRow {
-    fn from(row: &BugRow) -> Self {
-        Self {
-            id: row.id.clone(),
-            summary: row.summary.clone(),
-            source_task_id: row.source_task_id.clone(),
-            reporter: row.reporter.clone(),
-            previous: row.recurrence_of.clone(),
-            error_type: row.error_type.clone(),
-            status: row.bug_status.as_str().to_owned(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BugTopPage {
-    pub rows: Vec<BugTopRow>,
-    pub total: u64,
-}
-
-/// 待裁决行装配缝：生产实现为内核聚合读模型（api-usage §2.2）。
-pub trait DecisionSource: Send + Sync {
-    fn decisions(&self, project_key: &str) -> Result<Vec<DecisionItem>, LoadFailure>;
-}
-
-/// Bug 首页装配缝：生产实现为 forge-project bug 读面（open 过滤 + 固定排序）。
-pub trait OpenBugSource: Send + Sync {
-    fn open_bugs_top(&self, project_key: &str, limit: u64) -> Result<BugTopPage, LoadFailure>;
-}
-
 pub type SharedDecisionSource = Arc<dyn DecisionSource>;
-
-/// 内核聚合待裁决：等待验收行集注入 + `pending_decisions` 一次聚合四行族。
-pub struct KernelDecisions {
-    specs: SpecService,
-    dispatch: DispatchService,
-}
-
-impl std::fmt::Debug for KernelDecisions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KernelDecisions").finish_non_exhaustive()
-    }
-}
-
-impl KernelDecisions {
-    #[must_use]
-    pub fn new(specs: SpecService, dispatch: DispatchService) -> Self {
-        Self { specs, dispatch }
-    }
-}
-
-impl DecisionSource for KernelDecisions {
-    fn decisions(&self, project_key: &str) -> Result<Vec<DecisionItem>, LoadFailure> {
-        let awaiting = self
-            .specs
-            .list_awaiting_acceptance(project_key)
-            .map_err(|error| LoadFailure::kernel(error.code.as_str(), &error))?;
-        self.dispatch
-            .with_event_log(|conn, _| pending_decisions(conn, &awaiting, project_key))
-            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
-            .map(|rows| rows.iter().map(DecisionItem::from).collect())
-    }
-}
-
-/// forge-project bug 读面生产实现：open 过滤首页，排序归内核，不重排。
-pub struct ProjectBugs {
-    service: BugService,
-}
-
-impl std::fmt::Debug for ProjectBugs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProjectBugs").finish_non_exhaustive()
-    }
-}
-
-impl ProjectBugs {
-    #[must_use]
-    pub const fn new(service: BugService) -> Self {
-        Self { service }
-    }
-}
-
-impl OpenBugSource for ProjectBugs {
-    fn open_bugs_top(&self, project_key: &str, limit: u64) -> Result<BugTopPage, LoadFailure> {
-        let status = [BugStatus::Open];
-        let page = self
-            .service
-            .list_bugs(&ListBugsInput {
-                project_key,
-                status: &status,
-                search: None,
-                error_types: &[],
-                recurrence_only: None,
-                sort: ListSort::Active,
-                offset: 0,
-                limit: Some(limit),
-            })
-            .map_err(|error| LoadFailure::kernel(error.code(), &error))?;
-        Ok(BugTopPage {
-            rows: page
-                .cards
-                .iter()
-                .map(|card| BugTopRow::from(&card.row))
-                .collect(),
-            total: page.total,
-        })
-    }
-}
 
 pub fn load_kpi(reader: &SharedReader, project_key: &str) -> Result<KpiCounts, LoadFailure> {
     reader
@@ -328,76 +152,6 @@ fn worker_event_from(event: &TraceEvent) -> WorkerEventLine {
     }
 }
 
-/// 进行中「时间线 / 审计」装配缝：时间线收 dispatch 事件 + 任务流转 + 规格流转
-/// 三源，审计收前两源（规格域流转不入）；归并排序与分页窗口在内核读面。
-pub trait TimelineSource: Send + Sync {
-    fn timeline(
-        &self,
-        project_key: &str,
-        filter: &TimelineFilter,
-        offset: u64,
-        limit: u64,
-    ) -> Result<TimelinePage, LoadFailure>;
-
-    fn audit(
-        &self,
-        project_key: &str,
-        offset: u64,
-        limit: u64,
-    ) -> Result<TimelinePage, LoadFailure>;
-}
-
-/// 内核时间线读面生产实现：规格流转行集经 forge-spec 前置读面注入，
-/// dispatch 域合并查询一次执行。
-pub struct KernelTimeline {
-    specs: SpecService,
-    dispatch: DispatchService,
-}
-
-impl std::fmt::Debug for KernelTimeline {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KernelTimeline").finish_non_exhaustive()
-    }
-}
-
-impl KernelTimeline {
-    #[must_use]
-    pub fn new(specs: SpecService, dispatch: DispatchService) -> Self {
-        Self { specs, dispatch }
-    }
-}
-
-impl TimelineSource for KernelTimeline {
-    fn timeline(
-        &self,
-        project_key: &str,
-        filter: &TimelineFilter,
-        offset: u64,
-        limit: u64,
-    ) -> Result<TimelinePage, LoadFailure> {
-        let transitions = self
-            .specs
-            .list_project_transitions(project_key, 0, u64::MAX)
-            .map_err(|error| LoadFailure::kernel(error.code.as_str(), &error))?;
-        self.dispatch
-            .with_event_log(|conn, _| {
-                list_timeline(conn, &transitions, project_key, filter, offset, limit)
-            })
-            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
-    }
-
-    fn audit(
-        &self,
-        project_key: &str,
-        offset: u64,
-        limit: u64,
-    ) -> Result<TimelinePage, LoadFailure> {
-        self.dispatch
-            .with_event_log(|conn, _| list_audit(conn, project_key, offset, limit))
-            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
-    }
-}
-
 /// 概览页直取读面的统一装配缝：KPI / 工人 / 尝试 / 规格进度 / 右栏工人态经此
 /// trait 取数，页面实体只持有 Arc；走查与单元测试在组装根注入失败替身构造读失败，
 /// 正式装配传 `KernelOverview`，生产路径零测试开关。
@@ -499,6 +253,8 @@ pub fn load_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forge_dispatch::pending::PendingDecision;
+    use forge_project::{BugRow, BugStatus};
 
     fn decision_row(
         phase: &'static str,

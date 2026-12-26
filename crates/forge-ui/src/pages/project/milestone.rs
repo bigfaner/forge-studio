@@ -1,8 +1,6 @@
-//! 里程碑视图 L5（ui-usage §2）：两栏 224 / 1fr，自上而下页头卡（标题 + 备注 +
-//! MiniBar + n/m AC + 状态 pill 流转弹窗）、「承接的 Roadmap AC」行列表、
-//! 「AC ↔ Spec」两列连线（1.15fr / 0.95fr，列距 56，link-node 悬浮规则同透视
-//! 页）、「相关 Bug」（bugs 为空不渲染），置底修订记录卡。读面装配经
-//! `milestone_data`，本文件不直接调内核读函数。
+//! 里程碑视图：两栏 224 / 1fr，自上而下页头卡、「承接的 Roadmap AC」行列表、
+//! 「AC ↔ Spec」两列连线、「相关 Bug」（为空不渲染），置底修订记录卡。
+//! 读面装配经 `milestone_data`，本文件不直接调内核读函数。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -192,7 +190,6 @@ fn sub_count(cx: &App, id: &'static str, text: String) -> AnyElement {
         .into_any_element()
 }
 
-/// 卡体空态行（ui-usage §0.4 空态：中性灰、无动作按钮）。
 /// aria_label 承载文案读数（缓存视图下文本绘制不重采，走查经 label 断言）。
 fn empty_card_line(cx: &App, id: &'static str, text: &str) -> AnyElement {
     div()
@@ -401,7 +398,6 @@ impl MilestonePage {
         });
     }
 
-    /// 页头卡（ui-usage §2.1）：左标题 + 备注，右 MiniBar + n/m AC + 状态 pill。
     fn head_card(&self, page: &WeakEntity<Self>, theme: &Theme, cx: &App) -> AnyElement {
         let Some(bundle) = self.state.data.as_ref() else {
             return div().into_any_element();
@@ -476,8 +472,6 @@ impl MilestonePage {
             .into_any_element()
     }
 
-    /// 「承接的 Roadmap AC」卡（ui-usage §2.2）：行 = 产品 AC 标识 + 文案 /
-    /// 已达标·待达标 pill；行点击 → 产品 AC 摘要弹窗。
     fn roadmap_ac_card(&self, cx: &App) -> AnyElement {
         let Some(bundle) = self.state.data.as_ref() else {
             return div().into_any_element();
@@ -516,8 +510,6 @@ impl MilestonePage {
         )
     }
 
-    /// 「AC ↔ Spec」卡（ui-usage §2.3）：两列 1.15fr / 0.95fr 列距 56，
-    /// 模块 AC 行 → Spec 卡连线，悬浮规则同透视页。
     fn link_card(
         &self,
         page: &WeakEntity<Self>,
@@ -648,8 +640,6 @@ impl MilestonePage {
             .into_any_element()
     }
 
-    /// 左列模块 AC link-node（ui-usage §2.3）：`M{seq}-AC{n}` 等宽 + 承接产品
-    /// AC pill + 状态 pill，下方文案 12px。悬浮写行锚，四态边框由 highlight 驱动。
     fn module_ac_node_el(
         cx: &App,
         page: &WeakEntity<Self>,
@@ -731,8 +721,6 @@ impl MilestonePage {
             .into_any_element()
     }
 
-    /// 右列 Spec link-node（ui-usage §2.3）：slug 等宽 600 + 状态 pill、标题、
-    /// 一行 `mini-bar · n/m AC · n/m 任务` 11px。悬浮规则同左列。
     fn spec_node_el(
         cx: &App,
         page: &WeakEntity<Self>,
@@ -833,8 +821,6 @@ impl MilestonePage {
             .into_any_element()
     }
 
-    /// 「相关 Bug」卡（ui-usage §2.4）：仅下属 Spec 有 Bug 时渲染；
-    /// 行点击开 Bug 详情（台账弹窗宿主后置接线，本页先落行）。
     fn bug_card(&self, cx: &App) -> Option<AnyElement> {
         let bundle = self.state.data.as_ref()?;
         if !bundle.renders_bugs() {
@@ -869,10 +855,6 @@ impl MilestonePage {
     }
 }
 
-/// 「承接的 Roadmap AC」行：标识等宽 + 文案，右侧达标 pill；行点击 → 产品 AC
-/// 摘要弹窗（ui-usage §3，数据取本页已加载 MilestoneView 缓存）。
-/// 「承接的 Roadmap AC」行：行标识 = 序号（1 起，ui-usage §3.1 去 uuid），
-/// 行点击 → 产品 AC 摘要弹窗。
 fn roadmap_ac_row(
     cx: &App,
     ac: &AcNode,
