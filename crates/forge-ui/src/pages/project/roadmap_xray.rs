@@ -70,13 +70,10 @@ use gpui_kit::{
     Window, div, px, rgb,
 };
 
-/// 列头名（ui-usage §1 `.xr-col-h`）。
 const COLUMN_LABELS: [&str; 4] = ["Roadmap", "Milestone", "Spec", "Task"];
 
-/// 卡头状态显示规格：状态串 + 词色映射函数。
 type StatusSpec<'a> = Option<(&'a str, StatusRender)>;
 
-/// 卡头状态胶囊渲染件：词色 + 显示词两条映射；显示词一律经词表，不直渲原值。
 #[derive(Clone, Copy)]
 struct StatusRender {
     variant: fn(&str) -> PillVariant,
@@ -108,7 +105,6 @@ const TASK_RENDER: StatusRender = StatusRender {
     label: task_label,
 };
 
-/// 可点状态胶囊的回调（Roadmap 卡 → 流转弹窗）。
 type StatusClick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// AC 行：标识 / 文案 / 达标态（任务引用行文案为空、达标态 None、无状态点）。
@@ -122,7 +118,6 @@ struct AcRow {
     open: Option<RowDialog>,
 }
 
-/// 行点击可开的摘要弹窗（ui-usage §3 五类中的三类行）。
 #[derive(Clone, Copy)]
 enum RowDialog {
     Product(usize),
@@ -130,7 +125,6 @@ enum RowDialog {
     Spec(usize, usize),
 }
 
-/// 卡点击可开的摘要弹窗（Roadmap / 里程碑 / Spec / Task 卡）。
 #[derive(Clone, Copy)]
 enum CardDialog {
     Roadmap,
@@ -139,7 +133,6 @@ enum CardDialog {
     Task(usize),
 }
 
-/// 节点弹窗请求：行 / 卡点击统一入口的载荷。
 #[derive(Clone, Copy)]
 enum NodeDialog {
     Roadmap,
@@ -551,18 +544,15 @@ fn node_dialog(
 }
 
 impl RoadmapXrayPage {
-    /// 透视状态读数（走查断言用）。
     #[must_use]
     pub fn xray(&self) -> &XrayState {
         &self.state
     }
-    /// Segmented 候选读数（走查断言与点击锚用），slug 序。
     #[must_use]
     pub fn roadmaps(&self) -> Vec<String> {
         self.roadmaps.iter().map(|o| o.slug.clone()).collect()
     }
 
-    /// 读面失败码读数（走查诊断用）。
     #[must_use]
     pub fn failure_code(&self) -> Option<&'static str> {
         self.failure.as_ref().map(|failure| failure.code)
