@@ -1048,7 +1048,7 @@ impl IntegrationPage {
             )
             .child(
                 Button::new("uninstall-from-agent")
-                    .danger()
+                    .outline()
                     .small()
                     .label("从此 Agent 卸载")
                     .disabled(!self.state.uninstall_enabled())

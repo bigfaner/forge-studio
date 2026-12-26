@@ -87,7 +87,6 @@ pub use page_head::{SpecDetailEvent, TransitionIntent};
 use views::swimlane::{swimlane_body, swimlane_heads};
 use views::view_body;
 
-/// 右栏宽（ui-usage §3 三栏 224 / 1fr / 310）。
 const INSPECTOR_WIDTH: f32 = 310.;
 
 /// 右栏左缘拖动载荷（宽度归属 Studio）。
@@ -124,7 +123,6 @@ pub struct SpecDetailPage {
     hover_anchor: Option<NodeId>,
     /// AC 连线画布（ui-usage §3.1）：二分布局模式，详情卡装载后装配。
     wire: Option<Entity<WireCanvasState>>,
-    /// 任务节点 NodeId → 任务标识（节点点击写弹窗目标）。
     wire_task_ids: HashMap<NodeId, String>,
     /// DAG 视图画布（ui-usage §3.3）：纵向布局模式，详情卡装载后装配。
     dag_wire: Option<Entity<WireCanvasState>>,
