@@ -12,7 +12,7 @@ const STUDIO_THEME: &str = r##"{
       "is_default": false,
       "name": "Studio Light",
       "mode": "light",
-      "font.size": 13,
+      "font.size": 13.5,
       "font.family": "Microsoft YaHei UI",
       "mono_font.family": "Consolas",
       "mono_font.size": 12,
@@ -75,18 +75,38 @@ const STUDIO_THEME: &str = r##"{
         "button.warning.background": "#d97706",
         "button.warning.hover.background": "#b45309",
         "button.warning.foreground": "#ffffff",
-        "danger.background": "#b91c1c",
+        "danger.background": "#fef2f2",
         "danger.foreground": "#b91c1c",
         "danger.hover.background": "#fecaca",
         "button.danger.background": "#dc2626",
         "button.danger.hover.background": "#b91c1c",
-        "button.danger.foreground": "#ffffff"
+        "button.danger.foreground": "#ffffff",
+        "scrollbar.background": "#f6f7f900",
+        "scrollbar.thumb.background": "#9ca3afcc",
+        "scrollbar.thumb.hover.background": "#6b7280"
       }
     }
   ]
 }"##;
 
 const STUDIO_THEME_NAME: &str = "Studio Light";
+
+pub const FONT_SIZE_TITLE: f32 = 16.0;
+pub const FONT_SIZE_BODY: f32 = 13.5;
+pub const FONT_SIZE_META: f32 = 12.5;
+pub const FONT_SIZE_BADGE: f32 = 11.0;
+
+#[must_use]
+pub const fn platform_font_families() -> (&'static str, &'static str) {
+    #[cfg(target_os = "windows")]
+    {
+        ("Microsoft YaHei UI", "Consolas")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        ("PingFang SC", "Menlo")
+    }
+}
 
 #[expect(
     clippy::expect_used,
@@ -99,8 +119,11 @@ pub fn apply_studio_theme(cx: &mut App) {
         .load_themes_from_str(STUDIO_THEME)
         .expect("解析 studio 主题 JSON");
     let config = std::rc::Rc::clone(&ThemeRegistry::global(cx).themes()[STUDIO_THEME_NAME]);
+    let (sans, mono) = platform_font_families();
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
+        theme.font_family = sans.into();
+        theme.mono_font_family = mono.into();
         // 用户裁决 2026-12-25：toast 落右下角不盖详情头动作区；堆叠间距由 gpui-kit ToastStack 实测驱动。
         theme.notification.placement = Anchor::BottomRight;
         // 底边距让出状态栏高度：toast 静止时不盖状态栏。
@@ -363,6 +386,80 @@ mod theme_hex_guard {
             );
         })
         .expect("断言 toast bounds");
+    }
+
+    #[gpui_kit::test]
+    fn semantic_badge_tokens_have_readable_contrast(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        fn contrast_ratio(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
+            let lum = |c: gpui_kit::Hsla| {
+                let r = c.to_rgb();
+                let chan = |v: f32| {
+                    if v <= 0.03928 {
+                        v / 12.92
+                    } else {
+                        ((v + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                0.2126 * chan(r.r) + 0.7152 * chan(r.g) + 0.0722 * chan(r.b)
+            };
+            let (l1, l2) = (lum(a), lum(b));
+            (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::apply_studio_theme(cx);
+            let theme = cx.theme();
+            for (name, bg, fg) in [
+                ("danger", theme.danger, theme.danger_foreground),
+                ("success", theme.success, theme.success_foreground),
+                ("warning", theme.warning, theme.warning_foreground),
+            ] {
+                let ratio = contrast_ratio(bg, fg);
+                assert!(ratio >= 4.5, "{name} 语义胶囊对比度不足：{ratio:.2} < 4.5");
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn scrollbar_tokens_are_distinct_from_background(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::apply_studio_theme(cx);
+            let theme = cx.theme();
+            assert_ne!(theme.scrollbar_thumb, theme.background);
+            assert_ne!(theme.scrollbar_thumb, theme.accent);
+            assert_ne!(theme.scrollbar_thumb_hover, theme.background);
+            assert!(theme.scrollbar_thumb.a > 0.5);
+            assert!(theme.scrollbar_thumb_hover.a > 0.9);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn platform_fonts_and_size_gradient_are_configured(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::apply_studio_theme(cx);
+            let (expected_sans, expected_mono) = super::platform_font_families();
+            let theme = cx.theme();
+            assert_eq!(theme.font_family.as_ref(), expected_sans);
+            assert!(
+                theme.mono_font_family.as_ref() == expected_mono
+                    || theme.mono_font_family.as_ref() == ".SystemUIFont",
+                "等宽字体应为 {expected_mono}（无字体测试环境回落 .SystemUIFont），实际 {}",
+                theme.mono_font_family
+            );
+            assert_eq!(super::FONT_SIZE_TITLE, 16.0);
+            assert_eq!(super::FONT_SIZE_BODY, 13.5);
+            assert_eq!(super::FONT_SIZE_META, 12.5);
+            assert_eq!(super::FONT_SIZE_BADGE, 11.0);
+        });
     }
 
     #[test]

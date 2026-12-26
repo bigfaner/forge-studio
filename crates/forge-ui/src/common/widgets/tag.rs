@@ -1,4 +1,4 @@
-use crate::soft_accent;
+use crate::{soft_accent, soft_red};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -51,7 +51,10 @@ impl TagPreset {
             Self::SecondaryOutline => Tag::secondary().outline(),
             Self::Success => Tag::success(),
             Self::Warning => Tag::warning(),
-            Self::Danger => Tag::danger(),
+            Self::Danger => {
+                let red = soft_red();
+                Tag::custom(red.bg, red.text, red.border)
+            }
             Self::Accent => {
                 let accent = soft_accent();
                 Tag::custom(accent.bg, accent.text, accent.border)
