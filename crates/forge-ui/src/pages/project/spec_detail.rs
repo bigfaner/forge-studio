@@ -750,6 +750,10 @@ impl Render for SpecDetailPage {
             );
 
         let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
+        let inspector_visible = self
+            .studio
+            .upgrade()
+            .is_none_or(|studio| !studio.read(cx).right_drawer_collapsed());
         h_flex()
             .flex_1()
             .min_w_0()
@@ -759,7 +763,7 @@ impl Render for SpecDetailPage {
             .bg(theme.background)
             .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(canvas)
-            .child(inspector)
+            .when(inspector_visible, |row| row.child(inspector))
     }
 }
 

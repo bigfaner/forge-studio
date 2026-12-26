@@ -396,6 +396,7 @@ pub struct TreeRailState {
     items: Vec<TreeItem>,
     rail_width: f32,
     manual_width: bool,
+    collapsed: bool,
 }
 
 impl std::fmt::Debug for TreeRailState {
@@ -427,6 +428,7 @@ impl TreeRailState {
             items: Vec::new(),
             rail_width: TREE_RAIL_WIDTH,
             manual_width: false,
+            collapsed: false,
         };
         state.rebuild(cx);
         state
@@ -468,6 +470,13 @@ impl TreeRailState {
     pub fn set_rail_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if (self.rail_width - width).abs() > f32::EPSILON {
             self.rail_width = width;
+            cx.notify();
+        }
+    }
+
+    pub fn set_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.collapsed != collapsed {
+            self.collapsed = collapsed;
             cx.notify();
         }
     }
@@ -595,6 +604,15 @@ impl TreeRailState {
 
 impl Render for TreeRailState {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.collapsed {
+            return div()
+                .id("tree-rail")
+                .test_support()
+                .w(px(0.))
+                .h_full()
+                .flex_shrink_0()
+                .into_any_element();
+        }
         let theme = cx.theme().clone();
         let rail = cx.entity().downgrade();
         let mut root = v_flex()
@@ -638,6 +656,7 @@ impl Render for TreeRailState {
             })
             .ok();
         })
+        .into_any_element()
     }
 }
 

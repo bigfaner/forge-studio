@@ -2839,6 +2839,11 @@ impl Render for OverviewPage {
                 },
             );
 
+        let inspector_visible = !self
+            .studio
+            .clone()
+            .and_then(|studio| studio.upgrade())
+            .is_some_and(|studio| studio.read(cx).right_drawer_collapsed());
         h_flex()
             .flex_1()
             .min_w_0()
@@ -2847,7 +2852,7 @@ impl Render for OverviewPage {
             .on_children_prepainted(measure_main_width(&page, &self.main_width))
             .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(canvas)
-            .when(!narrow, |row| row.child(inspector))
+            .when(!narrow && inspector_visible, |row| row.child(inspector))
     }
 }
 

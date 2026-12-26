@@ -32,8 +32,8 @@ pub use theme::{
 };
 
 pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = Size {
-    width: px(1180.),
-    height: px(820.),
+    width: px(1280.),
+    height: px(840.),
 };
 
 #[must_use]

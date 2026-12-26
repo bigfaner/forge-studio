@@ -71,6 +71,9 @@ use gpui_kit::{
 };
 
 const COLUMN_LABELS: [&str; 4] = ["Roadmap", "Milestone", "Spec", "Task"];
+const COLUMN_MIN_WIDTH: f32 = 190.;
+const COLUMN_GAP: f32 = 28.;
+const BOARD_MIN_WIDTH: f32 = COLUMN_MIN_WIDTH * 4. + COLUMN_GAP * 3.;
 
 type StatusSpec<'a> = Option<(&'a str, StatusRender)>;
 
@@ -1481,9 +1484,8 @@ impl RoadmapXrayPage {
 
         v_flex()
             .on_children_prepainted(capture)
-            .min_w(px(190.))
+            .min_w(px(COLUMN_MIN_WIDTH))
             .flex_1()
-            .min_w_0()
             .gap(px(8.))
             .child(
                 h_flex()
@@ -1555,18 +1557,26 @@ impl RoadmapXrayPage {
     ) -> AnyElement {
         let classes = edge_classes(&graph.edges, &frame.out);
         div()
-            .id(named("xr-board".to_owned()))
-            .relative()
+            .id(named("xr-board-scroll".to_owned()))
+            .test_support()
             .w_full()
-            .child(wire_layer(&graph.edges, &classes, &frame.anchors))
+            .overflow_x_scrollbar()
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(28.))
-                    .child(self.column(app, theme, page, XrayColumn::Roadmap, frame))
-                    .child(self.column(app, theme, page, XrayColumn::Milestone, frame))
-                    .child(self.column(app, theme, page, XrayColumn::Spec, frame))
-                    .child(self.column(app, theme, page, XrayColumn::Task, frame)),
+                div()
+                    .id(named("xr-board".to_owned()))
+                    .relative()
+                    .w_full()
+                    .min_w(px(BOARD_MIN_WIDTH))
+                    .child(wire_layer(&graph.edges, &classes, &frame.anchors))
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap(px(COLUMN_GAP))
+                            .child(self.column(app, theme, page, XrayColumn::Roadmap, frame))
+                            .child(self.column(app, theme, page, XrayColumn::Milestone, frame))
+                            .child(self.column(app, theme, page, XrayColumn::Spec, frame))
+                            .child(self.column(app, theme, page, XrayColumn::Task, frame)),
+                    ),
             )
             .into_any_element()
     }

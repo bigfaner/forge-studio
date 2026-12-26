@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::Collapsible;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
@@ -15,6 +16,7 @@ use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem,
 };
 use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -126,6 +128,8 @@ pub struct Studio {
     milestone_crumb_labels: HashMap<String, String>,
     views: HashMap<PageId, AnyView>,
     nav_collapsed: bool,
+    left_tree_collapsed: bool,
+    right_drawer_collapsed: bool,
     sidebar_width: f32,
     resizing: Option<(Pixels, Pixels)>,
     /// 右栏信息栏宽：Studio 持有，跨页保持。
@@ -154,6 +158,8 @@ impl std::fmt::Debug for Studio {
         f.debug_struct("Studio")
             .field("current", &self.current)
             .field("nav_collapsed", &self.nav_collapsed)
+            .field("left_tree_collapsed", &self.left_tree_collapsed)
+            .field("right_drawer_collapsed", &self.right_drawer_collapsed)
             .field("sidebar_width", &self.sidebar_width)
             .field("inspector_width", &self.inspector_width)
             .field("resizing", &self.resizing)
@@ -225,7 +231,9 @@ impl Studio {
             nav_stack: Vec::new(),
             milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
-            nav_collapsed: false,
+            nav_collapsed: true,
+            left_tree_collapsed: false,
+            right_drawer_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
@@ -403,6 +411,8 @@ impl Studio {
         let rail = cx.new(|cx| {
             TreeRailState::new(TreeRailModel::default(), on_row_click, cx).on_retry(on_retry)
         });
+        let collapsed = self.left_tree_collapsed;
+        rail.update(cx, |rail, cx| rail.set_collapsed(collapsed, cx));
         self.rail = Some(rail.clone());
         rail
     }
@@ -514,6 +524,30 @@ impl Studio {
     #[must_use]
     pub fn nav_collapsed(&self) -> bool {
         self.nav_collapsed
+    }
+
+    #[must_use]
+    pub fn left_tree_collapsed(&self) -> bool {
+        self.left_tree_collapsed
+    }
+
+    #[must_use]
+    pub fn right_drawer_collapsed(&self) -> bool {
+        self.right_drawer_collapsed
+    }
+
+    pub fn toggle_left_tree(&mut self, cx: &mut Context<Self>) {
+        self.left_tree_collapsed = !self.left_tree_collapsed;
+        let collapsed = self.left_tree_collapsed;
+        if let Some(rail) = &self.rail {
+            rail.update(cx, |rail, cx| rail.set_collapsed(collapsed, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_right_drawer(&mut self, cx: &mut Context<Self>) {
+        self.right_drawer_collapsed = !self.right_drawer_collapsed;
+        cx.notify();
     }
 
     #[must_use]
@@ -684,6 +718,51 @@ impl Studio {
                     .child(self.render_project_switch(cx))
                     .child(self.render_crumbs(cx)),
             )
+            .child(self.render_drawer_toggles(cx))
+    }
+
+    fn render_drawer_toggles(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let has_left_tree = matches!(
+            self.current,
+            PageId::Overview | PageId::RoadmapXray | PageId::SpecDetail | PageId::Ledger
+        );
+        let has_right_drawer = matches!(self.current, PageId::Overview | PageId::SpecDetail);
+        let left_open = !self.left_tree_collapsed;
+        let right_open = !self.right_drawer_collapsed;
+        h_flex()
+            .items_center()
+            .gap(px(2.))
+            .flex_shrink_0()
+            .when(has_left_tree, |row| {
+                row.child(
+                    Button::new("toggle-left-tree")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::PanelLeft))
+                        .selected(left_open)
+                        .tooltip(if left_open {
+                            "收起项目导航"
+                        } else {
+                            "展开项目导航"
+                        })
+                        .on_click(cx.listener(|studio, _, _, cx| studio.toggle_left_tree(cx))),
+                )
+            })
+            .when(has_right_drawer, |row| {
+                row.child(
+                    Button::new("toggle-right-drawer")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::PanelRight))
+                        .selected(right_open)
+                        .tooltip(if right_open {
+                            "收起信息栏"
+                        } else {
+                            "展开信息栏"
+                        })
+                        .on_click(cx.listener(|studio, _, _, cx| studio.toggle_right_drawer(cx))),
+                )
+            })
     }
 
     /// 项目切换入口（§2.2）：状态点（有待裁决琥珀 / 否则绿）+ 当前项目名等宽 12px + ▾，
@@ -794,6 +873,7 @@ impl Studio {
         icon: NavIcon,
         active: bool,
         badge: usize,
+        label: &'static str,
         on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -819,6 +899,7 @@ impl Studio {
                         this.hover(move |this| this.bg(page_hover_bg))
                     })
                     .child(Icon::new(icon).size(px(17.)))
+                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                     .on_click(on_click)
                     .test_support(),
             )
@@ -916,6 +997,7 @@ impl Studio {
                     entry.meta.icon,
                     group.highlights(entry, current),
                     group_badge(group.group, badge),
+                    group.entry_label(entry),
                     cx.listener(move |studio, _, _, _| studio.open_page(page)),
                     cx,
                 ));
@@ -1572,6 +1654,8 @@ mod tests {
             milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
             nav_collapsed: false,
+            left_tree_collapsed: false,
+            right_drawer_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
@@ -1848,6 +1932,26 @@ mod tests {
         // 空清单走 reload_projects 兜底首读；非空清单由默认选中承担首读，
         // 两者启动都恰读一次。
         open_studio_with_projects(cx, loader, Arc::new(|_, _| Vec::new()))
+    }
+
+    #[gpui_kit::test]
+    fn drawer_toggles_flip_state_and_default_rail_is_icon_width(cx: &mut gpui_kit::TestAppContext) {
+        let (_, studio) = open_studio(cx, counting_loader(&Arc::new(AtomicU64::new(0))));
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert!(studio.nav_collapsed());
+            assert_eq!(studio.sidebar_width(), SIDEBAR_COLLAPSED_WIDTH);
+            assert!(!studio.left_tree_collapsed());
+            assert!(!studio.right_drawer_collapsed());
+        });
+        studio.update(cx, |studio, cx| {
+            studio.toggle_left_tree(cx);
+            studio.toggle_right_drawer(cx);
+        });
+        studio.read_with(cx, |studio, _| {
+            assert!(studio.left_tree_collapsed());
+            assert!(studio.right_drawer_collapsed());
+        });
     }
 
     #[gpui_kit::test]
