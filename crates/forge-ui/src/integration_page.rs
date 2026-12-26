@@ -1523,6 +1523,7 @@ mod tests {
         assert_eq!(lines.len(), 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn forge_exe_uses_locate_forge_over_env_entries() {
         let base = tempdir().expect("base tempdir");
@@ -1544,6 +1545,30 @@ mod tests {
         assert_eq!(forge_exe(&empty), None, "都找不到时为 None，不回退自身");
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn forge_exe_uses_locate_forge_over_env_entries() {
+        let base = tempdir().expect("base tempdir");
+        let path_dir = tempdir().expect("path tempdir");
+        let exe = base.path().join("forge");
+        fs::write(&exe, "").expect("write forge");
+        let env = InstallEnv {
+            base_dir: base.path().to_path_buf(),
+            path_entries: vec![path_dir.path().to_path_buf()],
+            ..InstallEnv::default()
+        };
+        assert_eq!(forge_exe(&env), Some(exe.clone()));
+
+        let empty = InstallEnv {
+            base_dir: base.path().to_path_buf(),
+            path_entries: vec![path_dir.path().to_path_buf()],
+            ..InstallEnv::default()
+        };
+        fs::remove_file(&exe).expect("remove forge");
+        assert_eq!(forge_exe(&empty), None, "都找不到时为 None，不回退自身");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn claude_command_scans_path_entries_only() {
         let dir = tempdir().expect("path tempdir");
@@ -1553,6 +1578,16 @@ mod tests {
             claude_command(&[dir.path().to_path_buf()]),
             Some(dir.path().join("claude.exe"))
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn claude_command_scans_path_entries_only() {
+        let dir = tempdir().expect("path tempdir");
+        assert_eq!(claude_command(&[dir.path().to_path_buf()]), None);
+        let exe = dir.path().join("claude");
+        fs::write(&exe, "").expect("write claude");
+        assert_eq!(claude_command(&[dir.path().to_path_buf()]), Some(exe));
     }
 
     #[test]
