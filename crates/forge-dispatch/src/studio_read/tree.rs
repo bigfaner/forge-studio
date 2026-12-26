@@ -93,6 +93,7 @@ fn spec_node(
     let totals = ac_totals.get(&spec.id).cloned().unwrap_or_default();
     SpecNode {
         slug: spec.slug.clone(),
+        title: spec.title.clone(),
         status: spec.status.clone(),
         ac_done: totals.met,
         ac_total: totals.total,
@@ -140,6 +141,7 @@ struct MilestoneMeta {
 struct SpecMeta {
     id: String,
     slug: String,
+    title: String,
     status: String,
     milestone_id: Option<String>,
     created_at: String,
@@ -187,7 +189,7 @@ fn load_milestones(conn: &Connection, project_key: &str) -> Result<Vec<Milestone
 
 fn load_specs(conn: &Connection, project_key: &str) -> Result<Vec<SpecMeta>, ReadError> {
     let mut statement = conn.prepare(
-        "SELECT id, slug, spec_status, milestone_id, created_at, rowid FROM spec_specs
+        "SELECT id, slug, title, spec_status, milestone_id, created_at, rowid FROM spec_specs
          WHERE project_key = ?1",
     )?;
     let rows = statement
@@ -195,10 +197,11 @@ fn load_specs(conn: &Connection, project_key: &str) -> Result<Vec<SpecMeta>, Rea
             Ok(SpecMeta {
                 id: row.get(0)?,
                 slug: row.get(1)?,
-                status: row.get(2)?,
-                milestone_id: row.get(3)?,
-                created_at: row.get(4)?,
-                ord: row.get(5)?,
+                title: row.get(2)?,
+                status: row.get(3)?,
+                milestone_id: row.get(4)?,
+                created_at: row.get(5)?,
+                ord: row.get(6)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

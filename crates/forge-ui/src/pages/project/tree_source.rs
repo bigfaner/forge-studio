@@ -1,10 +1,9 @@
 //! 左树读面装配（studio-shell-common 5.1）：门面 `project_tree` 一次调用 → `TreeRailModel`。
 //! 过渡直查（逐级内核调用 + 同连接 AC 聚合）已删除；折叠与「每批 5 个」归 TreeRailState。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput, ReadError, SpecCardsInput};
+use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput, ReadError};
 
 use crate::common::wire::{
     MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeRowKey, TreeStatus,
@@ -58,10 +57,7 @@ pub fn load_tree_rail(
         project_key: project_key.to_owned(),
     };
     match reader.project_tree(&input) {
-        Ok(tree) => {
-            let titles = load_spec_titles(reader, project_key, tree.spec_total);
-            Ok(model_of(&tree, &titles))
-        }
+        Ok(tree) => Ok(tree_rail_model_of(&tree)),
         Err(error) => {
             report_degraded(
                 sink,
@@ -75,48 +71,9 @@ pub fn load_tree_rail(
     }
 }
 
-fn load_spec_titles(
-    reader: &SharedReader,
-    project_key: &str,
-    spec_total: u64,
-) -> HashMap<String, String> {
-    let mut titles = HashMap::new();
-    if spec_total == 0 {
-        return titles;
-    }
-    let mut offset = 0u64;
-    let page_size = 200u64;
-    while offset < spec_total {
-        let Ok(page) = reader.spec_cards(&SpecCardsInput {
-            project_key: project_key.to_owned(),
-            milestone_id: None,
-            offset,
-            limit: page_size,
-        }) else {
-            break;
-        };
-        if page.rows.is_empty() {
-            break;
-        }
-        let fetched = u64::try_from(page.rows.len()).unwrap_or(page_size);
-        for card in page.rows {
-            titles.insert(card.slug, card.title);
-        }
-        offset += fetched;
-        if fetched < page_size {
-            break;
-        }
-    }
-    titles
-}
-
 /// `ProjectTree` → 左树模型：挂载期与概览 KPI 共用同一份 `project_tree` 结果。
 #[must_use]
 pub fn tree_rail_model_of(tree: &ProjectTree) -> TreeRailModel {
-    model_of(tree, &HashMap::new())
-}
-
-fn model_of(tree: &ProjectTree, spec_titles: &HashMap<String, String>) -> TreeRailModel {
     let mut roadmaps = Vec::with_capacity(tree.roadmaps.len());
     for roadmap in &tree.roadmaps {
         let milestones = roadmap
@@ -127,11 +84,7 @@ fn model_of(tree: &ProjectTree, spec_titles: &HashMap<String, String>) -> TreeRa
                 seq: milestone.seq,
                 title: milestone.title.clone(),
                 status: status_of(&milestone.status),
-                specs: milestone
-                    .specs
-                    .iter()
-                    .map(|spec| spec_node_of(spec, spec_titles))
-                    .collect(),
+                specs: milestone.specs.iter().map(spec_node_of).collect(),
             })
             .collect();
         roadmaps.push(RoadmapNode {
@@ -141,11 +94,7 @@ fn model_of(tree: &ProjectTree, spec_titles: &HashMap<String, String>) -> TreeRa
             milestones,
         });
     }
-    let standalone: Vec<SpecNode> = tree
-        .standalone_specs
-        .iter()
-        .map(|spec| spec_node_of(spec, spec_titles))
-        .collect();
+    let standalone: Vec<SpecNode> = tree.standalone_specs.iter().map(spec_node_of).collect();
     TreeRailModel {
         read_failed: false,
         overview_pending: tree.pending_count,
@@ -157,13 +106,10 @@ fn model_of(tree: &ProjectTree, spec_titles: &HashMap<String, String>) -> TreeRa
     }
 }
 
-fn spec_node_of(
-    spec: &forge_dispatch::studio_read::SpecNode,
-    spec_titles: &HashMap<String, String>,
-) -> SpecNode {
+fn spec_node_of(spec: &forge_dispatch::studio_read::SpecNode) -> SpecNode {
     SpecNode {
         slug: spec.slug.clone(),
-        title: spec_titles.get(&spec.slug).cloned().unwrap_or_default(),
+        title: spec.title.clone(),
         status: status_of(&spec.status),
         ac_done: spec.ac_done,
         ac_total: spec.ac_total,
@@ -330,6 +276,7 @@ mod tests {
         assert_eq!(roadmap_b.milestones.len(), 1);
         assert_eq!(model.standalone.len(), 1);
         assert_eq!(model.standalone[0].slug, "spec-standalone");
+        assert_eq!(model.standalone[0].title, "夹具 spec-standalone");
         assert_eq!(model.overview_specs, 3);
         assert_eq!(model.overview_pending, 0, "草稿不计待裁决");
         assert_eq!(model.ledger_total, 0);

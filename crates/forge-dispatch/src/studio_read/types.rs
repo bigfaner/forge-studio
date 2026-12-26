@@ -328,6 +328,7 @@ pub struct SpecCardPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecNode {
     pub slug: String,
+    pub title: String,
     pub status: String,
     pub ac_done: u64,
     pub ac_total: u64,

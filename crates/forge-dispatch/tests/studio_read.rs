@@ -1025,11 +1025,14 @@ fn project_tree_returns_full_tree_with_counts() {
             .collect::<Vec<_>>(),
         ["spec-linked-a", "spec-linked-b"]
     );
+    assert_eq!(milestone.specs[0].title, "规格 spec-linked-a");
     assert_eq!(milestone.specs[0].ac_total, 1);
     assert_eq!(milestone.specs[0].ac_done, 1);
+    assert_eq!(milestone.specs[1].title, "规格 spec-linked-b");
     assert_eq!(milestone.specs[1].ac_done, 0);
     assert_eq!(tree.standalone_specs.len(), 1);
     assert_eq!(tree.standalone_specs[0].slug, "spec-standalone");
+    assert_eq!(tree.standalone_specs[0].title, "规格 spec-standalone");
 }
 
 fn assert_specs_carry_milestone_id(xray: &forge_dispatch::studio_read::RoadmapXray) {
