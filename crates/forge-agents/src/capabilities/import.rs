@@ -104,18 +104,12 @@ pub fn import(req: &ImportRequest<'_>) -> Result<ImportOutcome, ImportError> {
     let _guard = IMPORT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let plan = resolve(req)?;
     let cap_root = req.root.capabilities_root()?;
-    let staging = TempImportDir::exclusive_under(&kind_parent(&cap_root, req.kind))?;
+    let staging_root = cap_root.join(".staging");
+    let staging = TempImportDir::exclusive_under(&staging_root)?;
     materialize(plan, &staging.path, req)?;
     validate_staged(req.kind, &staging.path)?;
     let origin = origin_label(&req.source);
     commit(req.kind, req.overwrite, &staging.path, &cap_root, &origin)
-}
-
-fn kind_parent(cap_root: &Path, kind: CapabilityKind) -> PathBuf {
-    match kind {
-        CapabilityKind::Skill => cap_root.join("skills"),
-        CapabilityKind::Expert => cap_root.join("experts"),
-    }
 }
 
 fn origin_label(source: &ImportSource) -> String {
@@ -882,6 +876,11 @@ impl Drop for TempImportDir {
         {
             warn_temp_cleanup(&self.path, &err);
         }
+        if let Some(parent) = self.path.parent()
+            && parent.file_name().is_some_and(|name| name == ".staging")
+        {
+            let _ = fs::remove_dir(parent);
+        }
     }
 }
 
@@ -1027,6 +1026,7 @@ fn commit(
     origin: &str,
 ) -> Result<ImportOutcome, ImportError> {
     let name = derive_name(kind, staging)?;
+    naming::check_component(&name)?;
     naming::check_duplicates(&name)?;
     check_staged_frontmatter(kind, staging, &name)?;
     let staged_entry = match kind {
@@ -1037,7 +1037,8 @@ fn commit(
         CapabilityKind::Skill => skills_dir(cap_root, &name),
         CapabilityKind::Expert => experts_file(cap_root, &name),
     };
-    land(&staged_entry, &target, overwrite)?;
+    let staging_root = cap_root.join(".staging");
+    land(&staged_entry, &target, overwrite, &staging_root)?;
     record_imported(cap_root, kind, &name, origin)?;
     Ok(ImportOutcome {
         name,
@@ -1045,30 +1046,36 @@ fn commit(
     })
 }
 
-/// 落盘：默认创建独占；`overwrite` 时既有条目先挪到同级备份，新条目就位后
+/// 落盘：默认创建独占；`overwrite` 时既有条目先挪到 `.staging` 备份，新条目就位后
 /// 删备份，中途失败把备份挪回，旧条目不丢。
-fn land(staging: &Path, target: &Path, overwrite: bool) -> Result<(), ImportError> {
+fn land(
+    staging: &Path,
+    target: &Path,
+    overwrite: bool,
+    staging_root: &Path,
+) -> Result<(), ImportError> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
     if !overwrite {
         return rename_exclusive(staging, target);
     }
     let existing = fs::symlink_metadata(target).is_ok();
-    let backup = target.with_extension(format!(
-        "import-backup-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos())
-    ));
+    let backup = staging_root.join(next_token("import-backup"));
     if existing {
+        fs::create_dir_all(staging_root)?;
         fs::rename(target, &backup)?;
     }
     if let Err(error) = fs::rename(staging, target) {
         if existing {
             fs::rename(&backup, target)?;
+            let _ = fs::remove_dir(staging_root);
         }
         return Err(error.into());
     }
     if existing {
         remove_any(&backup)?;
+        let _ = fs::remove_dir(staging_root);
     }
     Ok(())
 }
@@ -2430,5 +2437,75 @@ mod tests {
                 .unwrap_or_else(|err| panic!("派生名应取 .md 去扩展名：{err:?}")),
             "UPPER"
         );
+    }
+
+    #[test]
+    fn commit_rejects_path_unsafe_names_and_cleans_staging() {
+        for bad_name in ["CON", "trailing.", "trailing "] {
+            let root = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+            let cap_root = root.path().join("capabilities");
+            let staging_root = cap_root.join(".staging");
+            let staging = TempImportDir::exclusive_under(&staging_root)
+                .unwrap_or_else(|e| panic!("staging 应可建：{e}"));
+            let entry_dir = staging.path.join(bad_name);
+            fs::create_dir_all(&entry_dir).unwrap_or_else(|e| panic!("夹具目录应可建：{e}"));
+            fs::write(entry_dir.join("SKILL.md"), b"# bad\n")
+                .unwrap_or_else(|e| panic!("夹具文件应可写：{e}"));
+
+            let err = commit(
+                CapabilityKind::Skill,
+                false,
+                &staging.path,
+                &cap_root,
+                "local:bad",
+            )
+            .expect_err(&format!("{bad_name} 应被 commit 拒绝"));
+            assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID", "{bad_name}");
+            drop(staging);
+            assert!(
+                !staging_root.exists(),
+                "失败后空 .staging 应已清理：{bad_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn staging_and_backup_live_under_dot_staging_and_clean_up() {
+        let root = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        let cap_root = root.path().join("capabilities");
+        let target = cap_root.join("skills").join("dup");
+        fs::create_dir_all(&target).unwrap_or_else(|e| panic!("既有目录应可建：{e}"));
+        fs::write(target.join("SKILL.md"), b"old\n")
+            .unwrap_or_else(|e| panic!("既有文件应可写：{e}"));
+
+        let staging_root = cap_root.join(".staging");
+        let staging = TempImportDir::exclusive_under(&staging_root)
+            .unwrap_or_else(|e| panic!("staging 应可建：{e}"));
+        assert!(staging.path.starts_with(&staging_root));
+        let staged_entry = staging.path.join("dup");
+        fs::create_dir_all(&staged_entry).unwrap_or_else(|e| panic!("staging 条目应可建：{e}"));
+        fs::write(staged_entry.join("SKILL.md"), b"new\n")
+            .unwrap_or_else(|e| panic!("staging 文件应可写：{e}"));
+
+        land(&staged_entry, &target, true, &staging_root)
+            .unwrap_or_else(|e| panic!("覆盖落盘应成功：{e}"));
+        drop(staging);
+
+        assert_eq!(
+            fs::read_to_string(target.join("SKILL.md"))
+                .unwrap_or_else(|e| panic!("新文件应可读：{e}")),
+            "new\n"
+        );
+        assert!(!staging_root.exists(), "覆盖完成后 .staging 应已清理");
+        let skill_siblings: Vec<String> = fs::read_dir(cap_root.join("skills"))
+            .unwrap_or_else(|e| panic!("skills 目录应可读：{e}"))
+            .map(|e| {
+                e.unwrap_or_else(|err| panic!("目录项应可读：{err}"))
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(skill_siblings, vec!["dup".to_owned()]);
     }
 }

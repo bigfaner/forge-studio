@@ -426,6 +426,7 @@ pub fn delete(forge_home: &Path, kind: CapabilityKind, name: &str) -> Result<(),
     let (mut manifest, _) = manifest::load(&cap_root);
     manifest.disabled_skills.retain(|n| n != name);
     manifest.disabled_experts.retain(|n| n != name);
+    manifest.sources.remove(name);
     manifest::store(&cap_root, &manifest)?;
     let (mut file, _) = digests::load(&cap_root);
     file.skills.remove(name);
@@ -731,7 +732,7 @@ pub fn on_disk_digest(
                 .skill_dir
                 .resolve(scope_root)
                 .join(name);
-            if !dir.is_dir() {
+            if !dir.is_dir() || !dir.join("SKILL.md").is_file() {
                 return Ok(None);
             }
             let mut files = BTreeMap::new();
@@ -1233,5 +1234,64 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn on_disk_digest_returns_none_for_empty_or_skill_md_less_dir() {
+        let root = tempdir().expect("临时目录应可创建");
+        let dir = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::Project)
+            .skill_dir
+            .resolve(root.path())
+            .join("empty-skill");
+        fs::create_dir_all(&dir).expect("创建空目录应成功");
+        assert_eq!(
+            on_disk_digest(
+                CapabilityKind::Skill,
+                Agent::Codex,
+                Scope::Project,
+                root.path(),
+                "empty-skill",
+            )
+            .expect("摘要应成功"),
+            None
+        );
+
+        let home = tempdir().expect("临时目录应可创建");
+        let report = status(
+            home.path(),
+            CapabilityKind::Skill,
+            "empty-skill",
+            Agent::Codex,
+            Scope::Project,
+            root.path(),
+            true,
+        );
+        assert_eq!(report.status, EntryStatus::Missing);
+    }
+
+    #[test]
+    fn delete_removes_manifest_source_entry() {
+        let home = tempdir().expect("临时目录应可创建");
+        let cap_root = capabilities_root(home.path()).expect("解析应成功");
+        create_skill(home.path(), "my-skill").expect("创建技能应成功");
+        record_imported(
+            &cap_root,
+            CapabilityKind::Skill,
+            "my-skill",
+            "local:my-skill",
+        )
+        .expect("写入 source 应成功");
+        let (before, _) = manifest::load(&cap_root);
+        assert_eq!(
+            before.sources.get("my-skill").map(String::as_str),
+            Some("local:my-skill")
+        );
+
+        delete(home.path(), CapabilityKind::Skill, "my-skill").expect("删除应成功");
+        let (after, _) = manifest::load(&cap_root);
+        assert!(!after.sources.contains_key("my-skill"));
     }
 }

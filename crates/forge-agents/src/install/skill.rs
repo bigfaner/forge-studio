@@ -174,7 +174,54 @@ pub(crate) fn install_tree_dir(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    write_tree_atomically_with_recovery(&target_dir, files, &RealFs, recover_from_backup)
+    write_tree_atomically_with_recovery(&target_dir, files, &RealFs, |swap_backup| {
+        restore_unmanaged_files(swap_backup, &target_dir, files)?;
+        recover_from_backup(swap_backup)
+    })
+}
+
+fn restore_unmanaged_files(
+    swap_backup: &Path,
+    target_dir: &Path,
+    manifest: &BTreeMap<PathBuf, Vec<u8>>,
+) -> io::Result<()> {
+    fn walk(
+        src: &Path,
+        dst: &Path,
+        rel: &Path,
+        manifest: &BTreeMap<PathBuf, Vec<u8>>,
+    ) -> io::Result<()> {
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let child_rel = rel.join(entry.file_name());
+            if file_type.is_dir() {
+                walk(
+                    &entry.path(),
+                    &dst.join(entry.file_name()),
+                    &child_rel,
+                    manifest,
+                )?;
+            } else if file_type.is_file() {
+                if manifest.contains_key(&child_rel) {
+                    continue;
+                }
+                let dst_file = dst.join(entry.file_name());
+                let parent = dst_file
+                    .parent()
+                    .ok_or_else(|| io::Error::other("补回路径缺少父目录"))?;
+                fs::create_dir_all(parent)?;
+                fs::copy(entry.path(), &dst_file)?;
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("备份含非常规文件：{}", entry.path().display()),
+                ));
+            }
+        }
+        Ok(())
+    }
+    walk(swap_backup, target_dir, Path::new(""), manifest)
 }
 
 pub(crate) fn uninstall_tree_dir(
@@ -729,6 +776,11 @@ mod tests {
             backup_entries,
             vec!["SKILL.md".to_string()],
             "备份只应含托管文件，不应搬走用户文件"
+        );
+        assert_eq!(
+            must(fs::read_to_string(target.join("用户自己的笔记.txt"))),
+            "用户内容\n",
+            "安装自定义技能时用户自建文件应保留"
         );
     }
 
