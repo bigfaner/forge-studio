@@ -181,6 +181,23 @@ impl std::fmt::Debug for SpecDetailPage {
 }
 
 impl SpecDetailPage {
+    pub(crate) fn invalidate_bug(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        self.bug_cache.invalidate(&bug_id.to_owned());
+        if self
+            .spec
+            .as_ref()
+            .is_some_and(|card| card.bugs.iter().any(|bug| bug.id == bug_id))
+        {
+            self.reload(cx);
+        }
+    }
+
+    pub(crate) fn invalidate_spec(&mut self, slug: &str, cx: &mut Context<Self>) {
+        if self.slug.as_deref() == Some(slug) {
+            self.reload(cx);
+        }
+    }
+
     /// 详情卡读面装配：`spec_detail_card` 一次调用，失败落兜底态。
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(slug) = self.slug.clone() else {
@@ -518,7 +535,7 @@ impl SpecDetailPage {
                             cx,
                         );
                         page.update(cx, |page: &mut SpecDetailPage, cx| {
-                            cx.emit(ShellStatus::Pending);
+                            cx.emit(ShellStatus::SpecDetailCard { slug: slug.clone() });
                             page.reload(cx);
                         })
                         .ok();

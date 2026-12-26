@@ -291,6 +291,7 @@ enum DecisionWriteOutcome {
     Done {
         toast: String,
         reload_specs: bool,
+        spec_slug: Option<String>,
     },
     Failed {
         action: &'static str,
@@ -380,6 +381,7 @@ impl DecisionWriteJob {
                 Ok(()) => DecisionWriteOutcome::Done {
                     toast: format!("已验收通过 {title}"),
                     reload_specs: true,
+                    spec_slug: Some(slug),
                 },
                 Err(failure) => DecisionWriteOutcome::Failed {
                     action: "验收通过",
@@ -390,6 +392,7 @@ impl DecisionWriteJob {
                 Ok(()) => DecisionWriteOutcome::Done {
                     toast: format!("已打回 {slug}"),
                     reload_specs: true,
+                    spec_slug: Some(slug),
                 },
                 Err(failure) => DecisionWriteOutcome::Failed {
                     action: "打回",
@@ -401,6 +404,7 @@ impl DecisionWriteJob {
                     Ok(local_id) => DecisionWriteOutcome::Done {
                         toast: format!("已派生修复卡 {local_id}"),
                         reload_specs: false,
+                        spec_slug: None,
                     },
                     Err(failure) => DecisionWriteOutcome::Failed {
                         action: "派生修复卡",
@@ -413,6 +417,7 @@ impl DecisionWriteJob {
                     Ok(()) => DecisionWriteOutcome::Done {
                         toast: format!("已转中断 {title}"),
                         reload_specs: false,
+                        spec_slug: None,
                     },
                     Err(failure) => DecisionWriteOutcome::Failed {
                         action: "转中断",
@@ -425,6 +430,7 @@ impl DecisionWriteJob {
                     Ok(()) => DecisionWriteOutcome::Done {
                         toast: format!("已流转 {slug} → {}", to.label()),
                         reload_specs: true,
+                        spec_slug: Some(slug),
                     },
                     Err(failure) => DecisionWriteOutcome::Failed {
                         action: "状态流转",
@@ -1010,8 +1016,11 @@ impl OverviewPage {
     }
 
     /// 写径成功后的读模型缓存失效链：壳计数失效重读 + 待裁决行与 KPI 重读。
-    fn after_decision_write(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ShellStatus::Pending);
+    fn after_decision_write(&mut self, spec_slug: Option<String>, cx: &mut Context<Self>) {
+        match spec_slug {
+            Some(slug) => cx.emit(ShellStatus::SpecDetailCard { slug }),
+            None => cx.emit(ShellStatus::Pending),
+        }
         self.reload_decisions(cx);
         self.reload_overview(cx);
     }
@@ -1050,9 +1059,10 @@ impl OverviewPage {
             DecisionWriteOutcome::Done {
                 toast,
                 reload_specs,
+                spec_slug,
             } => {
                 window.push_notification(Notification::success(toast), cx);
-                self.after_decision_write(cx);
+                self.after_decision_write(spec_slug, cx);
                 if reload_specs {
                     self.reload_specs(cx);
                 }
@@ -1065,6 +1075,11 @@ impl OverviewPage {
 
     fn decision_row(&self, key: &str) -> Option<&DecisionItem> {
         self.decisions.iter().find(|row| row.key == key)
+    }
+
+    pub(crate) fn invalidate_bug(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        self.bug_cache.invalidate(&bug_id.to_owned());
+        self.reload_bugs(cx);
     }
 
     /// OpenBug 落地：详情装载成功置待开标记，失败不开窗（显示与行为不分叉）。
@@ -3107,7 +3122,14 @@ mod tests {
         }
         .run(&ok, "proj");
         assert!(
-            matches!(outcome, DecisionWriteOutcome::Done { toast, reload_specs: true } if toast == "已验收通过 标题"),
+            matches!(
+                outcome,
+                DecisionWriteOutcome::Done {
+                    toast,
+                    reload_specs: true,
+                    spec_slug: Some(_),
+                } if toast == "已验收通过 标题"
+            ),
             "成功只走 toast 文案，不产生报告行"
         );
         let failing = FakeDecisionWrite {

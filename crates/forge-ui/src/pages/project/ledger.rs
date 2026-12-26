@@ -481,7 +481,12 @@ impl LedgerPage {
         })
     }
 
-    fn open_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn invalidate_bug(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        self.detail_cache.invalidate(&bug_id.to_owned());
+        self.reload(cx);
+    }
+
+    pub(crate) fn open_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
         self.dialog = Some(bug_id.to_owned());
         match open_bug_diagnosed(
             &mut self.detail_cache,
@@ -497,6 +502,11 @@ impl LedgerPage {
             None => self.dialog = None,
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bug_detail(&self) -> Option<&Arc<GetBugResponse>> {
+        self.detail.as_ref()
     }
 
     fn shown_type_rows(&self) -> Vec<(String, u64)> {

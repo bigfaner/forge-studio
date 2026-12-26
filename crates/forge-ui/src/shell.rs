@@ -295,11 +295,26 @@ impl Studio {
     /// 窗口内的失效合并进既已排定的那一次重读，不另起。
     /// 面包屑回填（里程碑页 `M{seq} · 标题`）只登记标签，不触发重读。
     pub fn invalidate(&mut self, status: ShellStatus, cx: &mut Context<Self>) {
-        if let ShellStatus::Crumb { id, label } = status {
-            self.milestone_crumb_labels.insert(id, label);
-            cx.notify();
-            return;
+        match status {
+            ShellStatus::Crumb { id, label } => {
+                self.milestone_crumb_labels.insert(id, label);
+                cx.notify();
+            }
+            ShellStatus::BugCard { bug_id } => {
+                self.invalidate_shell_counts(cx);
+                self.invalidate_bug_views(&bug_id, cx);
+            }
+            ShellStatus::SpecDetailCard { slug } => {
+                self.invalidate_shell_counts(cx);
+                self.invalidate_spec_views(&slug, cx);
+            }
+            ShellStatus::Pending | ShellStatus::Workers => {
+                self.invalidate_shell_counts(cx);
+            }
         }
+    }
+
+    fn invalidate_shell_counts(&mut self, cx: &mut Context<Self>) {
         match self.project_key.clone() {
             Some(key) => {
                 self.status_cache.invalidate(&key);
@@ -307,6 +322,52 @@ impl Studio {
                 self.reload_tree(cx);
             }
             None => self.reload_counts(cx),
+        }
+    }
+
+    fn invalidate_bug_views(&self, bug_id: &str, cx: &mut Context<Self>) {
+        if let Some(view) = self.views.get(&PageId::Ledger)
+            && let Ok(page) = view
+                .clone()
+                .downcast::<crate::pages::project::ledger::LedgerPage>()
+        {
+            page.update(cx, |page, cx| page.invalidate_bug(bug_id, cx));
+        }
+        if let Some(view) = self.views.get(&PageId::Overview)
+            && let Ok(page) = view
+                .clone()
+                .downcast::<crate::pages::project::overview::OverviewPage>()
+        {
+            page.update(cx, |page, cx| page.invalidate_bug(bug_id, cx));
+        }
+        if let Some(view) = self.views.get(&PageId::SpecDetail)
+            && let Ok(page) = view
+                .clone()
+                .downcast::<crate::pages::project::spec_detail::SpecDetailPage>()
+        {
+            page.update(cx, |page, cx| page.invalidate_bug(bug_id, cx));
+        }
+    }
+
+    fn invalidate_spec_views(&self, slug: &str, cx: &mut Context<Self>) {
+        if let Some(view) = self.views.get(&PageId::SpecDetail)
+            && let Ok(page) = view
+                .clone()
+                .downcast::<crate::pages::project::spec_detail::SpecDetailPage>()
+        {
+            page.update(cx, |page, cx| page.invalidate_spec(slug, cx));
+        }
+        if self.current != PageId::Overview
+            && let Some(view) = self.views.get(&PageId::Overview)
+            && let Ok(page) = view
+                .clone()
+                .downcast::<crate::pages::project::overview::OverviewPage>()
+        {
+            page.update(cx, |page, cx| {
+                page.reload_decisions(cx);
+                page.reload_specs(cx);
+                page.reload_overview(cx);
+            });
         }
     }
 
@@ -463,6 +524,7 @@ impl Studio {
         self.views.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
+        self.milestone_crumb_labels.clear();
         self.tree_sync = TreeSync::Pending;
         self.goto_page(PAGES[0].meta.id, None, None);
         let rail = self.ensure_rail(cx);
@@ -489,6 +551,7 @@ impl Studio {
         self.views.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
+        self.milestone_crumb_labels.clear();
         self.tree_sync = TreeSync::Pending;
         self.goto_page(page, None, None);
         let rail = self.ensure_rail(cx);
@@ -2642,6 +2705,291 @@ mod tests {
             assert!(
                 studio.subscriptions.len() <= 2,
                 "按 PageId 覆盖订阅，不随重建累积"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn switch_project_clears_milestone_crumb_labels(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (_window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        studio.update(cx, |studio, cx| {
+            studio.invalidate(
+                ShellStatus::Crumb {
+                    id: "ms-1".to_owned(),
+                    label: "M1 · 首阶段".to_owned(),
+                },
+                cx,
+            );
+            assert_eq!(
+                studio
+                    .milestone_crumb_labels()
+                    .get("ms-1")
+                    .map(String::as_str),
+                Some("M1 · 首阶段")
+            );
+            studio.switch_project("proj-b", cx);
+        });
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert!(studio.milestone_crumb_labels().is_empty());
+        });
+    }
+
+    fn open_studio_for_home(
+        home: &Path,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        Entity<Studio>,
+        SharedReader,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let reader = production_reader(home);
+        let mut studio_entity = None;
+        let window = cx.add_window(|window, cx| {
+            let studio = cx.new(|cx| {
+                Studio::with_loaders(
+                    counting_loader(&Arc::new(AtomicU64::new(0))),
+                    Arc::new(|_, _| Vec::new()),
+                    Arc::new(|_, _| ProjectCounts::default()),
+                    cx,
+                )
+            });
+            studio_entity = Some(studio.clone());
+            gpui_kit::component::Root::new(studio, window, cx)
+        });
+        let studio = studio_entity.expect("壳实体应在开窗时构造");
+        cx.update(|cx| {
+            cx.set_global(crate::studio_read::StudioReaderHandle(Arc::clone(&reader)));
+        });
+        cx.run_until_parked();
+        (window, studio, reader)
+    }
+
+    fn seed_open_bug(home: &Path) -> (forge_project::service::BugService, String) {
+        use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+        use forge_project::service::{BugService, RecordBugInput, SessionContext};
+
+        struct NoopRunner;
+        impl CommandRunner for NoopRunner {
+            fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+                Err(RunError {
+                    message: "unused".to_owned(),
+                    timed_out: false,
+                })
+            }
+        }
+
+        let conn = forge_compose::open_forge_db(home, &TestClock).expect("建临时库");
+        conn.lock()
+            .expect("连接锁")
+            .execute(
+                "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+                 VALUES ('p-a', 'proj-a', '项目甲', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                [],
+            )
+            .expect("预置项目行");
+        let bugs =
+            BugService::from_parts(Arc::clone(&conn), Arc::new(NoopRunner), Arc::new(TestClock));
+        let recorded = bugs
+            .record_bug(
+                &RecordBugInput {
+                    project_key: "proj-a".to_owned(),
+                    summary: "缓存失效测试缺陷".to_owned(),
+                    bug_desc: "描述".to_owned(),
+                    trigger_desc: "触发".to_owned(),
+                    expected: "预期".to_owned(),
+                    actual: "实际".to_owned(),
+                    suspected: None,
+                    error_type: None,
+                    recurrence_of: None,
+                    source_task_id: None,
+                    container_slug: None,
+                },
+                &SessionContext::default(),
+            )
+            .expect("记 bug");
+        (bugs, recorded.card.row.id)
+    }
+
+    #[gpui_kit::test]
+    fn bug_card_invalidation_reloads_updated_status_on_reopen(cx: &mut gpui_kit::TestAppContext) {
+        use forge_project::service::{BugOutcome, ResolveBugInput, SessionContext};
+
+        let home = tempfile::tempdir().expect("临时根");
+        let (bugs, bug_id) = seed_open_bug(home.path());
+
+        let (window, studio, reader) = open_studio_for_home(home.path(), cx);
+        studio.update(cx, |studio, _| {
+            studio.forge_root = home.path().to_path_buf();
+            studio.reader = Arc::clone(&reader);
+            studio.project_key = Some("proj-a".to_owned());
+            studio.navigate(NavTarget::Ledger, None);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染台账页");
+        cx.run_until_parked();
+
+        let ledger = studio.read_with(cx, |studio, _| {
+            studio
+                .page_view(PageId::Ledger)
+                .expect("台账页已挂载")
+                .downcast::<crate::pages::project::ledger::LedgerPage>()
+                .expect("类型匹配")
+        });
+        ledger.update(cx, |page, cx| {
+            page.open_bug_target(&bug_id, cx);
+            assert_eq!(
+                page.bug_detail()
+                    .expect("首次打开应命中读面")
+                    .card
+                    .row
+                    .bug_status,
+                forge_project::BugStatus::Open
+            );
+        });
+
+        bugs.resolve_bug(
+            &ResolveBugInput {
+                project_key: "proj-a".to_owned(),
+                bug_id: bug_id.clone(),
+                outcome: BugOutcome::Fixed,
+                commit_hash: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+                fix_approach: Some("修复并验证".to_owned()),
+                unresolved_reason: None,
+                close_kind: None,
+                close_reason: None,
+                duplicate_of: None,
+            },
+            &SessionContext::default(),
+        )
+        .expect("解决 bug");
+
+        ledger.update(cx, |_, cx| {
+            cx.emit(ShellStatus::BugCard {
+                bug_id: bug_id.clone(),
+            });
+        });
+        cx.run_until_parked();
+
+        ledger.update(cx, |page, cx| {
+            page.open_bug_target(&bug_id, cx);
+            assert_eq!(
+                page.bug_detail()
+                    .expect("失效后重开应读取新状态")
+                    .card
+                    .row
+                    .bug_status,
+                forge_project::BugStatus::Fixed
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn spec_detail_card_invalidation_reloads_updated_status_on_reopen(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use forge_infra::ports::Clock as _;
+        use forge_spec::doc_writer::FsDocWriter;
+        use forge_spec::machines::SpecStatus;
+        use forge_spec::service::SpecService;
+        use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
+
+        let home = tempfile::tempdir().expect("临时根");
+        let conn = forge_compose::open_forge_db(home.path(), &TestClock).expect("建临时库");
+        let specs = SpecService::from_shared(conn);
+        let writer = FsDocWriter {
+            project_root: home.path().join("project"),
+        };
+        specs
+            .create_spec(
+                &CreateSpecInput {
+                    project_key: "proj-a".to_owned(),
+                    slug: "spec-a".to_owned(),
+                    title: "缓存失效测试规格".to_owned(),
+                    tiers: None,
+                    goals: vec![GoalInput {
+                        title: "G1".to_owned(),
+                        brief: None,
+                        acs: vec!["AC1".to_owned()],
+                    }],
+                    doc_rel_path: None,
+                    doc_content: None,
+                    milestone_id: None,
+                },
+                &writer,
+                TestClock.now(),
+            )
+            .expect("建 spec");
+
+        let (window, studio, reader) = open_studio_for_home(home.path(), cx);
+        studio.update(cx, |studio, _| {
+            studio.forge_root = home.path().to_path_buf();
+            studio.reader = Arc::clone(&reader);
+            studio.project_key = Some("proj-a".to_owned());
+            studio.navigate(
+                NavTarget::SpecDetail {
+                    slug: "spec-a".to_owned(),
+                    view: SpecView::AcLink,
+                },
+                None,
+            );
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染规格详情页");
+        cx.run_until_parked();
+
+        let spec_page = studio.read_with(cx, |studio, _| {
+            studio
+                .page_view(PageId::SpecDetail)
+                .expect("规格详情页已挂载")
+                .downcast::<crate::pages::project::spec_detail::SpecDetailPage>()
+                .expect("类型匹配")
+        });
+        spec_page.read_with(cx, |page, _| {
+            assert_eq!(
+                page.spec().expect("首次打开应读到规格").head.status,
+                "draft"
+            );
+        });
+
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: "proj-a".to_owned(),
+                    slug: "spec-a".to_owned(),
+                    to: SpecStatus::AwaitingApproval,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                TestClock.now(),
+            )
+            .expect("流转 spec");
+
+        studio.update(cx, |studio, cx| {
+            studio.invalidate(
+                ShellStatus::SpecDetailCard {
+                    slug: "spec-a".to_owned(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        spec_page.read_with(cx, |page, _| {
+            assert_eq!(
+                page.spec().expect("失效后重读应取到新状态").head.status,
+                "awaiting_approval"
             );
         });
     }
