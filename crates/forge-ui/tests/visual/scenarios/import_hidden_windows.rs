@@ -2,30 +2,42 @@
 //! 直调 run_import 走文件夹导入，断言落盘树与列表均无隐藏条目。
 //! 属性 API 平台专有，实现体 `#[cfg(windows)]`；非 Windows 清单为空。
 
+#[cfg(windows)]
 use super::support::{capability_home, click_sidebar, page_of, scenario};
+#[cfg(windows)]
 use forge_ui::pages::PageId;
+#[cfg(windows)]
 use forge_ui::skills_page::SkillsPage;
+#[cfg(windows)]
 use gpui_kit::test::TestWindowExt as _;
+#[cfg(windows)]
 use gpui_kit::{App, ElementId, Window, px};
 
-use crate::harness::{Scenario, Step, settle_when};
+use crate::harness::Scenario;
+#[cfg(windows)]
+use crate::harness::{Step, settle_when};
 
+#[cfg(windows)]
 const HIDDEN_SKILL: &str = "hidden-walk-skill";
 
+#[cfg(windows)]
 pub(super) fn scenarios() -> Vec<Scenario> {
-    if cfg!(windows) {
-        vec![scenario("import-hidden-windows", hidden_steps())]
-    } else {
-        Vec::new()
-    }
+    vec![scenario("import-hidden-windows", hidden_steps())]
 }
 
+#[cfg(not(windows))]
+pub(super) fn scenarios() -> Vec<Scenario> {
+    Vec::new()
+}
+
+#[cfg(windows)]
 fn visible(window: &Window, name: &str) -> bool {
     window
         .try_find(ElementId::from(name.to_owned()))
         .is_some_and(|element| element.visible() && element.bounds().size.height > px(0.))
 }
 
+#[cfg(windows)]
 fn entry_in_list(window: &Window, name: &str) -> bool {
     visible(window, &format!("skill-toggle-{name}"))
 }

@@ -39,7 +39,7 @@ use crate::common::highlight::{Kinship, NodeId};
 use crate::common::labels::{StatusLabel, UNKNOWN_STATUS};
 use crate::common::widgets::{self as widgets};
 use crate::common::widgets::{
-    HistoryEntry, HistoryLine, HistoryPill, KpiCell, KpiClick, KpiTone, PillVariant,
+    HistoryEntry, KpiCell, KpiClick, KpiTone, PillVariant,
     WireTaskCardFace, chip_file, commit_pill, head_count, history_card, is_image_artifact,
     kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block, segmented, tier_chip,
     wire_task_card_rows,
