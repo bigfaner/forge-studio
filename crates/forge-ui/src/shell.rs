@@ -740,6 +740,7 @@ impl Studio {
             return;
         }
         if !self.has_unsaved_capability_edit(cx) {
+            self.discard_capability_edit(cx);
             self.open_page(page);
             cx.notify();
             return;
@@ -767,6 +768,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if !self.has_unsaved_capability_edit(cx) {
+            self.discard_capability_edit(cx);
             self.switch_project(&project_key, cx);
             return;
         }
@@ -788,6 +790,7 @@ impl Studio {
 
     fn guarded_jump_back(&mut self, depth: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_unsaved_capability_edit(cx) {
+            self.discard_capability_edit(cx);
             self.jump_back(depth, cx);
             return;
         }
@@ -814,6 +817,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if !self.has_unsaved_capability_edit(cx) {
+            self.discard_capability_edit(cx);
             self.navigate(target, selection);
             cx.notify();
             return;
@@ -3520,8 +3524,9 @@ mod tests {
             window.render_frame(cx);
         })
         .expect("无改动切换分段");
-        studio.read_with(cx, |studio, _| {
+        studio.read_with(cx, |studio, cx| {
             assert_eq!(studio.current_page(), PageId::Experts);
+            assert!(!skills_view.read(cx).is_editing());
         });
 
         // 有未保存改动时弹出确认框且停留在当前页
@@ -3649,6 +3654,92 @@ mod tests {
         .expect("确认放弃后切到概览");
         studio.read_with(cx, |studio, _| {
             assert_eq!(studio.current_page(), PageId::Overview);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn project_switch_guards_dirty_capability_edit(cx: &mut gpui_kit::TestAppContext) {
+        let home = tempfile::tempdir().expect("临时根");
+        forge_compose::open_forge_db(home.path(), &TestClock).expect("建临时库");
+        let (window, studio, _reader) = open_studio_for_home(home.path(), cx);
+        studio.update(cx, |studio, _| {
+            studio.projects = vec![
+                ProjectRow {
+                    key: "proj-a".into(),
+                    title: "甲项目".into(),
+                    path: "/tmp/proj-a".into(),
+                    ..ProjectRow::default()
+                },
+                ProjectRow {
+                    key: "proj-b".into(),
+                    title: "乙项目".into(),
+                    path: "/tmp/proj-b".into(),
+                    ..ProjectRow::default()
+                },
+            ];
+            studio.project_key = Some("proj-a".into());
+            studio.open_page(PageId::Skills);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("首帧渲染技能页");
+
+        let skills_view = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
+            .expect("技能页已挂载")
+            .downcast::<crate::skills_page::SkillsPage>()
+            .expect("类型匹配");
+
+        // 无改动切项目直接无感退出编辑态并切换成功
+        cx.update_window(window.into(), |_, window, cx| {
+            skills_view.update(cx, |page, cx| page.begin_new(window, cx));
+            studio.update(cx, |studio, cx| {
+                studio.guarded_switch_project("proj-b".into(), window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .expect("无改动切项目");
+        studio.read_with(cx, |studio, cx| {
+            assert_eq!(studio.project_key.as_deref(), Some("proj-b"));
+            assert!(!skills_view.read(cx).is_editing());
+        });
+
+        // 有未保存改动切项目时弹确认框并停留在原项目，确认后切项目
+        let skills_view = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
+            .expect("技能页已重新挂载")
+            .downcast::<crate::skills_page::SkillsPage>()
+            .expect("类型匹配");
+        cx.update_window(window.into(), |_, window, cx| {
+            skills_view.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.apply_test_draft_source("# 未保存技能".into(), cx);
+            });
+            studio.update(cx, |studio, cx| {
+                studio.guarded_switch_project("proj-a".into(), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(ElementId::from("unsaved-guard-discard"))
+                    .visible(),
+                "有未保存改动切项目应弹出确认框"
+            );
+        })
+        .expect("有改动切项目弹确认框");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.project_key.as_deref(), Some("proj-b"));
+        });
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(ElementId::from("unsaved-guard-discard"), cx);
+            window.render_frame(cx);
+        })
+        .expect("确认放弃后切到目标项目");
+        studio.read_with(cx, |studio, cx| {
+            assert_eq!(studio.project_key.as_deref(), Some("proj-a"));
+            assert!(!skills_view.read(cx).is_editing());
         });
     }
 }

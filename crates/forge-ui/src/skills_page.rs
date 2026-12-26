@@ -889,8 +889,22 @@ impl SkillsPage {
     }
 
     #[must_use]
+    pub fn is_editing(&self) -> bool {
+        self.state.edit.is_some()
+    }
+
+    #[must_use]
     pub fn has_unsaved_changes(&self) -> bool {
         self.state.has_unsaved_changes()
+    }
+
+    #[cfg(test)]
+    pub fn apply_test_draft_source(&mut self, source: String, cx: &mut Context<Self>) {
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::SetDraftSource(source), &self.scan_entries());
+        cx.notify();
     }
 
     fn project_statuses(&self, name: &str) -> Option<Vec<EntryStatus>> {
@@ -2996,5 +3010,79 @@ mod tests {
             assert!(window.find("skills-list-empty").visible());
         })
         .expect("窗口内查询失败");
+    }
+
+    #[gpui_kit::test]
+    fn dirty_guard_protects_cancel_and_entry_switch(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| FullPageProbe {
+            page: page.clone(),
+        });
+        let list = entries(&[("alpha", "甲"), ("beta", "乙")]);
+        page.update(cx, |page, _| {
+            page.scan = catalog::TwoLevelSnapshot::Ready(catalog::TwoLevelEntries {
+                user: list.clone(),
+                project: None,
+                custom_error: None,
+            });
+            page.state = page
+                .state
+                .clone()
+                .apply(SkillsEvent::Select(Some("alpha".into())), &list);
+        });
+
+        // 无改动取消与切条目直接无感退出
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.request_cancel_edit(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(!page.read(cx).is_editing());
+            assert!(window.try_find("unsaved-guard-discard").is_none());
+
+            page.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.request_select_entry("beta".into(), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(!page.read(cx).is_editing());
+            assert_eq!(page.read(cx).state.selected.as_deref(), Some("beta"));
+            assert!(window.try_find("unsaved-guard-discard").is_none());
+        })
+        .expect("无改动退出失败");
+
+        // 有未保存改动时取消与切条目均弹确认框，确认后退出
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.apply_test_draft_source("# 未保存".into(), cx);
+                page.request_cancel_edit(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(page.read(cx).is_editing());
+            assert!(window.find("unsaved-guard-discard").visible());
+            window.click("unsaved-guard-discard", cx);
+            window.render_frame(cx);
+            assert!(!page.read(cx).is_editing());
+
+            page.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.apply_test_draft_source("# 未保存切换".into(), cx);
+                page.request_select_entry("alpha".into(), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(page.read(cx).is_editing());
+            assert_eq!(page.read(cx).state.selected.as_deref(), Some("beta"));
+            assert!(window.find("unsaved-guard-discard").visible());
+            window.click("unsaved-guard-discard", cx);
+            window.render_frame(cx);
+            assert!(!page.read(cx).is_editing());
+            assert_eq!(page.read(cx).state.selected.as_deref(), Some("alpha"));
+        })
+        .expect("有改动守卫失败");
     }
 }
