@@ -1,4 +1,5 @@
 mod ac_cards;
+mod agent_picker;
 mod alert;
 mod bug_row;
 mod capability_dialogs;
@@ -26,6 +27,10 @@ mod text;
 mod wire_card;
 
 pub use ac_cards::{AC_PREVIEW_LIMIT, ExpandToggleFace, ac_card_list, expand_toggle};
+pub use agent_picker::{
+    AgentPickerOption, AgentPickerState, AgentPickerVariant, agent_picker,
+    build_agent_picker_state, selected_agent_index, sync_agent_picker_selection,
+};
 pub use alert::{danger_alert, warning_alert};
 pub use bug_row::{BugPredecessorView, BugRowAction, BugRowView, bug_row};
 pub use capability_dialogs::{

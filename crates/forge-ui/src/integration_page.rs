@@ -605,8 +605,10 @@ pub struct IntegrationPage {
     project_root: Option<PathBuf>,
     studio: Option<WeakEntity<Studio>>,
     project_select: Entity<widgets::ProjectSelectState>,
+    agent_picker: Entity<widgets::AgentPickerState>,
     adopt_dialog: Option<Entity<AdoptDialogState>>,
     _project_events: Subscription,
+    _agent_events: Subscription,
     _search_events: Subscription,
 }
 
@@ -625,17 +627,43 @@ impl EventEmitter<NavEvent> for IntegrationPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for IntegrationPage {}
 
+fn subscribe_agent_picker(
+    agent_picker: &Entity<widgets::AgentPickerState>,
+    window: &mut Window,
+    cx: &mut Context<IntegrationPage>,
+) -> Subscription {
+    cx.subscribe_in(
+        agent_picker,
+        window,
+        |page: &mut IntegrationPage,
+         _,
+         event: &SelectEvent<
+            gpui_kit::component::searchable_list::SearchableVec<widgets::AgentPickerOption>,
+        >,
+         _,
+         cx| {
+            let SelectEvent::Confirm(value) = event;
+            let Some(name) = value.clone() else {
+                return;
+            };
+            page.state = page
+                .state
+                .clone()
+                .apply(IntegrationEvent::SelectAgent(Some(name.clone())));
+            page.sync_rows(cx);
+            cx.emit(crate::shell_counts::ShellStatus::SelectAgent(name));
+            cx.notify();
+        },
+    )
+}
+
 pub fn build(
     window: &mut Window,
     cx: &mut Context<Studio>,
     seed: &PageSeed,
 ) -> Entity<IntegrationPage> {
-    let agent_names: Vec<&str> = AGENTS
-        .iter()
-        .map(|agent| agent.definition().identity.display_name)
-        .collect();
-    let mut state = IntegrationState::initial(&agent_names);
-    if let Some(agent) = &seed.selection {
+    let mut state = IntegrationState::initial(&catalog::agent_display_names());
+    if let Some(agent) = seed.selected_agent.as_ref().or(seed.selection.as_ref()) {
         state = state.apply(IntegrationEvent::SelectAgent(Some(agent.clone())));
     }
     let forge_home = catalog::forge_home();
@@ -676,6 +704,13 @@ pub fn build(
             )
         });
         let project_events = subscribe_project_select(&project_select, window, cx);
+        let agent_picker = widgets::build_agent_picker_state(
+            catalog::agent_picker_options(),
+            state.selected_agent.as_deref(),
+            window,
+            cx,
+        );
+        let agent_events = subscribe_agent_picker(&agent_picker, window, cx);
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索条目…"));
         let search_events = subscribe_search_input(&search_input, cx);
         let page = cx.entity();
@@ -717,8 +752,10 @@ pub fn build(
             project_root: seed.project_root.clone(),
             studio: Some(studio),
             project_select,
+            agent_picker,
             adopt_dialog: None,
             _project_events: project_events,
+            _agent_events: agent_events,
             _search_events: search_events,
         }
     })
@@ -1648,9 +1685,18 @@ impl IntegrationPage {
                             .into_any_element()
                         };
                         let base_dir = card.base_dir.display().to_string();
-                        let on_select = cx.listener(move |page, _, _, cx| {
+                        let on_select = cx.listener(move |page, _, window, cx| {
                             page.state = page.state.clone().apply(IntegrationEvent::SelectAgent(
                                 Some(display_name.to_string()),
+                            ));
+                            widgets::sync_agent_picker_selection(
+                                &page.agent_picker,
+                                Some(display_name),
+                                window,
+                                cx,
+                            );
+                            cx.emit(crate::shell_counts::ShellStatus::SelectAgent(
+                                display_name.to_string(),
                             ));
                             cx.notify();
                         });
@@ -1736,7 +1782,12 @@ impl Render for IntegrationPage {
                 cx,
                 "集成总览",
                 "查看各 Agent 实际安装了什么",
-                div().into_any_element(),
+                widgets::agent_picker(
+                    cx,
+                    &self.agent_picker,
+                    "integration-agent-picker",
+                    widgets::AgentPickerVariant::Full,
+                ),
             ))
             .child(self.render_toolbar(cx))
             .child(
@@ -2302,6 +2353,25 @@ mod tests {
                     page: page_weak,
                 };
                 let table = cx.new(|cx| TableState::new(delegate, window, cx));
+                let agent_picker = widgets::build_agent_picker_state(
+                    catalog::agent_picker_options(),
+                    Some(name.as_str()),
+                    window,
+                    cx,
+                );
+                let agent_events = cx.subscribe_in(
+                    &agent_picker,
+                    window,
+                    |_,
+                     _,
+                     _: &SelectEvent<
+                        gpui_kit::component::searchable_list::SearchableVec<
+                            widgets::AgentPickerOption,
+                        >,
+                    >,
+                     _,
+                     _| {},
+                );
                 IntegrationPage {
                     state: IntegrationState::initial(&[name.as_str()]),
                     forge_home: home_buf,
@@ -2324,8 +2394,10 @@ mod tests {
                     project_root: None,
                     studio: None,
                     project_select,
+                    agent_picker,
                     adopt_dialog: None,
                     _project_events: project_events,
+                    _agent_events: agent_events,
                     _search_events: search_events,
                 }
             });

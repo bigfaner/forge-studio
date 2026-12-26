@@ -139,6 +139,7 @@ pub struct PageSeed {
     pub projects: Vec<ProjectRow>,
     pub nav: Option<NavTarget>,
     pub selection: Option<String>,
+    pub selected_agent: Option<String>,
     /// 壳层持有的左树实体（页面挂载只接线渲染，不自建）。
     pub rail: Option<WeakEntity<TreeRailState>>,
 }

@@ -466,7 +466,7 @@ pub fn hook_view(agent_ix: usize, scope: Scope, scope_root: &Path) -> forge_agen
         .layout(scope)
         .hooks_file
         .resolve(scope_root);
-    forge_agents::hook_view(definition, &hooks_file, &forge_exe())
+    forge_agents::hook_view(agent, &hooks_file, &forge_exe())
 }
 
 fn forge_exe() -> PathBuf {
@@ -542,6 +542,25 @@ pub fn agent_display_names() -> Vec<&'static str> {
     AGENTS
         .iter()
         .map(|agent| agent.definition().identity.display_name)
+        .collect()
+}
+
+#[must_use]
+pub fn agent_picker_options() -> Vec<widgets::AgentPickerOption> {
+    AGENTS
+        .iter()
+        .map(|agent| {
+            let def = agent.definition();
+            let skill_rel = Path::new(def.install.user.skill_dir.0);
+            let root_rel = skill_rel
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(skill_rel);
+            widgets::AgentPickerOption {
+                display_name: def.identity.display_name.to_string(),
+                root_hint: format!("~/{}", root_rel.to_string_lossy().replace('\\', "/")),
+            }
+        })
         .collect()
 }
 

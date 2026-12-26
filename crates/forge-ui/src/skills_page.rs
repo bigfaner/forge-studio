@@ -9,9 +9,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -35,7 +35,7 @@ pub enum SkillView {
 pub const VIEW_OPTIONS: [&str; 3] = ["源文", "Markdown 预览", "Agent 渲染"];
 pub const EDIT_VIEW_OPTIONS: [&str; 2] = ["源文", "Markdown 预览"];
 
-type AgentSelectState = SelectState<Vec<&'static str>>;
+type AgentSelectState = widgets::AgentPickerState;
 
 #[must_use]
 pub fn view_index(view: SkillView) -> usize {
@@ -428,17 +428,22 @@ pub fn build<W: 'static>(
         cx.new(|cx| InputState::new(window, cx).placeholder("技能标识（小写字母、数字、连字符）"));
     let tree_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入文件名，回车创建"));
     let source_area = cx.new(|cx| TextareaState::new(window, cx).rows(18));
-    let state = SkillsState::initial(&[]);
+    let mut state = SkillsState::initial(&[]);
+    if let Some(ix) = seed.selected_agent.as_deref().and_then(|name| {
+        catalog::agent_display_names()
+            .iter()
+            .position(|a| *a == name)
+    }) {
+        state.preview_agent_ix = ix;
+    }
     cx.new(|cx| {
         let projects = seed.projects.clone();
-        let agent_select = cx.new(|cx| {
-            SelectState::new(
-                catalog::agent_display_names(),
-                Some(IndexPath::new(0)),
-                window,
-                cx,
-            )
-        });
+        let agent_select = widgets::build_agent_picker_state(
+            catalog::agent_picker_options(),
+            seed.selected_agent.as_deref(),
+            window,
+            cx,
+        );
         cx.subscribe_in(&agent_select, window, SkillsPage::on_agent_confirmed)
             .detach();
         let search_events = cx.subscribe(
@@ -630,13 +635,12 @@ impl SkillsPage {
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
         let leading = (view == SkillView::AgentRender).then(|| {
-            widgets::agent_select(
+            widgets::agent_picker(
                 cx,
                 &self.agent_select,
                 "skills-agent-select",
-                &catalog::agent_display_names(),
+                widgets::AgentPickerVariant::Compact,
             )
-            .into_any_element()
         });
         let trailing = target_dir.map(|dir| {
             div()
@@ -902,7 +906,9 @@ impl SkillsPage {
     fn on_agent_confirmed(
         &mut self,
         _: &Entity<AgentSelectState>,
-        event: &SelectEvent<Vec<&'static str>>,
+        event: &SelectEvent<
+            gpui_kit::component::searchable_list::SearchableVec<widgets::AgentPickerOption>,
+        >,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -918,6 +924,9 @@ impl SkillsPage {
                 .state
                 .clone()
                 .apply(SkillsEvent::SetPreviewAgent(ix), &self.user_entries());
+            cx.emit(crate::shell_counts::ShellStatus::SelectAgent(
+                name.to_string(),
+            ));
             cx.notify();
         }
     }

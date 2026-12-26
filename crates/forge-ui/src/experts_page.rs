@@ -8,9 +8,9 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::SelectEvent;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -34,7 +34,7 @@ pub enum ExpertView {
 pub const VIEW_OPTIONS: [&str; 3] = ["源文", "Markdown 预览", "Agent 渲染"];
 pub const EDIT_VIEW_OPTIONS: [&str; 2] = ["源文", "Markdown 预览"];
 
-type AgentSelectState = SelectState<Vec<&'static str>>;
+type AgentSelectState = widgets::AgentPickerState;
 
 #[must_use]
 pub fn view_index(view: ExpertView) -> usize {
@@ -273,17 +273,22 @@ pub fn build<W: 'static>(
     let name_input =
         cx.new(|cx| InputState::new(window, cx).placeholder("专家标识（小写字母、数字、连字符）"));
     let source_area = cx.new(|cx| TextareaState::new(window, cx).rows(18));
-    let state = ExpertsState::initial(&[]);
+    let mut state = ExpertsState::initial(&[]);
+    if let Some(ix) = seed.selected_agent.as_deref().and_then(|name| {
+        catalog::agent_display_names()
+            .iter()
+            .position(|a| *a == name)
+    }) {
+        state.preview_agent_ix = ix;
+    }
     cx.new(|cx| {
         let projects = seed.projects.clone();
-        let agent_select = cx.new(|cx| {
-            SelectState::new(
-                catalog::agent_display_names(),
-                Some(IndexPath::new(0)),
-                window,
-                cx,
-            )
-        });
+        let agent_select = widgets::build_agent_picker_state(
+            catalog::agent_picker_options(),
+            seed.selected_agent.as_deref(),
+            window,
+            cx,
+        );
         cx.subscribe_in(&agent_select, window, ExpertsPage::on_agent_confirmed)
             .detach();
         let search_events = cx.subscribe(
@@ -390,13 +395,12 @@ fn toggle_enabled_action(
 impl ExpertsPage {
     fn render_toolbar(&mut self, view: ExpertView, cx: &mut Context<Self>) -> AnyElement {
         let leading = (view == ExpertView::AgentRender).then(|| {
-            widgets::agent_select(
+            widgets::agent_picker(
                 cx,
                 &self.agent_select,
                 "experts-agent-select",
-                &catalog::agent_display_names(),
+                widgets::AgentPickerVariant::Compact,
             )
-            .into_any_element()
         });
         widgets::view_toolbar(
             cx,
@@ -418,7 +422,9 @@ impl ExpertsPage {
     fn on_agent_confirmed(
         &mut self,
         _: &Entity<AgentSelectState>,
-        event: &SelectEvent<Vec<&'static str>>,
+        event: &SelectEvent<
+            gpui_kit::component::searchable_list::SearchableVec<widgets::AgentPickerOption>,
+        >,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -434,6 +440,9 @@ impl ExpertsPage {
                 .state
                 .clone()
                 .apply(ExpertsEvent::SetPreviewAgent(ix), &self.scan_entries());
+            cx.emit(crate::shell_counts::ShellStatus::SelectAgent(
+                name.to_string(),
+            ));
             cx.notify();
         }
     }

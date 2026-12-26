@@ -7,6 +7,7 @@ pub enum ShellStatus {
     Crumb { id: String, label: String },
     BugCard { bug_id: String },
     SpecDetailCard { slug: String },
+    SelectAgent(String),
 }
 
 impl ShellStatus {
@@ -16,7 +17,7 @@ impl ShellStatus {
             Self::Pending | Self::Workers => Some(crate::read_cache::ReadKind::ShellStatus),
             Self::BugCard { .. } => Some(crate::read_cache::ReadKind::BugCard),
             Self::SpecDetailCard { .. } => Some(crate::read_cache::ReadKind::SpecDetailCard),
-            Self::Crumb { .. } => None,
+            Self::Crumb { .. } | Self::SelectAgent(_) => None,
         }
     }
 }

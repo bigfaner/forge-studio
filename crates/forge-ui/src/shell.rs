@@ -138,6 +138,7 @@ pub struct Studio {
     /// 右栏信息栏宽：Studio 持有，跨页保持。
     inspector_width: f32,
     pending_seed: Option<(PageId, PageSeed)>,
+    selected_agent: Option<String>,
     project_key: Option<String>,
     projects: Vec<ProjectRow>,
     counts: ShellCounts,
@@ -254,6 +255,9 @@ impl Studio {
             resizing: None,
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
+            selected_agent: catalog::agent_display_names()
+                .first()
+                .map(|s| (*s).to_string()),
             project_key: None,
             projects: Vec::new(),
             counts: ShellCounts::default(),
@@ -316,7 +320,15 @@ impl Studio {
             ShellStatus::Pending | ShellStatus::Workers => {
                 self.invalidate_shell_counts(cx);
             }
+            ShellStatus::SelectAgent(agent) => {
+                self.selected_agent = Some(agent);
+            }
         }
+    }
+
+    #[must_use]
+    pub fn selected_agent(&self) -> Option<&str> {
+        self.selected_agent.as_deref()
     }
 
     fn invalidate_shell_counts(&mut self, cx: &mut Context<Self>) {
@@ -800,6 +812,7 @@ impl Studio {
             projects: self.projects.clone(),
             nav,
             selection,
+            selected_agent: self.selected_agent.clone(),
             rail: None,
         }
     }
@@ -2210,6 +2223,9 @@ mod tests {
             resizing: None,
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
+            selected_agent: catalog::agent_display_names()
+                .first()
+                .map(|s| (*s).to_string()),
             project_key: None,
             projects: Vec::new(),
             counts: ShellCounts::default(),
@@ -3388,6 +3404,28 @@ mod tests {
             studio.open_page(PageId::Skills);
             studio.jump_back(0, cx);
             assert_eq!(studio.current_page(), PageId::Integration);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn selected_agent_propagates_across_five_agent_segments(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (_window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        studio.update(cx, |studio, cx| {
+            studio.invalidate(ShellStatus::SelectAgent("Codex".to_string()), cx);
+            assert_eq!(studio.selected_agent(), Some("Codex"));
+            for target in [
+                NavTarget::AgentIntegration { highlight: None },
+                NavTarget::Selection(SelectionKind::Skill),
+                NavTarget::Selection(SelectionKind::Expert),
+                NavTarget::AgentMcp { expand: None },
+                NavTarget::AgentHooks { expand: None },
+            ] {
+                studio.navigate(target, None);
+                let seed = studio.current_seed(None, None);
+                assert_eq!(seed.selected_agent.as_deref(), Some("Codex"));
+            }
         });
     }
 
