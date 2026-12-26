@@ -10,7 +10,6 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, SharedString, Styled as _,
@@ -61,6 +60,7 @@ pub struct ImportPreviewView {
 }
 
 pub type PreviewAdapter = Arc<dyn Fn(&ImportSpec) -> Result<ImportPreviewView, String> + 'static>;
+type NameCheckAdapter = Arc<dyn Fn(&str) -> Result<bool, String> + 'static>;
 
 #[derive(Clone)]
 pub struct ImportDialogOptions {
@@ -69,6 +69,7 @@ pub struct ImportDialogOptions {
     pub title: &'static str,
     pub hint: &'static str,
     pub preview: PreviewAdapter,
+    pub check_name: NameCheckAdapter,
 }
 
 impl std::fmt::Debug for ImportDialogOptions {
@@ -115,8 +116,7 @@ pub fn name_is_legal(name: &str) -> bool {
 #[must_use]
 pub fn name_warning_text(name: &str) -> String {
     format!(
-        "名称 `{name}` 不在合法字符集内（小写字母、数字、连字符）；仍可导入，但安装到 Agent \
-         时会被拒绝。建议现在更换来源或指定名称合法的子目录；或导入后删除重建。"
+        "名称 `{name}` 不在合法字符集内（小写字母、数字、连字符），无法直接导入；请修改为合法名称。"
     )
 }
 
@@ -156,12 +156,16 @@ pub struct ImportDialogState {
     pub page: ImportPage,
     pub tab: ImportTab,
     pub url: Entity<InputState>,
+    pub target_name: Entity<InputState>,
     pub file: Option<PathBuf>,
     pub dir: Option<PathBuf>,
     pub busy: bool,
     pub error: Option<String>,
     preview: Option<Result<ImportPreviewView, String>>,
     preview_adapter: PreviewAdapter,
+    check_name: NameCheckAdapter,
+    last_preview_name: Option<String>,
+    pending_name_sync: Option<String>,
     focus_seeded: bool,
 }
 
@@ -183,6 +187,8 @@ impl ImportDialogState {
     pub fn new(options: ImportDialogOptions, window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| {
             let url = cx.new(|cx| InputState::new(window, cx).placeholder(URL_PLACEHOLDER));
+            let target_name =
+                cx.new(|cx| InputState::new(window, cx).placeholder("小写字母、数字、连字符"));
             let adapter_template = Arc::clone(&options.preview);
             cx.subscribe_in(
                 &url,
@@ -199,16 +205,35 @@ impl ImportDialogState {
                 },
             )
             .detach();
+            cx.subscribe_in(
+                &target_name,
+                window,
+                move |state: &mut ImportDialogState,
+                      _: &Entity<InputState>,
+                      event: &InputEvent,
+                      _: &mut Window,
+                      cx: &mut Context<ImportDialogState>| {
+                    if matches!(event, InputEvent::Change) {
+                        state.error = None;
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
             let mut state = Self {
                 page: options.page,
                 tab: ImportTab::Url,
                 url,
+                target_name,
                 file: None,
                 dir: None,
                 busy: false,
                 error: None,
                 preview: None,
                 preview_adapter: options.preview,
+                check_name: options.check_name,
+                last_preview_name: None,
+                pending_name_sync: None,
                 focus_seeded: false,
             };
             state.seed_focus(window, cx);
@@ -263,7 +288,23 @@ impl ImportDialogState {
 
     fn refresh_preview(&mut self, adapter: &PreviewAdapter, cx: &mut Context<Self>) {
         self.preview = self.current_spec(cx).map(|spec| adapter(&spec));
+        let next_name = self
+            .preview
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .map(|view| view.name.clone());
+        if next_name != self.last_preview_name {
+            self.pending_name_sync = Some(next_name.clone().unwrap_or_default());
+            self.last_preview_name = next_name;
+        }
         cx.notify();
+    }
+
+    fn sync_target_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.pending_name_sync.take() {
+            self.target_name
+                .update(cx, |input, cx| input.set_value(name, window, cx));
+        }
     }
 
     fn seed_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -310,7 +351,8 @@ impl ImportDialogState {
     }
 }
 
-pub type ImportConfirm = Arc<dyn Fn(ImportSpec, bool, &mut Window, &mut App) + 'static>;
+pub type ImportConfirm =
+    Arc<dyn Fn(ImportSpec, Option<String>, bool, &mut Window, &mut App) + 'static>;
 
 /// 打开共享导入对话框（ui-usage §2）：确认只把 [`ImportSpec`] 交还页面
 /// 处理函数（run_import），本对话框不落盘、不触内核；成功关框由页面在
@@ -330,15 +372,23 @@ pub fn open_import_dialog(
     let options = options.clone();
     window.open_dialog(cx, move |dialog, window, cx: &mut App| {
         let on_confirm = Arc::clone(&on_confirm);
-        state.update(cx, |state, cx| state.seed_focus(window, cx));
-        let (tab, busy, error, page) = {
+        state.update(cx, |state, cx| {
+            state.seed_focus(window, cx);
+            state.sync_target_name(window, cx);
+        });
+        let (tab, busy, error, page, preview, check_name, target_entity) = {
             let state = state.read(cx);
-            (state.tab, state.busy, state.error.clone(), state.page)
+            (
+                state.tab,
+                state.busy,
+                state.error.clone(),
+                state.page,
+                state.preview.clone(),
+                Arc::clone(&state.check_name),
+                state.target_name.clone(),
+            )
         };
-        let preview = state.read(cx).preview.clone();
         let source = state.read(cx).current_spec(cx);
-        // 校验失败 = 已有来源但预览推导报错：错误行以警示色显示原因与下一步，
-        // 主按钮禁用；修正来源后错误行退场、按钮恢复。
         let source_invalid = source.is_some() && matches!(&preview, Some(Err(_)));
 
         let weak = state.downgrade();
@@ -393,22 +443,68 @@ pub fn open_import_dialog(
         };
 
         let mut body = v_flex().p_4().gap_2().child(tabs).child(source_block);
+        let mut can_confirm = source.is_some() && !source_invalid;
+        let mut confirm_target_name: Option<String> = None;
+        let mut confirm_overwrite = false;
         match preview {
             Some(Ok(item)) => {
-                body = body
-                    .child(preview_block(&item.name, item.shape_label, cx))
-                    .when(!name_is_legal(&item.name), |block| {
-                        block.child(warning_alert(
-                            SharedString::from(format!("{id}-name-warning")),
-                            name_warning_text(&item.name),
-                        ))
-                    })
-                    .when(item.exists, |block| {
-                        block.child(warning_alert(
+                let initial_check = check_name(&item.name);
+                let show_rename = initial_check != Ok(false);
+                let effective_name = if show_rename {
+                    target_entity.read(cx).value().trim().to_owned()
+                } else {
+                    item.name.clone()
+                };
+                let effective_check = if show_rename {
+                    check_name(&effective_name)
+                } else {
+                    initial_check
+                };
+                body = body.child(preview_block(&item.name, item.shape_label, cx));
+                if show_rename {
+                    let rename_invalid = effective_check.is_err();
+                    body = body.child(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("目标名称（可当场改名）"),
+                            )
+                            .child(
+                                InputGroup::new(SharedString::from(format!("{id}-target-name")))
+                                    .input(Input::new(&target_entity).w_full())
+                                    .disabled(busy)
+                                    .invalid(rename_invalid),
+                            ),
+                    );
+                }
+                match effective_check {
+                    Ok(false) => {
+                        if show_rename && effective_name != item.name {
+                            confirm_target_name = Some(effective_name);
+                        }
+                    }
+                    Ok(true) => {
+                        confirm_overwrite = true;
+                        if show_rename && effective_name != item.name {
+                            confirm_target_name = Some(effective_name.clone());
+                        }
+                        body = body.child(warning_alert(
                             SharedString::from(format!("{id}-overwrite-warning")),
-                            overwrite_warning_text(&item.name),
-                        ))
-                    });
+                            overwrite_warning_text(&effective_name),
+                        ));
+                    }
+                    Err(message) => {
+                        can_confirm = false;
+                        body = body.child(warning_alert(
+                            SharedString::from(format!("{id}-name-warning")),
+                            message,
+                        ));
+                    }
+                }
             }
             Some(Err(message)) => {
                 body = body.child(danger_alert(
@@ -453,7 +549,7 @@ pub fn open_import_dialog(
                     .small()
                     .primary()
                     .label("确认")
-                    .disabled(busy || source.is_none() || source_invalid)
+                    .disabled(busy || !can_confirm)
                     .on_click(move |_, window, cx| {
                         let Some(spec) = confirm_state.read(cx).current_spec(cx) else {
                             return;
@@ -461,8 +557,13 @@ pub fn open_import_dialog(
                         if confirm_state.read(cx).busy {
                             return;
                         }
-                        let overwrite = confirm_state.read(cx).preview_exists();
-                        on_confirm(spec, overwrite, window, cx);
+                        on_confirm(
+                            spec,
+                            confirm_target_name.clone(),
+                            confirm_overwrite,
+                            window,
+                            cx,
+                        );
                     }),
             );
 
@@ -646,7 +747,7 @@ mod tests {
 
         let warning = name_warning_text("My_Skill");
         assert!(warning.contains("My_Skill"));
-        assert!(warning.contains("仍可导入"));
+        assert!(warning.contains("无法直接导入"));
         assert!(warning.contains("小写字母、数字、连字符"));
 
         let overwrite = overwrite_warning_text("dup");

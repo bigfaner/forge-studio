@@ -81,6 +81,7 @@ fn request(store: &Store, kind: CapabilityKind, source: ImportSource) -> ImportR
     ImportRequest {
         kind,
         source,
+        target_name: None,
         overwrite: false,
         runner: &RefuseRunner,
         bytes: &LocalFileFetcher,
@@ -148,52 +149,102 @@ fn read_bytes(path: &Path) -> Vec<u8> {
 }
 
 #[test]
-fn charset_invalid_derived_names_still_land_and_list_for_skill_and_expert() {
+fn charset_invalid_derived_names_reject_without_landing_for_skill_and_expert() {
     let store = Store::new();
 
-    let outcome = import(&request(
+    let err = import(&request(
         &store,
         CapabilityKind::Skill,
         skill_source(&store, "My_Skill", "My_Skill"),
     ))
-    .expect("派生名不合法的技能应照常落正本");
-    assert_eq!(outcome.name, "My_Skill");
-    let landed = store
-        .cap_root
-        .join("skills")
-        .join("My_Skill")
-        .join("SKILL.md");
-    let expected = "---\nname: My_Skill\ndescription: 描述\n---\n\n正文\n";
-    assert_eq!(
-        fs::read_to_string(&landed).unwrap_or_else(|e| panic!("{} 应可读：{e}", landed.display())),
-        expected
-    );
+    .expect_err("派生名不合法的技能应拒绝落盘");
+    assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID");
+    assert!(!store.cap_root.join("skills").join("My_Skill").exists());
+    assert_no_staging_leftovers(&store.cap_root.join("skills"));
 
-    let outcome = import(&request(
+    let err = import(&request(
         &store,
         CapabilityKind::Expert,
         expert_source(&store, "we ird!.md", Some("we ird!")),
     ))
-    .expect("派生名不合法的专家应照常落正本");
-    assert_eq!(outcome.name, "we ird!");
-    assert!(
-        store.cap_root.join("experts").join("we ird!.md").is_file(),
-        "专家正本应在位"
+    .expect_err("派生名不合法的专家应拒绝落盘");
+    assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID");
+    assert!(!store.cap_root.join("experts").join("we ird!.md").exists());
+    assert_no_staging_leftovers(&store.cap_root.join("experts"));
+}
+
+#[test]
+fn target_name_override_lands_renamed_skill_and_expert_and_rejects_invalid_target() {
+    let store = Store::new();
+
+    let outcome = import(&ImportRequest {
+        target_name: Some("my-skill".to_owned()),
+        ..request(
+            &store,
+            CapabilityKind::Skill,
+            skill_source(&store, "My_Skill", "My_Skill"),
+        )
+    })
+    .expect("target_name 覆盖非法派生名应成功落盘");
+    assert_eq!(outcome.name, "my-skill");
+    let landed = store
+        .cap_root
+        .join("skills")
+        .join("my-skill")
+        .join("SKILL.md");
+    assert_eq!(
+        fs::read_to_string(&landed).unwrap_or_else(|e| panic!("{} 应可读：{e}", landed.display())),
+        "---\nname: my-skill\ndescription: 描述\n---\n\n正文\n"
     );
 
+    let outcome = import(&ImportRequest {
+        target_name: Some("we-ird".to_owned()),
+        ..request(
+            &store,
+            CapabilityKind::Expert,
+            expert_source(&store, "we ird!.md", Some("we ird!")),
+        )
+    })
+    .expect("target_name 覆盖非法专家名应成功落盘");
+    assert_eq!(outcome.name, "we-ird");
+    assert_eq!(
+        fs::read_to_string(store.cap_root.join("experts").join("we-ird.md"))
+            .expect("改名后专家正本应可读"),
+        "---\nname: we-ird\ndescription: 描述\n---\n\n正文\n"
+    );
+
+    let err = import(&ImportRequest {
+        target_name: Some("Bad_Target".to_owned()),
+        ..request(
+            &store,
+            CapabilityKind::Skill,
+            skill_source(&store, "valid-src", "valid-src"),
+        )
+    })
+    .expect_err("非法 target_name 应拒绝");
+    assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID");
+    assert!(!store.cap_root.join("skills").join("Bad_Target").exists());
+    assert!(!store.cap_root.join("skills").join("valid-src").exists());
+
+    let err = import(&ImportRequest {
+        target_name: Some("grilling".to_owned()),
+        ..request(
+            &store,
+            CapabilityKind::Skill,
+            skill_source(&store, "valid-src-2", "valid-src-2"),
+        )
+    })
+    .expect_err("内置重名 target_name 应拒绝");
+    assert_eq!(err.code(), "ERR_CAPABILITY_NAME_DUPLICATE");
+
     let listing = forge_agents::capabilities::list(&store.home).expect("列表应可读");
-    let names: Vec<(CapabilityKind, String)> = listing
-        .entries
-        .iter()
-        .map(|entry| (entry.kind, entry.name.clone()))
-        .collect();
     assert!(
-        names.contains(&(CapabilityKind::Skill, "My_Skill".to_owned())),
-        "技能列表应含导入条目：{names:?}"
+        listing.entries.iter().any(|e| e.name == "my-skill"),
+        "改名后技能应出现在列表中"
     );
     assert!(
-        names.contains(&(CapabilityKind::Expert, "we ird!".to_owned())),
-        "专家列表应含导入条目：{names:?}"
+        listing.entries.iter().any(|e| e.name == "we-ird"),
+        "改名后专家应出现在列表中"
     );
 }
 
@@ -479,6 +530,7 @@ fn manifest_sources_records_url_and_local_shapes_without_absolute_paths() {
     let req = ImportRequest {
         kind: CapabilityKind::Expert,
         source: ImportSource::Url("https://example.com/docs/delta.md".to_owned()),
+        target_name: None,
         overwrite: false,
         runner: &RefuseRunner,
         bytes: &fake,

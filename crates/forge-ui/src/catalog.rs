@@ -1126,7 +1126,7 @@ pub mod import {
     use forge_agents::{
         ByteSource, CapabilityError, CapabilityKind, ForgeDirsRoot, HttpFetcher, ImportError,
         ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SourceShape, SystemTempRoot,
-        entry_exists, import, preview_source,
+        check_duplicates, entry_exists, import, preview_source, validate_name,
     };
 
     use crate::common::widgets::{ImportPreviewView, ImportSpec, PreviewAdapter};
@@ -1159,7 +1159,8 @@ pub mod import {
         Arc::new(move |spec: &ImportSpec| {
             let view = || -> Result<ImportPreviewView, ImportError> {
                 let preview = preview_source(&source_of(spec))?;
-                let exists = entry_exists(kind, &preview.name)?;
+                let exists =
+                    entry_exists(kind, &preview.name)? || check_duplicates(&preview.name).is_err();
                 Ok(ImportPreviewView {
                     exists,
                     name: preview.name,
@@ -1167,6 +1168,23 @@ pub mod import {
                 })
             };
             view().map_err(|error| error_message(&error, None))
+        })
+    }
+
+    type NameCheckAdapter = Arc<dyn Fn(&str) -> Result<bool, String> + 'static>;
+
+    #[must_use]
+    pub fn name_checker(kind: CapabilityKind) -> NameCheckAdapter {
+        Arc::new(move |name: &str| {
+            if validate_name(name).is_err() {
+                return Err(crate::common::widgets::name_warning_text(name));
+            }
+            if check_duplicates(name).is_err() {
+                return Err(format!(
+                    "「{name}」与内置条目重名，无法覆盖；请修改为其他名称。"
+                ));
+            }
+            Ok(entry_exists(kind, name).unwrap_or(false))
         })
     }
 
@@ -1217,20 +1235,22 @@ pub mod import {
     pub fn run_blocking(
         kind: CapabilityKind,
         spec: &ImportSpec,
+        target_name: Option<String>,
         overwrite: bool,
     ) -> Result<ImportOutcome, ImportError> {
-        dispatch(kind, source_of(spec), overwrite)
+        dispatch(kind, source_of(spec), target_name, overwrite)
     }
 
     fn dispatch(
         kind: CapabilityKind,
         source: ImportSource,
+        target_name: Option<String>,
         overwrite: bool,
     ) -> Result<ImportOutcome, ImportError> {
         match &source {
-            ImportSource::Url(_) => with_bytes(kind, source, &HttpFetcher, overwrite),
+            ImportSource::Url(_) => with_bytes(kind, source, target_name, &HttpFetcher, overwrite),
             ImportSource::LocalFile(_) | ImportSource::LocalDir(_) => {
-                with_bytes(kind, source, &LocalFileFetcher, overwrite)
+                with_bytes(kind, source, target_name, &LocalFileFetcher, overwrite)
             }
         }
     }
@@ -1238,6 +1258,7 @@ pub mod import {
     fn with_bytes(
         kind: CapabilityKind,
         source: ImportSource,
+        target_name: Option<String>,
         bytes: &dyn ByteSource,
         overwrite: bool,
     ) -> Result<ImportOutcome, ImportError> {
@@ -1247,6 +1268,7 @@ pub mod import {
         let request = ImportRequest {
             kind,
             source,
+            target_name,
             overwrite,
             runner: &runner,
             bytes,

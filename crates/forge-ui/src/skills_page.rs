@@ -1984,15 +1984,18 @@ impl SkillsPage {
             title: "导入技能",
             hint: "技能取子目录名 / 压缩包顶层目录名",
             preview: catalog::import::preview_adapter(CapabilityKind::Skill),
+            check_name: catalog::import::name_checker(CapabilityKind::Skill),
         };
         let state = widgets::ImportDialogState::new(options.clone(), window, cx);
         self.import_dialog = Some(state.clone());
         cx.notify();
         let page = cx.entity().downgrade();
         let on_confirm: widgets::ImportConfirm =
-            std::sync::Arc::new(move |spec, overwrite, _, cx| {
-                page.update(cx, |page, cx| page.run_import(spec, overwrite, cx))
-                    .ok();
+            std::sync::Arc::new(move |spec, target_name, overwrite, _, cx| {
+                page.update(cx, |page, cx| {
+                    page.run_import(spec, target_name, overwrite, cx);
+                })
+                .ok();
             });
         widgets::open_import_dialog(&options, state, on_confirm, window, cx);
     }
@@ -2004,6 +2007,7 @@ impl SkillsPage {
     pub fn run_import(
         &mut self,
         spec: widgets::ImportSpec,
+        target_name: Option<String>,
         overwrite: bool,
         cx: &mut Context<Self>,
     ) {
@@ -2019,16 +2023,24 @@ impl SkillsPage {
         }
         cx.notify();
         let dialog = self.import_dialog.clone();
+        let attempted_override = target_name.clone();
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    catalog::import::run_blocking(CapabilityKind::Skill, &spec, overwrite)
+                    catalog::import::run_blocking(
+                        CapabilityKind::Skill,
+                        &spec,
+                        target_name,
+                        overwrite,
+                    )
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
-                let attempted = dialog
-                    .as_ref()
-                    .and_then(|dialog| dialog.read(cx).preview_name());
+                let attempted = attempted_override.or_else(|| {
+                    dialog
+                        .as_ref()
+                        .and_then(|dialog| dialog.read(cx).preview_name())
+                });
                 match outcome {
                     Ok(imported) => {
                         if dialog.is_some() {

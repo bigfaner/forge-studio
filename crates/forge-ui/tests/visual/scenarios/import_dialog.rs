@@ -334,10 +334,30 @@ fn import_preview_scenario() -> Scenario {
                 .unwrap_or_default()
                 .to_owned();
             assert!(label.contains("Bad_Name"), "警告应含派生名：{label}");
-            assert!(label.contains("仍可导入"), "警告应说明仍可导入：{label}");
-            assert_clickable(window, "skill-import-confirm");
+            assert!(
+                label.contains("无法直接导入"),
+                "警告应说明非法名无法直接导入：{label}"
+            );
+            assert!(
+                visible(window, "skill-import-target-name"),
+                "非法名称时应提供当场改名输入框"
+            );
+            assert_disabled(window, "skill-import-confirm");
         })),
         Step::Snapshot("import-preview-name-warning"),
+        click("点击当场改名输入框", id("skill-import-target-name")),
+        Step::Keystrokes { text: "ctrl-a" },
+        Step::Keystrokes { text: "backspace" },
+        Step::Keystrokes { text: "bad-name" },
+        settle_when("改名为合法名后警告消失且确认可用", |_, window, _| {
+            window
+                .try_find(ElementId::from("skill-import-name-warning"))
+                .is_none()
+                && window
+                    .find(ElementId::from("skill-import-confirm"))
+                    .disabled()
+                    != Some(true)
+        }),
     ]);
     steps.extend(invalid_address_steps());
     steps.extend(vec![
@@ -622,7 +642,7 @@ fn import_lifecycle_scenario() -> Scenario {
                     .downcast::<SkillsPage>()
                     .expect("技能页视图类型不符");
                 page.update(cx, |page, cx| {
-                    page.run_import(ImportSpec::File(missing), false, cx);
+                    page.run_import(ImportSpec::File(missing), None, false, cx);
                 });
             }),
         },
@@ -761,11 +781,11 @@ fn direct_import(
                 PageId::Skills => view
                     .downcast::<SkillsPage>()
                     .expect("技能页视图类型不符")
-                    .update(cx, |page, cx| page.run_import(spec(), false, cx)),
+                    .update(cx, |page, cx| page.run_import(spec(), None, false, cx)),
                 PageId::Experts => view
                     .downcast::<ExpertsPage>()
                     .expect("专家页视图类型不符")
-                    .update(cx, |page, cx| page.run_import(spec(), false, cx)),
+                    .update(cx, |page, cx| page.run_import(spec(), None, false, cx)),
                 _ => panic!("直调导入不支持页面 {page:?}"),
             }
         }),
@@ -994,6 +1014,10 @@ fn overwrite_scenario() -> Scenario {
                 window.find(ElementId::from("skill-import-confirm")).label(),
                 Some("确认"),
                 "页脚确认按钮文案统一为确认"
+            );
+            assert!(
+                visible(window, "skill-import-target-name"),
+                "重名时也应提供当场改名输入框"
             );
             assert!(
                 window

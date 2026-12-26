@@ -52,6 +52,7 @@ pub fn preview_source(source: &ImportSource) -> Result<ImportPreview, ImportErro
 pub struct ImportRequest<'a> {
     pub kind: CapabilityKind,
     pub source: ImportSource,
+    pub target_name: Option<String>,
     pub overwrite: bool,
     pub runner: &'a dyn crate::CommandRunner,
     pub bytes: &'a dyn ByteSource,
@@ -74,6 +75,7 @@ impl std::fmt::Debug for ImportRequest<'_> {
         f.debug_struct("ImportRequest")
             .field("kind", &self.kind)
             .field("source", &self.source)
+            .field("target_name", &self.target_name)
             .finish_non_exhaustive()
     }
 }
@@ -102,6 +104,11 @@ static IMPORT_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn import(req: &ImportRequest<'_>) -> Result<ImportOutcome, ImportError> {
     let _guard = IMPORT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(target_name) = req.target_name.as_deref() {
+        naming::validate_name(target_name)?;
+        naming::check_component(target_name)?;
+        naming::check_duplicates(target_name)?;
+    }
     let plan = resolve(req)?;
     let cap_root = req.root.capabilities_root()?;
     let staging_root = cap_root.join(".staging");
@@ -109,7 +116,14 @@ pub fn import(req: &ImportRequest<'_>) -> Result<ImportOutcome, ImportError> {
     materialize(plan, &staging.path, req)?;
     validate_staged(req.kind, &staging.path)?;
     let origin = origin_label(&req.source);
-    commit(req.kind, req.overwrite, &staging.path, &cap_root, &origin)
+    commit(
+        req.kind,
+        req.overwrite,
+        req.target_name.as_deref(),
+        &staging.path,
+        &cap_root,
+        &origin,
+    )
 }
 
 fn origin_label(source: &ImportSource) -> String {
@@ -1021,14 +1035,23 @@ fn materialize(plan: Plan<'_>, staging: &Path, req: &ImportRequest<'_>) -> Resul
 fn commit(
     kind: CapabilityKind,
     overwrite: bool,
+    target_name: Option<&str>,
     staging: &Path,
     cap_root: &Path,
     origin: &str,
 ) -> Result<ImportOutcome, ImportError> {
-    let name = derive_name(kind, staging)?;
+    let name = match target_name {
+        Some(override_name) => override_name.to_owned(),
+        None => derive_name(kind, staging)?,
+    };
+    naming::validate_name(&name)?;
     naming::check_component(&name)?;
     naming::check_duplicates(&name)?;
-    check_staged_frontmatter(kind, staging, &name)?;
+    if target_name.is_some() {
+        rewrite_staged_frontmatter_name(kind, staging, &name)?;
+    } else {
+        check_staged_frontmatter(kind, staging, &name)?;
+    }
     let staged_entry = match kind {
         CapabilityKind::Skill => single_top_level_dir(staging)?,
         CapabilityKind::Expert => single_markdown(staging)?,
@@ -1117,6 +1140,74 @@ fn check_staged_frontmatter(
         check_frontmatter_name(&text, name)?;
     }
     Ok(())
+}
+
+fn rewrite_staged_frontmatter_name(
+    kind: CapabilityKind,
+    staging: &Path,
+    name: &str,
+) -> Result<(), ImportError> {
+    let anchor = match kind {
+        CapabilityKind::Skill => single_top_level_dir(staging)?.join("SKILL.md"),
+        CapabilityKind::Expert => single_markdown(staging)?,
+    };
+    let Ok(bytes) = fs::read(&anchor) else {
+        return Ok(());
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(());
+    };
+    if let Some(updated) = replace_frontmatter_name(&text, name) {
+        fs::write(&anchor, updated)?;
+    }
+    Ok(())
+}
+
+fn replace_frontmatter_name(text: &str, name: &str) -> Option<String> {
+    let (prefix, rest) = if let Some(rest) = text.strip_prefix("---\r\n") {
+        ("---\r\n", rest)
+    } else {
+        ("---\n", text.strip_prefix("---\n")?)
+    };
+    let (fm_end, suffix_start) = rest
+        .find("\n---\n")
+        .map(|pos| (pos, pos))
+        .or_else(|| rest.find("\n---\r\n").map(|pos| (pos, pos)))
+        .or_else(|| {
+            rest.ends_with("\n---")
+                .then(|| (rest.len() - 4, rest.len() - 4))
+        })?;
+    let frontmatter = &rest[..fm_end];
+    let suffix = &rest[suffix_start..];
+    let mut replaced = false;
+    let mut out = String::with_capacity(text.len() + name.len());
+    out.push_str(prefix);
+    for segment in frontmatter.split_inclusive('\n') {
+        let (line, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = segment.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (segment, "")
+        };
+        if !replaced
+            && line
+                .split_once(':')
+                .is_some_and(|(k, _)| k.trim() == "name")
+        {
+            out.push_str("name: ");
+            out.push_str(name);
+            out.push_str(ending);
+            replaced = true;
+        } else {
+            out.push_str(segment);
+        }
+    }
+    if !replaced {
+        return None;
+    }
+    out.push_str(suffix);
+    Some(out)
 }
 
 fn kind_label(kind: CapabilityKind) -> &'static str {
@@ -1288,6 +1379,7 @@ mod tests {
         ImportRequest {
             kind: CapabilityKind::Skill,
             source,
+            target_name: None,
             overwrite: false,
             runner,
             bytes,
@@ -2455,6 +2547,7 @@ mod tests {
             let err = commit(
                 CapabilityKind::Skill,
                 false,
+                None,
                 &staging.path,
                 &cap_root,
                 "local:bad",
