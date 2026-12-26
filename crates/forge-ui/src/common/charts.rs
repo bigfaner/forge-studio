@@ -10,14 +10,11 @@ use gpui_kit::{
     App, Bounds, Context, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, px,
-    relative, rgb,
+    relative,
 };
 
 use crate::common::graph;
-use crate::theme::type_color;
-
-/// 错误类型条形图填充色：与轨道底色（muted）可分辨的实色。
-const TYPE_ROW_FILL: u32 = 0x93_c5_fd;
+use crate::theme::{dot_color, hl, type_color};
 
 /// 环形图直径（components.md §4 DonutChart）。
 pub const DONUT_SIZE_PX: f32 = 72.0;
@@ -160,6 +157,14 @@ impl DonutChart {
         self
     }
 
+    pub fn set_slices(&mut self, slices: Vec<DonutSlice>) {
+        self.slices = slices;
+    }
+
+    pub fn set_selected(&mut self, selected: Option<usize>) {
+        self.selected = selected;
+    }
+
     #[must_use]
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(on_select));
@@ -273,6 +278,14 @@ impl TypeRowChart {
         self
     }
 
+    pub fn set_rows(&mut self, rows: Vec<TypeRow>) {
+        self.rows = rows;
+    }
+
+    pub fn set_selected(&mut self, selected: Option<BTreeSet<SharedString>>) {
+        self.selected = selected;
+    }
+
     #[must_use]
     pub fn on_row_click(
         mut self,
@@ -364,7 +377,7 @@ impl Render for TypeRowChart {
                                     .rounded(px(3.))
                                     // 填充色不用 theme.secondary（白，白卡上不可见）：
                                     // 条形填充必须是轨道底色可分辨的实色。
-                                    .bg(rgb(TYPE_ROW_FILL)),
+                                    .bg(dot_color(hl::HL.0)),
                             ),
                     )
                     .child(

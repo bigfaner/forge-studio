@@ -256,7 +256,7 @@ fn ledger_read_failure_scenario() -> Scenario {
                 window.try_find(eid("ledger-failure")).is_none(),
                 "恢复后不应残留错误条"
             );
-            let data_or_empty = window.try_find(eid("ledger-table-wrap")).is_some()
+            let data_or_empty = window.try_find(eid("ledger-list-wrap")).is_some()
                 || window.try_find(eid("ledger-table-empty")).is_some();
             assert!(
                 data_or_empty,

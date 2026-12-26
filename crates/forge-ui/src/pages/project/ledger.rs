@@ -3,14 +3,12 @@
 //! （ledger_filter 描述符），任何筛选变化回第 1 页；行点击置 dialog target（详情弹窗
 //! 由后续卡承接）。
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_dispatch::studio_read::{BugStats, BugStatsInput, GetBugResponse, ListBugsInput};
-use forge_project::BugRow;
-use gpui_kit::Div;
+use forge_project::{BugCard, BugRow};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
@@ -20,18 +18,15 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, px, rgb,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::Studio;
@@ -39,12 +34,10 @@ use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::charts::{DonutChart, DonutSlice, TypeRow, TypeRowChart};
 use crate::common::dialogs::{
     CommitDetailDialogState, CommitDialogHost, DetailLinkAction, bug_dialog_data, detail_dialog,
-    status_pill,
 };
-use crate::common::labels::{short_id, time_label};
 use crate::common::pager::{DEFAULT_PAGE_SIZE, PagerState, pager_bar_with};
 use crate::common::widgets::{self as widgets, next_step_button};
-use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
+use crate::common::widgets::{empty_state, head_count, search_input, segmented};
 use crate::common::wire::TreeRailState;
 use crate::pages::NavEvent;
 use crate::pages::project::ledger_data::LedgerSnapshot;
@@ -58,8 +51,7 @@ use crate::studio_read::stderr_diag_sink;
 use crate::studio_read::{
     ReadDiagSink, SharedReader, StudioReaderHandle, report_degraded, source_task_label,
 };
-use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color, soft_amber};
-use gpui_kit::base::TestTextExt as _;
+use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color, head_surface};
 
 /// 状态环形图四段：固定顺序 待修复 / 已修复 / 无法复现 / 已关闭（ui-usage §1.1）。
 const STATUS_LABELS: [&str; 4] = ["待修复", "已修复", "无法复现", "已关闭"];
@@ -73,7 +65,6 @@ const RECURRENCE_COLORS: [u32; 2] = [DOT_AMBER, DOT_GREEN];
 const STATUS_SEG_LABELS: [&str; 5] = ["全部", "待修复", "已修复", "无法复现", "已关闭"];
 const STATUS_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
-const FILTER_BAR_BACKGROUND: u32 = 0xfa_fb_fc;
 /// 台账内容区左右/下缘的常规间距（ui-usage §4.3）。
 pub const CARD_GAP: f32 = 24.;
 /// 顶部间距：统计卡贴内容区顶（差 ≤ 常规内边距 12）。
@@ -148,245 +139,7 @@ fn error_type_items(stats: &BugStats) -> Vec<ErrorTypeItem> {
         .collect()
 }
 
-/// 全表（ui-usage §1.2）：DataTable.small() 行高 30（gpui-kit sizing 正本），
-/// 最大高 460 表头固定；空态占位高给「无匹配 Bug」一个可视面。
-pub const TABLE_ROW_HEIGHT: f32 = 30.;
-const TABLE_EMPTY_MIN_H: f32 = 160.;
-const TABLE_MAX_H: f32 = 460.;
 const TABLE_EMPTY_STATE_H: f32 = 240.;
-
-/// 表体数据：行集 = 当前筛选 + 页窗口的内核回执，页内不重排（排序交内核 sort=active）。
-#[derive(Debug)]
-struct BugTableDelegate {
-    rows: Vec<BugRow>,
-    /// 表体容器上一帧实测宽（width_recorder 写入），0 = 未测回落 1200。
-    slot: Rc<Cell<f32>>,
-}
-
-const TRIGGER_COL_MIN_W: f32 = 120.;
-const TIME_COL_W: f32 = 160.;
-const RECURRENCE_COL_W: f32 = 96.;
-
-impl BugTableDelegate {
-    fn layout_width(&self) -> f32 {
-        let measured = self.slot.get();
-        if measured > 0.0 { measured } else { 1200.0 }
-    }
-
-    /// 列宽分配：表体宽按实测容器宽扣留纵向滚动条余量后铺满；摘要 = 22% 夹 [220, 420]
-    /// 优先保宽，状态/类型/复发/时间固定，触发/修复均分剩余。
-    fn column_widths(&self) -> [f32; 7] {
-        const SCROLLBAR_ALLOWANCE: f32 = 16.0;
-        let total = (self.layout_width() - SCROLLBAR_ALLOWANCE).max(720.0);
-        let summary = (total * 0.22).clamp(220.0, 420.0);
-        let fixed_rest = 84.0 + 132.0 + RECURRENCE_COL_W + TIME_COL_W;
-        let share = ((total - summary - fixed_rest) / 2.0).max(TRIGGER_COL_MIN_W);
-        [
-            summary,
-            84.0,
-            132.0,
-            share,
-            share,
-            RECURRENCE_COL_W,
-            TIME_COL_W,
-        ]
-    }
-}
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "row_ix / col_ix 由 TableState 以 rows_count / columns_count 约束"
-)]
-impl TableDelegate for BugTableDelegate {
-    fn columns_count(&self, _: &App) -> usize {
-        7
-    }
-
-    fn rows_count(&self, _: &App) -> usize {
-        self.rows.len()
-    }
-
-    fn column(&self, col_ix: usize, _: &App) -> Column {
-        let widths = self.column_widths();
-        match col_ix {
-            0 => Column::new("summary", "摘要")
-                .width(px(widths[0]))
-                .resizable(true)
-                .min_width(px(220.)),
-            1 => Column::new("status", "状态").width(px(widths[1])),
-            2 => Column::new("error-type", "错误类型").width(px(widths[2])),
-            3 => Column::new("trigger", "触发方式").width(px(widths[3])),
-            4 => Column::new("fix", "修复方式").width(px(widths[4])),
-            5 => Column::new("recurrence", "复发").width(px(widths[5])),
-            _ => Column::new("created-at", "登记时间").width(px(widths[6])),
-        }
-    }
-
-    fn render_tr(
-        &mut self,
-        row_ix: usize,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        div()
-            .id(SharedString::from(format!("ledger-bug-row-{row_ix}")))
-            .cursor_pointer()
-    }
-
-    fn render_empty(
-        &mut self,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        h_flex()
-            .id("ledger-table-no-match")
-            .test_support()
-            .size_full()
-            .justify_center()
-            .py(px(22.))
-            .text_size(px(12.))
-            .text_color(cx.theme().muted_foreground)
-            .child("无匹配 Bug")
-    }
-
-    fn render_td(
-        &mut self,
-        row_ix: usize,
-        col_ix: usize,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let row = self.rows[row_ix].clone();
-        match col_ix {
-            0 => {
-                let tooltip = row.summary.clone();
-                div()
-                    .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-0")))
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(12.))
-                    .text_ellipsis()
-                    .test_text(SharedString::from(tooltip.clone()))
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
-                    })
-                    .child(row.summary)
-                    .into_any_element()
-            }
-            1 => {
-                let (label, variant) = status_pill(row.bug_status);
-                h_flex()
-                    .min_w_0()
-                    .child(pill(cx, variant, label))
-                    .into_any_element()
-            }
-            2 => h_flex()
-                .min_w_0()
-                .child(match row.error_type {
-                    Some(error_type) => {
-                        let tooltip = error_type.clone();
-                        div()
-                            .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-2")))
-                            .min_w_0()
-                            .text_ellipsis()
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
-                            })
-                            .child(pill(cx, PillVariant::Default, error_type))
-                            .into_any_element()
-                    }
-                    None => muted_dash(theme.muted_foreground),
-                })
-                .into_any_element(),
-            3 => cell_or_dash(
-                format!("ledger-bug-cell-{row_ix}-3"),
-                trimmed_field(row.trigger_desc.lines().next()),
-                &theme,
-            ),
-            4 => cell_or_dash(
-                format!("ledger-bug-cell-{row_ix}-4"),
-                trimmed_field(row.fix_approach.as_deref()),
-                &theme,
-            ),
-            5 => h_flex()
-                .min_w_0()
-                .child(match row.recurrence_of {
-                    Some(predecessor) => {
-                        let tooltip = predecessor.clone();
-                        div()
-                            .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-5")))
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.))
-                            .text_color(soft_amber().text)
-                            .text_ellipsis()
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
-                            })
-                            .child(SharedString::from(format!("↩ {}", short_id(&predecessor))))
-                            .into_any_element()
-                    }
-                    None => muted_dash(theme.muted_foreground),
-                })
-                .into_any_element(),
-            _ => {
-                let tooltip = row.created_at.clone();
-                let displayed = time_label(&row.created_at);
-                div()
-                    .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-6")))
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
-                    .text_color(theme.muted_foreground)
-                    .text_ellipsis()
-                    .test_text(SharedString::from(displayed.clone()))
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
-                    })
-                    .child(displayed)
-                    .into_any_element()
-            }
-        }
-    }
-}
-
-/// 触发方式取 trigger_desc 首行（ui-shape §6.1 口径：怎么复现的一句话）；空串按未填。
-fn trimmed_field(line: Option<&str>) -> Option<String> {
-    line.map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-}
-
-/// 截断单元格（触发/修复列）：单行省略，悬停 tooltip 全文；未填渲染「—」。
-fn cell_or_dash(
-    key: String,
-    text: Option<String>,
-    theme: &gpui_kit::component::theme::Theme,
-) -> AnyElement {
-    let Some(text) = text else {
-        return muted_dash(theme.muted_foreground);
-    };
-    let tooltip = text.clone();
-    div()
-        .id(SharedString::from(key))
-        .min_w_0()
-        .text_size(px(12.))
-        .text_color(theme.foreground)
-        .text_ellipsis()
-        .test_text(SharedString::from(tooltip.clone()))
-        .tooltip(move |window, cx| {
-            Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
-        })
-        .child(text)
-        .into_any_element()
-}
-
-fn muted_dash(color: gpui_kit::Hsla) -> AnyElement {
-    div()
-        .text_size(px(12.))
-        .text_color(color)
-        .child("—")
-        .into_any_element()
-}
 
 /// 台账读面装配 + 失败降级诊断：stats / list 逐面 `report_degraded`
 /// （face=bug_stats / bug_list，typed 码），失败上抛渲染错误条、Err 不再静默吞。
@@ -564,21 +317,6 @@ fn ledger_dialog_links(
     (task_link, predecessor_link)
 }
 
-/// 表体可视高：表头 + 行集，封顶 460（表头固定由 DataTable 内部滚动承担）；
-/// 仅空页（筛选无命中）给「无匹配 Bug」最小可视面，非空页高度随行数收敛不留空白。
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "行数是 UI 规模小整数，usize→f32 无精度损失"
-)]
-#[must_use]
-fn table_wrap_height(row_count: usize) -> Pixels {
-    if row_count == 0 {
-        return px(TABLE_EMPTY_MIN_H);
-    }
-    let content = px(TABLE_ROW_HEIGHT * (row_count as f32 + 1.));
-    content.min(px(TABLE_MAX_H))
-}
-
 pub struct LedgerPage {
     project_key: String,
     /// 壳层左树实体（seed 接线）：只渲染，不自建不装配模型。
@@ -593,9 +331,9 @@ pub struct LedgerPage {
     page_size: u64,
     search: Entity<InputState>,
     _search_events: Subscription,
-    table: Entity<TableState<BugTableDelegate>>,
-    _table_events: Subscription,
-    /// 行点击的弹窗 target（Bug 详情弹窗由后续卡承接）；None = 无选中弹窗。
+    status_chart: Entity<DonutChart>,
+    recurrence_chart: Entity<DonutChart>,
+    type_chart: Entity<TypeRowChart>,
     dialog: Option<String>,
     commit_open_request: Option<String>,
     commit_host: CommitDialogHost,
@@ -604,9 +342,6 @@ pub struct LedgerPage {
     detail: Option<Arc<GetBugResponse>>,
     /// 行点击后待开弹窗标记：render 里开窗（开窗需要 Window）。
     pending_open: bool,
-    /// 表体容器实测宽：列宽铺满换算只认上一帧真实布局，不算几何。
-    table_slot_width: Rc<Cell<f32>>,
-    /// 类型条形图展开态：false = 前 10 行 + 「其余 N 类合计」（可点展开）。
     type_rows_expanded: bool,
     /// 错误类型多选（gpui-kit Combobox multiple）：选项随 stats 重装，选择与 filter 双向同步。
     type_combobox: Entity<ErrorTypeCombobox>,
@@ -650,7 +385,7 @@ impl LedgerPage {
             this.update(cx, |page, cx| {
                 page.snapshot = snapshot;
                 page.failure = failure;
-                page.sync_table_rows(cx);
+                page.sync_charts(cx);
             })
             .ok();
         })
@@ -746,34 +481,109 @@ impl LedgerPage {
         })
     }
 
-    /// 表头中文列名（DataTable 委托正本）：走查按它断言列语义。
-    #[must_use]
-    pub fn table_headers(&self, cx: &App) -> Vec<String> {
-        self.table.read(cx).headers(cx)
+    fn open_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        self.dialog = Some(bug_id.to_owned());
+        match open_bug_diagnosed(
+            &mut self.detail_cache,
+            &self.reader,
+            bug_id,
+            &self.project_key,
+            &self.diag,
+        ) {
+            Some(detail) => {
+                self.detail = Some(detail);
+                self.pending_open = true;
+            }
+            None => self.dialog = None,
+        }
+        cx.notify();
     }
 
-    /// 行集同步进委托：ids 变了才 refresh，避免每帧重建表体。
-    fn sync_table_rows(&mut self, cx: &mut Context<Self>) {
-        let rows: Vec<BugRow> = self.snapshot.as_ref().map_or_else(Vec::new, |snapshot| {
-            snapshot
-                .rows
-                .cards
-                .iter()
-                .map(|card| card.row.clone())
-                .collect()
+    fn shown_type_rows(&self) -> Vec<(String, u64)> {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return Vec::new();
+        };
+        let windowed = type_bar_chart(&snapshot.stats);
+        let mut shown = windowed.shown;
+        if self.type_rows_expanded {
+            shown.extend(windowed.overflow);
+        }
+        shown
+    }
+
+    fn on_status_chart_select(&mut self, index: usize, cx: &mut Context<Self>) {
+        let key = STATUS_KEYS.get(index).map(|key| (*key).to_owned());
+        self.apply_filter(cx, |filter| {
+            filter.status = if filter.status == key { None } else { key };
         });
-        self.table.update(cx, |table, cx| {
-            let delegate = table.delegate();
-            let changed = delegate.rows.len() != rows.len()
-                || delegate
-                    .rows
+    }
+
+    fn on_recurrence_chart_select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == 0 {
+            self.apply_filter(cx, |filter| {
+                filter.recurrence_only = !filter.recurrence_only;
+            });
+        } else if index == 1 && self.filter.recurrence_only {
+            self.apply_filter(cx, |filter| {
+                filter.recurrence_only = false;
+            });
+        }
+    }
+
+    fn on_type_chart_click(&mut self, index: usize, cx: &mut Context<Self>) {
+        let shown = self.shown_type_rows();
+        let Some((name, _)) = shown.get(index).cloned() else {
+            return;
+        };
+        self.apply_filter(cx, |filter| filter.toggle_error_type(&name));
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "bug 计数是 UI 规模小整数，u64→u32 无精度损失"
+    )]
+    fn sync_charts(&self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let status_selected = self.status_selected_index();
+        let recurrence_selected = self.filter.recurrence_only.then_some(0);
+        let selected_types: Option<BTreeSet<SharedString>> = (!self.filter.error_types.is_empty())
+            .then(|| {
+                self.filter
+                    .error_types
                     .iter()
-                    .zip(&rows)
-                    .any(|(old, new)| old.id != new.id);
-            if changed {
-                table.delegate_mut().rows = rows;
-                table.refresh(cx);
-            }
+                    .cloned()
+                    .map(SharedString::from)
+                    .collect()
+            });
+        let shown = self.shown_type_rows();
+        let type_rows: Vec<TypeRow> = shown
+            .into_iter()
+            .map(|(name, count)| TypeRow {
+                name: SharedString::from(name),
+                count: count as u32,
+            })
+            .collect();
+
+        let status_slices = status_slices(&snapshot.stats);
+        self.status_chart.update(cx, |chart, cx| {
+            chart.set_slices(status_slices);
+            chart.set_selected(status_selected);
+            cx.notify();
+        });
+
+        let recurrence_slices = recurrence_slices(&snapshot.stats);
+        self.recurrence_chart.update(cx, |chart, cx| {
+            chart.set_slices(recurrence_slices);
+            chart.set_selected(recurrence_selected);
+            cx.notify();
+        });
+
+        self.type_chart.update(cx, |chart, cx| {
+            chart.set_rows(type_rows);
+            chart.set_selected(selected_types);
+            cx.notify();
         });
     }
 
@@ -851,6 +661,7 @@ impl LedgerPage {
     fn apply_filter(&mut self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut LedgerFilter)) {
         mutate(&mut self.filter);
         self.filter.page = 1;
+        self.sync_charts(cx);
         cx.notify();
         self.reload(cx);
     }
@@ -933,7 +744,8 @@ fn chart_card(cx: &App, id: &'static str, title: &str, body: AnyElement) -> AnyE
         .gap(px(8.))
         .rounded(px(10.))
         .border_1()
-        .bg(rgb(0xff_ff_ff))
+        .border_color(theme.border)
+        .bg(theme.secondary)
         .py(px(11.))
         .px(px(13.))
         .child(
@@ -947,124 +759,34 @@ fn chart_card(cx: &App, id: &'static str, title: &str, body: AnyElement) -> AnyE
         .into_any_element()
 }
 
-/// 记录所在容器 bounds 的透明画布：条数窗口换算只认上一帧真实布局，不算几何。
-fn width_recorder(slot: &Rc<Cell<f32>>) -> impl IntoElement + use<> {
-    let slot = Rc::clone(slot);
-    canvas(
-        move |_, _, _| {},
-        move |bounds, (), _, _| slot.set(bounds.size.width.as_f32()),
-    )
-    .absolute()
-    .inset_0()
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "bug 计数是 UI 规模小整数，u64→u32 无精度损失"
-)]
 impl LedgerPage {
     fn bug_charts_row(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
         let windowed = type_bar_chart(&snapshot.stats);
-        let shown = if self.type_rows_expanded {
-            let mut all = windowed.shown.clone();
-            all.extend(windowed.overflow.iter().cloned());
-            all
-        } else {
-            windowed.shown.clone()
-        };
-        let rows: Vec<TypeRow> = shown
-            .iter()
-            .map(|(name, count)| TypeRow {
-                name: SharedString::from(name.clone()),
-                count: *count as u32,
-            })
-            .collect();
-        let shown_names: Vec<String> = shown.iter().map(|(name, _)| name.clone()).collect();
-        let (status, recurrence, type_body) =
-            self.chart_entities(snapshot, rows, &windowed.overflow, shown_names, cx);
-        Self::charts_row_layout(status, recurrence, type_body, cx)
-    }
-
-    fn chart_entities(
-        &self,
-        snapshot: &LedgerSnapshot,
-        rows: Vec<TypeRow>,
-        overflow: &[(String, u64)],
-        shown_names: Vec<String>,
-        cx: &mut Context<Self>,
-    ) -> (Entity<DonutChart>, Entity<DonutChart>, AnyElement) {
-        let status_selected = self.status_selected_index();
-        let recurrence_selected = self.filter.recurrence_only.then_some(0);
-        let selected_types: Option<BTreeSet<SharedString>> = (!self.filter.error_types.is_empty())
-            .then(|| {
-                self.filter
-                    .error_types
-                    .iter()
-                    .cloned()
-                    .map(SharedString::from)
-                    .collect()
-            });
-        let on_status_select = cx.listener(|this, index: &usize, _, cx| {
-            let key = STATUS_KEYS.get(*index).map(|key| (*key).to_owned());
-            this.apply_filter(cx, |filter| {
-                filter.status = if filter.status == key { None } else { key };
-            });
-        });
-        let on_recurrence_select = cx.listener(|this, index: &usize, _, cx| {
-            if *index != 0 {
-                return;
-            }
-            this.apply_filter(cx, |filter| {
-                filter.recurrence_only = !filter.recurrence_only;
-            });
-        });
-        let on_row_click = cx.listener(move |this, index: &usize, _, cx| {
-            let Some(name) = shown_names.get(*index).cloned() else {
-                return;
-            };
-            this.apply_filter(cx, |filter| filter.toggle_error_type(&name));
-        });
-        let status = cx.new(|_| {
-            let on_select = move |index: usize, window: &mut Window, cx: &mut App| {
-                on_status_select(&index, window, cx);
-            };
-            DonutChart::new("ledger-donut-status", status_slices(&snapshot.stats))
-                .selected(status_selected)
-                .on_select(on_select)
-        });
-        let recurrence = cx.new(|_| {
-            let on_select = move |index: usize, window: &mut Window, cx: &mut App| {
-                on_recurrence_select(&index, window, cx);
-            };
-            DonutChart::new(
-                "ledger-donut-recurrence",
-                recurrence_slices(&snapshot.stats),
-            )
-            .selected(recurrence_selected)
-            .on_select(on_select)
-        });
-        let types = cx.new(|_| {
-            let on_click = move |index: usize, window: &mut Window, cx: &mut App| {
-                on_row_click(&index, window, cx);
-            };
-            TypeRowChart::new("ledger-type-chart", rows)
-                .selected(selected_types)
-                .on_row_click(on_click)
-        });
+        let overflow = &windowed.overflow;
         let type_body = v_flex()
             .w_full()
-            .child(types)
-            .when(!self.type_rows_expanded && !overflow.is_empty(), |body| {
-                body.child(Self::overflow_row(overflow.len(), cx))
+            .child(self.type_chart.clone())
+            .when(!overflow.is_empty(), |body| {
+                if self.type_rows_expanded {
+                    body.child(Self::collapse_row(cx))
+                } else {
+                    let hidden_total: u64 = overflow.iter().map(|(_, count)| *count).sum();
+                    body.child(Self::overflow_row(overflow.len(), hidden_total, cx))
+                }
             })
             .into_any_element();
-        (status, recurrence, type_body)
+        Self::charts_row_layout(
+            self.status_chart.clone(),
+            self.recurrence_chart.clone(),
+            type_body,
+            cx,
+        )
     }
 
-    /// 「其余 N 类合计」行（ui-shape §6.2）：可点展开其余类目；总数可核不抽样。
-    fn overflow_row(hidden: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn overflow_row(hidden: usize, hidden_total: u64, cx: &mut Context<Self>) -> AnyElement {
         let on_expand = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.type_rows_expanded = true;
+            this.sync_charts(cx);
             cx.notify();
         });
         div()
@@ -1076,7 +798,26 @@ impl LedgerPage {
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 on_expand(event, window, cx);
             })
-            .child(format!("其余 {hidden} 类合计"))
+            .child(format!("▸ 展开其余 {hidden} 类（{hidden_total} 条）"))
+            .into_any_element()
+    }
+
+    fn collapse_row(cx: &mut Context<Self>) -> AnyElement {
+        let on_collapse = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.type_rows_expanded = false;
+            this.sync_charts(cx);
+            cx.notify();
+        });
+        div()
+            .id("ledger-type-chart-collapse")
+            .test_support()
+            .cursor_pointer()
+            .text_size(px(11.5))
+            .text_color(cx.theme().muted_foreground)
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                on_collapse(event, window, cx);
+            })
+            .child("▾ 收起")
             .into_any_element()
     }
 
@@ -1163,22 +904,13 @@ impl LedgerPage {
             .into_any_element()
     }
 
-    /// 表体区：整页空态（进页默认筛选且没有登记过缺陷，带「登记第一笔」入口）、
-    /// 筛选无命中空态（非默认筛选 total=0，「清除筛选」一键回全量）或 DataTable
-    /// （最大高 460 表头固定）+ 分页条。
     fn bug_table_body(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
-        let at_entry_default = self.filter.descriptor() == LedgerFilter::default().descriptor();
-        if snapshot.rows.total == 0 && at_entry_default {
-            let register = next_step_button("ledger-register-bug", "登记第一笔").on_click(
-                move |_, window, cx: &mut App| {
-                    window.push_notification(
-                        Notification::info(
-                            "缺陷由 agent 经 MCP 登记——在对话里让 agent 记第一笔即可",
-                        ),
-                        cx,
-                    );
-                },
-            );
+        let has_any_bugs = snapshot.stats.by_status.values().sum::<u64>() > 0;
+        let unfiltered_empty = self.filter.search.trim().is_empty()
+            && !self.filter.recurrence_only
+            && self.filter.error_types.is_empty()
+            && !has_any_bugs;
+        if snapshot.rows.total == 0 && unfiltered_empty {
             return div()
                 .id("ledger-table-empty")
                 .test_support()
@@ -1186,11 +918,7 @@ impl LedgerPage {
                 .h(px(TABLE_EMPTY_STATE_H))
                 .items_center()
                 .justify_center()
-                .child(empty_state(
-                    "没有登记过缺陷",
-                    None::<&str>,
-                    Some(register.into_any_element()),
-                ))
+                .child(empty_state("没有登记过缺陷", None::<&str>, None))
                 .into_any_element();
         }
         if snapshot.rows.total == 0 {
@@ -1205,8 +933,8 @@ impl LedgerPage {
                 .child(widgets::empty_next(
                     cx,
                     "ledger-filter-empty-line",
-                    "当前筛选条件下没有匹配项",
-                    Some(clear.into_any_element()),
+                    "当前筛选无匹配",
+                    Some(clear),
                 ))
                 .into_any_element();
         }
@@ -1218,16 +946,16 @@ impl LedgerPage {
         let on_page = cx.listener(|this, page: &usize, _, cx| {
             this.go_to_page(u64::try_from(*page).unwrap_or(u64::MAX), cx);
         });
-        let table = div()
-            .id("ledger-table-wrap")
+        let page_weak = cx.entity().downgrade();
+        let cards = &snapshot.rows.cards;
+        let list = v_flex()
+            .id("ledger-list-wrap")
             .test_support()
-            .relative()
             .w_full()
-            .h(table_wrap_height(snapshot.rows.cards.len()))
-            .child(DataTable::new(&self.table).small())
-            .child(width_recorder(&self.table_slot_width));
-        let mut body = v_flex().w_full().min_h_0().child(table);
-        // 页大小下拉挂分页条右下簇（ui-shape §6.1）：多页与单页都在场（可调不依赖多页）。
+            .children(cards.iter().enumerate().map(|(ix, card)| {
+                ledger_bug_row(cx, &page_weak, ix, card, cards, ix + 1 == cards.len())
+            }));
+        let mut body = v_flex().w_full().min_h_0().child(list);
         let size_select = Some(self.page_size_select_element(cx));
         if let Some(footer) =
             pager_bar_with(cx, "ledger-table-pager", &pager_state, size_select, on_page)
@@ -1268,11 +996,12 @@ impl LedgerPage {
         h_flex()
             .id("ledger-filter-bar")
             .test_support()
+            .flex_wrap()
             .items_center()
             .gap(px(8.))
             .px(px(14.))
             .py(px(8.))
-            .bg(rgb(FILTER_BAR_BACKGROUND))
+            .bg(head_surface())
             .child(segmented(
                 "ledger-status-seg",
                 &STATUS_SEG_LABELS,
@@ -1349,17 +1078,22 @@ impl Render for LedgerPage {
         let stage = if let Some(snapshot) = self.snapshot.as_ref() {
             let charts = self.bug_charts_row(snapshot, cx);
             let card = self.bug_table_card(snapshot, cx);
-            v_flex()
-                .id("ledger-main")
-                .test_support()
+            div()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .p(px(CARD_GAP))
-                .pt(px(CARD_GAP_TOP))
-                .gap(px(12.))
-                .child(charts)
-                .child(card)
+                .overflow_y_scrollbar()
+                .child(
+                    v_flex()
+                        .id("ledger-main")
+                        .test_support()
+                        .w_full()
+                        .p(px(CARD_GAP))
+                        .pt(px(CARD_GAP_TOP))
+                        .gap(px(12.))
+                        .child(charts)
+                        .child(card),
+                )
                 .into_any_element()
         } else {
             let state: AnyElement = match self.failure.as_ref() {
@@ -1443,57 +1177,137 @@ fn new_page_size_select(
     (select, events)
 }
 
+fn ledger_bug_row(
+    cx: &App,
+    page: &WeakEntity<LedgerPage>,
+    ix: usize,
+    card: &BugCard,
+    cards: &[BugCard],
+    last: bool,
+) -> AnyElement {
+    let row = &card.row;
+    let predecessor = row
+        .recurrence_of
+        .as_deref()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred_id| {
+            if let Some(known) = cards.iter().find(|item| item.row.id == pred_id) {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: Some(known.row.bug_status.as_str()),
+                    branch: known.row.branch.as_deref(),
+                    summary: Some(known.row.summary.as_str()),
+                }
+            } else {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: None,
+                    branch: None,
+                    summary: None,
+                }
+            }
+        });
+
+    let bug_id = row.id.clone();
+    let page_click = page.clone();
+    let on_click = Box::new(move |_: &mut Window, cx: &mut App| {
+        page_click
+            .update(cx, |page, cx| {
+                page.open_bug_target(&bug_id, cx);
+            })
+            .ok();
+    });
+
+    let on_predecessor_click = row
+        .recurrence_of
+        .as_deref()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred_id| {
+            let pred_id = pred_id.to_owned();
+            let page_pred = page.clone();
+            Box::new(move |_: &mut Window, cx: &mut App| {
+                page_pred
+                    .update(cx, |page, cx| {
+                        page.open_bug_target(&pred_id, cx);
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    let on_commit_click = row
+        .commit_hash
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .map(|hash| {
+            let hash = hash.to_owned();
+            let page_commit = page.clone();
+            Box::new(move |window: &mut Window, cx: &mut App| {
+                page_commit
+                    .update(cx, |page, cx| {
+                        page.request_commit_detail(&hash, window, cx);
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    widgets::bug_row(
+        cx,
+        widgets::BugRowView {
+            row_id: SharedString::from(format!("ledger-bug-row-{ix}")),
+            id: &row.id,
+            summary: &row.summary,
+            status: row.bug_status.as_str(),
+            error_type: row.error_type.as_deref(),
+            error_type_id: Some(SharedString::from(format!("ledger-bug-type-{ix}"))),
+            status_id: Some(SharedString::from(format!("ledger-bug-status-{}", row.id))),
+            branch: row.branch.as_deref(),
+            commit_hash: row.commit_hash.as_deref(),
+            commit_pill_id: SharedString::from(format!("ledger-bug-commit-{}", row.id)),
+            created_at: &row.created_at,
+            reporter: &row.reporter,
+            predecessor,
+            last,
+            on_click: Some(on_click),
+            on_predecessor_click,
+            on_commit_click,
+        },
+    )
+}
+
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<LedgerPage> {
     let project_key = seed.project_key.clone().unwrap_or_default();
     let reader = Arc::clone(&cx.global::<StudioReaderHandle>().0);
     let search =
         cx.new(|cx| InputState::new(window, cx).placeholder("搜索摘要 / 描述 / 错误类型…"));
+    let initial_status = seed
+        .selection
+        .as_deref()
+        .filter(|status| STATUS_KEYS.contains(status))
+        .map(str::to_owned);
     cx.new(|cx| {
         let rail = seed.rail.clone();
-        let table_slot_width = Rc::new(Cell::new(0.0));
-        let table = cx.new(|cx| {
-            TableState::new(
-                BugTableDelegate {
-                    rows: Vec::new(),
-                    slot: Rc::clone(&table_slot_width),
-                },
-                window,
-                cx,
-            )
+        let page_weak: WeakEntity<LedgerPage> = cx.entity().downgrade();
+        let status_chart = cx.new(|_| {
+            let page = page_weak.clone();
+            DonutChart::new("ledger-donut-status", Vec::new()).on_select(move |index, _, cx| {
+                page.update(cx, |this, cx| this.on_status_chart_select(index, cx))
+                    .ok();
+            })
         });
-        let table_events = cx.subscribe(
-            &table,
-            |page, _, event: &TableEvent, cx: &mut Context<LedgerPage>| {
-                let TableEvent::SelectRow(row_ix) = event else {
-                    return;
-                };
-                let Some(bug_id) = page
-                    .table
-                    .read(cx)
-                    .delegate()
-                    .rows
-                    .get(*row_ix)
-                    .map(|row| row.id.clone())
-                else {
-                    return;
-                };
-                page.dialog = Some(bug_id.clone());
-                match open_bug_diagnosed(
-                    &mut page.detail_cache,
-                    &page.reader,
-                    &bug_id,
-                    &page.project_key,
-                    &page.diag,
-                ) {
-                    Some(detail) => {
-                        page.detail = Some(detail);
-                        page.pending_open = true;
-                    }
-                    None => page.dialog = None,
-                }
-                cx.notify();
-            },
-        );
+        let recurrence_chart = cx.new(|_| {
+            let page = page_weak.clone();
+            DonutChart::new("ledger-donut-recurrence", Vec::new()).on_select(move |index, _, cx| {
+                page.update(cx, |this, cx| this.on_recurrence_chart_select(index, cx))
+                    .ok();
+            })
+        });
+        let type_chart = cx.new(|_| {
+            let page = page_weak.clone();
+            TypeRowChart::new("ledger-type-chart", Vec::new()).on_row_click(move |index, _, cx| {
+                page.update(cx, |this, cx| this.on_type_chart_click(index, cx))
+                    .ok();
+            })
+        });
         let search_events = cx.subscribe(
             &search,
             |page, _, event: &InputEvent, cx: &mut Context<LedgerPage>| {
@@ -1505,6 +1319,10 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         );
         let (type_combobox, type_combobox_events) = new_type_combobox(window, cx);
         let (page_size_select, page_size_select_events) = new_page_size_select(window, cx);
+        let mut filter = LedgerFilter::default();
+        if let Some(status) = initial_status {
+            filter.status = Some(status);
+        }
         let mut page = LedgerPage {
             project_key,
             rail,
@@ -1512,19 +1330,19 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             diag: Arc::clone(stderr_diag_sink()),
             snapshot: None,
             failure: None,
-            filter: LedgerFilter::default(),
+            filter,
             page_size: PAGE_SIZE_DEFAULT,
             search,
             _search_events: search_events,
-            table,
-            _table_events: table_events,
+            status_chart,
+            recurrence_chart,
+            type_chart,
             dialog: None,
             commit_open_request: None,
             commit_host: CommitDialogHost::default(),
             detail_cache: new_detail_cache(),
             detail: None,
             pending_open: false,
-            table_slot_width,
             type_rows_expanded: false,
             type_combobox,
             _type_combobox_events: type_combobox_events,

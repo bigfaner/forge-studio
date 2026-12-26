@@ -15,7 +15,7 @@ use forge_project::service::{
 use forge_ui::catalog;
 use forge_ui::common::dialogs::DIALOG_HEAD_GAP;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::ledger::{CARD_GAP_TOP, LedgerPage, TABLE_ROW_HEIGHT};
+use forge_ui::pages::project::ledger::{CARD_GAP_TOP, LedgerPage};
 use forge_ui::pages::project::ledger_filter::{LedgerFilter, type_bar_chart};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, SharedString, Size, point, px};
@@ -34,10 +34,6 @@ const LEDGER_TABLE_SIZE: Size<Pixels> = Size {
     width: px(1600.),
     height: px(1100.),
 };
-
-const TABLE_HEADERS: [&str; 7] = [
-    "摘要", "状态", "错误类型", "触发方式", "修复方式", "复发", "登记时间",
-];
 
 struct WallClock;
 impl Clock for WallClock {
@@ -395,21 +391,6 @@ fn frame_checksum(window: &gpui_kit::Window) -> u64 {
     checksum
 }
 
-// managed tooltip 500ms 显示延迟且不注册可查询元素：悬停后 ≥700ms 且整帧变化才采样。
-
-thread_local! {
-    static TOOLTIP_HOVER_AT: std::cell::Cell<Option<std::time::Instant>> =
-        const { std::cell::Cell::new(None) };
-    static TOOLTIP_FRAME_BASELINE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-fn tooltip_window_reached(window: &gpui_kit::Window) -> bool {
-    let Some(hover_at) = TOOLTIP_HOVER_AT.with(std::cell::Cell::get) else {
-        return false;
-    };
-    hover_at.elapsed() >= std::time::Duration::from_millis(700)
-        && TOOLTIP_FRAME_BASELINE.with(std::cell::Cell::get) != frame_checksum(window)
-}
 /// tooltip 取证基线：整帧校验和（tooltip 出现必改变全帧）+ 数值单元格采样网格（不被覆盖）。
 #[derive(Clone)]
 struct TooltipProbe {
@@ -523,12 +504,8 @@ fn settle_ledger_loaded() -> Step {
     })
 }
 
-/// 项目组侧栏入口（nav-5）：组收敛为单枚菜单项（NamedChild 序 0），非主导航的 "2"。
 pub(super) fn project_entry() -> Anchor {
-    Anchor::By(ElementId::NamedChild(
-        Arc::new(ElementId::from(SharedString::from("nav-5"))),
-        "0".into(),
-    ))
+    id("nav-btn-project")
 }
 
 /// 真实入口链：侧栏项目组入口 → 概览 → 左树「Bug 台账」行，全程点击不经 goto_page。
@@ -554,11 +531,7 @@ pub(super) fn nav_to_ledger() -> Vec<Step> {
 /// 收敛轮询里未达标时触发重读（go_to_page(1)）：末笔夹具提交与读面快照存在短暂滞后。
 fn show_all_status(rows_settled: impl Fn(&LedgerPage) -> bool + 'static) -> Vec<Step> {
     vec![
-        settle_filter("进页默认筛选 = 待修复", |filter| {
-            filter.status.as_deref() == Some("open")
-        }),
-        click("全部状态分段", segment("ledger-status-seg", 0)),
-        reload_page(),
+        settle_filter("进页默认筛选 = 全部", |filter| filter.status.is_none()),
         settle_when("全量读面收敛", move |studio, _, cx| {
             rows_settled(ledger_view(studio, cx))
         }),
@@ -672,7 +645,7 @@ fn overflow_scenario() -> Scenario {
         action: Box::new(|_, _, _| build_overflow_fixture()),
     }];
     steps.extend(nav_to_ledger());
-    steps.push(settle_stable("类型条形图按前 10 行收敛", "ledger-type-chart-rows"));
+    steps.push(settle_stable("类型条形图按前 5 行收敛", "ledger-type-chart-rows"));
     steps.push(Step::ExpectState(Box::new(|studio, window, cx| {
         let page = page_of(studio, PageId::Ledger)
             .downcast::<LedgerPage>()
@@ -681,8 +654,7 @@ fn overflow_scenario() -> Scenario {
         let total = stats.by_error_type.len();
         // 全量跑里前序场景向同一 "" 桶追加类目：夹具 22 类作下限，行数按实测 total 同口径。
         assert!(total >= 22, "夹具 22 类应至少在场：{total}");
-        // 前 10 行 + 「其余 N 类合计」行在场（方案 B：不倾斜不抽样，总数可核）。
-        expect_labels_no_overlap(window, "ledger-type-chart", 10);
+        expect_labels_no_overlap(window, "ledger-type-chart", 5);
         let overflow = window.find("ledger-type-chart-overflow");
         assert!(
             overflow.visible(),
@@ -710,8 +682,25 @@ fn overflow_scenario() -> Scenario {
             window.try_find(eid("ledger-type-chart-overflow")).is_none(),
             "展开后「其余 N 类合计」行应退场"
         );
+        assert!(
+            window
+                .try_find(eid("ledger-type-chart-collapse"))
+                .is_some_and(|el| el.visible()),
+            "展开后「▾ 收起」按钮应在场"
+        );
     })));
     steps.push(Step::Snapshot("ledger-chart-overflow"));
+    steps.push(click("收起其余类目", id("ledger-type-chart-collapse")));
+    steps.push(settle_stable("收起后恢复前 5 行", "ledger-type-chart-rows"));
+    steps.push(Step::ExpectState(Box::new(|_, window, _| {
+        expect_labels_no_overlap(window, "ledger-type-chart", 5);
+        assert!(
+            window
+                .try_find(eid("ledger-type-chart-overflow"))
+                .is_some_and(|el| el.visible()),
+            "收起后应恢复「▸ 展开其余 N 类」"
+        );
+    })));
     scenario_at(WALKTHROUGH_SIZE, "ledger-chart-overflow", steps)
 }
 
@@ -773,20 +762,23 @@ fn expected_page(expected: &[String], page: usize, size: u64) -> &[String] {
 }
 
 fn settle_table_loaded() -> Step {
-    settle_visible("全表表体出现", "ledger-table-wrap")
+    settle_visible("全表表体出现", "ledger-list-wrap")
 }
 
 fn settle_pager_visible() -> Step {
     settle_when("分页条出现（total > 每页 30）", |_, window, _| {
-        window
-            .try_find(eid("ledger-table-pager-bar"))
-            .is_some_and(|bar| bar.visible())
+        window.try_find(eid("ledger-table-pager-bar")).is_some()
     })
 }
 
-/// 点击真实分页控件「下一页」；点击前 settle 到按钮在场（负载下分页条已现而 next 未渲染）。
+/// 点击真实分页控件「下一页」；先滚到底部使分页条进入视口再点击。
 fn click_pager_next() -> Vec<Step> {
     vec![
+        Step::Scroll {
+            control: "滚到底部分页条",
+            at: id("ledger-page"),
+            delta: point(px(0.), px(-2400.)),
+        },
         settle_when("分页「下一页」按钮在场且可见", |_, window, _| {
             window
                 .try_find(eid("next"))
@@ -810,7 +802,8 @@ fn settle_page_size_open() -> Step {
             return false;
         };
         let bounds = trigger.bounds();
-        let (top, left, right) = (bounds.bottom(), bounds.left(), bounds.right());
+        let (trigger_top, trigger_bottom, left, right) =
+            (bounds.top(), bounds.bottom(), bounds.left(), bounds.right());
         gpui_kit::base::test_support::snapshots(window)
             .into_iter()
             .any(|row| {
@@ -818,9 +811,11 @@ fn settle_page_size_open() -> Step {
                     && row.role().is_some_and(|role| format!("{role:?}") == "ListItem")
                     && {
                         let row = row.bounds();
-                        row.top() >= top - px(8.) && row.top() <= top + px(64.)
-                            && row.right() > left
-                            && row.left() < right
+                        let below = row.top() >= trigger_bottom - px(8.)
+                            && row.top() <= trigger_bottom + px(64.);
+                        let above = row.bottom() <= trigger_top + px(8.)
+                            && row.bottom() >= trigger_top - px(160.);
+                        (below || above) && row.right() > left && row.left() < right
                     }
             })
     })
@@ -828,6 +823,11 @@ fn settle_page_size_open() -> Step {
 
 fn open_page_size_dropdown() -> Vec<Step> {
     vec![
+        Step::Scroll {
+            control: "滚到底部页大小选择器",
+            at: id("ledger-page"),
+            delta: point(px(0.), px(-2400.)),
+        },
         settle_when("页大小触发器在场且可见", |_, window, _| {
             window
                 .try_find(eid("ledger-page-size"))
@@ -881,77 +881,29 @@ fn table_p1_scenario() -> Scenario {
             let ids = page.row_ids();
             assert_eq!(ids.len(), 30, "每页默认拉取 30 行");
             assert_eq!(ids, expected_page(&expected, 1, 30), "第 1 页 = 内核 active 窗口（未闭环在前）");
-            assert_eq!(page.table_headers(cx), TABLE_HEADERS, "表头列集合恰七列（含触发/修复）");
         })),
         Step::ExpectState(Box::new(|_, window, _| {
-            let height = window
-                .find(eid("ledger-table-wrap"))
-                .bounds()
-                .size
-                .height
-                .as_f32();
-            assert!(
-                height > 329.0 && height <= 461.0,
-                "表体高 = 表头 + 行集，封顶 460（每页 30 触顶）：实测 {height}"
-            );
-        })),
-        Step::ExpectState(Box::new(|_, window, _| {
-            // 表格铺满卡内容宽：表体与筛选条（同卡兄弟行）左右缘对齐。
-            let wrap = window.find(eid("ledger-table-wrap")).bounds();
+            let wrap = window.find(eid("ledger-list-wrap")).bounds();
             let bar = window.find(eid("ledger-filter-bar")).bounds();
+            assert!(
+                wrap.size.height > px(0.),
+                "列表区应有可见高度：{wrap:?}"
+            );
             assert!(
                 (wrap.left() - bar.left()).abs() <= px(2.)
                     && (wrap.right() - bar.right()).abs() <= px(2.),
-                "表体应铺满卡内容宽：wrap {wrap:?} vs filter-bar {bar:?}"
+                "列表应铺满卡内容宽：wrap {wrap:?} vs filter-bar {bar:?}"
             );
         })),
         Step::ExpectState(Box::new(|studio, window, cx| {
-            // 显示词表抽查（台账面）：登记时间列为本地短格式，不含 ISO 原始串标记；
-            // 摘要列行首为摘要文本，不含整串 uuid。
             let first_id = ledger_view(studio, cx)
                 .row_ids()
                 .first()
                 .cloned()
                 .expect("第 1 页应有行集");
-            let time_text = text_under(window, "ledger-bug-cell-0-6");
-            assert_eq!(
-                time_text.len(),
-                16,
-                "登记时间应为本地短格式 YYYY-MM-DD HH:MM：{time_text}"
-            );
-            assert!(
-                !time_text.contains('T') && !time_text.contains('Z'),
-                "登记时间应为本地短格式，不含 ISO 标记：{time_text}"
-            );
-            let summary_text = text_under(window, "ledger-bug-cell-0-0");
+            let summary_text = text_under(window, "ledger-bug-row-0-summary");
             assert!(!summary_text.contains(&first_id), "行首应为摘要，不含整串 uuid：{summary_text}");
         })),
-        Step::ExpectState(Box::new(|_, window, _| {
-            TOOLTIP_FRAME_BASELINE.with(|cell| cell.set(frame_checksum(window)));
-        })),
-        Step::Act {
-            describe: "悬停首行摘要单元格（tooltip 全文取证）",
-            action: Box::new(|_, window, cx| {
-                let row = window.find(eid("ledger-bug-row-0"));
-                let bounds = row.bounds();
-                let position = point(bounds.origin.x + px(60.0), bounds.center().y);
-                TOOLTIP_HOVER_AT.with(|cell| cell.set(Some(std::time::Instant::now())));
-                window.dispatch_event(
-                    MouseMoveEvent {
-                        position,
-                        modifiers: Modifiers::default(),
-                        pressed_button: None,
-                    }
-                    .to_platform_input(),
-                    cx,
-                );
-            }),
-        },
-        sample_when(
-            "tooltip 已绘制（悬停后过显示延迟且整帧变化）",
-            |window, _| tooltip_window_reached(window),
-        ),
-        Step::Snapshot("ledger-table-tooltip"),
         click_row(0),
         settle_when("行点击 → 弹窗 target 置为该行 Bug id", |studio, _, cx| {
             let page = ledger_view(studio, cx);
@@ -989,7 +941,7 @@ fn table_p1_scenario() -> Scenario {
                 "「清除筛选」入口应在场可见"
             );
             assert!(
-                window.try_find(eid("ledger-table-wrap")).is_none(),
+                window.try_find(eid("ledger-list-wrap")).is_none(),
                 "筛选无命中不应渲染空表体"
             );
             let before = chart_top_before
@@ -1011,7 +963,7 @@ fn table_p1_scenario() -> Scenario {
                 "清除筛选后空态面应退场"
             );
             let wrap = window
-                .try_find(eid("ledger-table-wrap"))
+                .try_find(eid("ledger-list-wrap"))
                 .expect("清除筛选后表体应在场");
             assert!(
                 wrap.bounds().size.width > px(0.),
@@ -1128,25 +1080,13 @@ fn table_pagesize_scenario() -> Scenario {
         Step::ExpectState(Box::new(|studio, window, cx| {
             let page = ledger_view(studio, cx);
             let rows = page.row_ids().len();
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "行数是 UI 规模小整数，usize→f32 无精度损失"
-            )]
-            let rows_f = rows as f32;
             let height = window
-                .find(eid("ledger-table-wrap"))
+                .find(eid("ledger-list-wrap"))
                 .bounds()
                 .size
                 .height
                 .as_f32();
-            assert!(
-                height >= TABLE_ROW_HEIGHT * rows_f,
-                "末页表体高应随行数收敛：rows {rows} height {height}"
-            );
-            assert!(
-                height <= TABLE_ROW_HEIGHT * (rows_f + 2.0),
-                "末页表体不应留大面积空白：rows {rows} height {height}"
-            );
+            assert!(rows > 0 && height > 0.0, "末页列表应非空且有高度：rows {rows} height {height}");
         })),
     ]);
     steps.extend(open_page_size_dropdown());
@@ -1180,16 +1120,9 @@ fn table_empty_scenario() -> Scenario {
                     .is_some_and(|empty| empty.visible()),
                 "整页空态应在场"
             );
-            let register = window
-                .try_find(eid("ledger-register-bug"))
-                .expect("整页空态应带「登记第一笔」入口");
             assert!(
-                register.visible() && register.bounds().size.width > px(0.),
-                "「登记第一笔」入口应在场可见"
-            );
-            assert!(
-                window.try_find(eid("ledger-table-wrap")).is_none(),
-                "空库不应渲染表体"
+                window.try_find(eid("ledger-list-wrap")).is_none(),
+                "空库不应渲染列表"
             );
             assert!(
                 window.try_find(eid("ledger-table-pager-bar")).is_none(),

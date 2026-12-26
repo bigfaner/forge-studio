@@ -10,8 +10,6 @@ pub const PAGE_SIZE: u64 = 10;
 
 const STATUS_SEGMENT_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
-const STATUS_OPEN: &str = "open";
-
 const STATUS_SEGMENT_LABELS: [&str; 4] = ["待修复", "已修复", "无法复现", "已关闭"];
 
 /// 四路筛选的投影：筛选语义身份，可哈希——页面据它判「是否真的变了」。
@@ -33,10 +31,9 @@ pub struct LedgerFilter {
 }
 
 impl Default for LedgerFilter {
-    /// 进页默认「待修复」：未闭环优先，已闭环经分段 / 环形图回看。
     fn default() -> Self {
         Self {
-            status: Some(STATUS_OPEN.to_owned()),
+            status: None,
             error_types: BTreeSet::new(),
             recurrence_only: false,
             search: String::new(),
@@ -147,9 +144,9 @@ pub fn recurrence_segments(stats: &BugStats) -> Vec<(&'static str, u64)> {
 
 /// 类型条形图窗口（ui-shape §6.2）：计数降序取前 10 行，其余类目归 `overflow`
 /// 由调用方渲染「其余 N 类合计」行（可点展开）。单色渲染，不再带调色板序号。
-pub const TYPE_CHART_MAX_ROWS: usize = 10;
+pub const TYPE_CHART_MAX_ROWS: usize = 5;
 
-/// 类型横向条形图数据：shown 按计数降序（同名稳定），overflow = 第 10 行之后的其余类目。
+/// 类型横向条形图数据：shown 按计数降序（同名稳定），overflow = 第 5 行之后的其余类目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeBarChart {
     pub shown: Vec<(String, u64)>,
@@ -243,10 +240,10 @@ mod tests {
     }
 
     #[test]
-    fn default_filter_shows_open_bugs_first() {
+    fn default_filter_shows_all_bugs() {
         let filter = LedgerFilter::default();
-        assert_eq!(filter.status.as_deref(), Some("open"));
-        assert_eq!(filter.to_list_input("proj").status, vec!["open".to_owned()]);
+        assert_eq!(filter.status, None);
+        assert_eq!(filter.to_list_input("proj").status, Vec::<String>::new());
     }
 
     #[test]

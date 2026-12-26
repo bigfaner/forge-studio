@@ -133,6 +133,7 @@ pub enum OverviewEvent {
         slug: String,
     },
     OpenLedger,
+    OpenOpenBugsLedger,
     OpenBug {
         bug_id: String,
     },
@@ -174,7 +175,7 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
             view: *view,
         }),
         OverviewEvent::OpenRoadmap { slug } => Some(NavTarget::Roadmap { slug: slug.clone() }),
-        OverviewEvent::OpenLedger => Some(NavTarget::Ledger),
+        OverviewEvent::OpenLedger | OverviewEvent::OpenOpenBugsLedger => Some(NavTarget::Ledger),
         OverviewEvent::ScrollTo(_)
         | OverviewEvent::OpenBug { .. }
         | OverviewEvent::SelectWorker { .. }
@@ -1132,10 +1133,9 @@ impl OverviewPage {
         cx: &mut Context<Self>,
     ) {
         if let Some(target) = event_nav_target(event) {
-            cx.emit(NavEvent {
-                target,
-                selection: None,
-            });
+            let selection =
+                matches!(event, OverviewEvent::OpenOpenBugsLedger).then(|| "open".to_owned());
+            cx.emit(NavEvent { target, selection });
             return;
         }
         match event {
@@ -1192,7 +1192,8 @@ impl OverviewPage {
             OverviewEvent::TransitionRequested { .. }
             | OverviewEvent::OpenSpec { .. }
             | OverviewEvent::OpenRoadmap { .. }
-            | OverviewEvent::OpenLedger => {}
+            | OverviewEvent::OpenLedger
+            | OverviewEvent::OpenOpenBugsLedger => {}
         }
     }
 
@@ -1396,8 +1397,8 @@ impl OverviewPage {
                     KpiTone::Green
                 },
                 active: false,
-                tooltip: "点击打开 Bug 台账",
-                on_click: Some(dispatch(OverviewEvent::OpenLedger)),
+                tooltip: "点击打开 Bug 台账（待修复）",
+                on_click: Some(dispatch(OverviewEvent::OpenOpenBugsLedger)),
             },
             KpiCell {
                 id: "kpi-active",
@@ -2827,6 +2828,10 @@ mod tests {
         );
         assert_eq!(
             event_nav_target(&OverviewEvent::OpenLedger),
+            Some(NavTarget::Ledger)
+        );
+        assert_eq!(
+            event_nav_target(&OverviewEvent::OpenOpenBugsLedger),
             Some(NavTarget::Ledger)
         );
         for event in [
