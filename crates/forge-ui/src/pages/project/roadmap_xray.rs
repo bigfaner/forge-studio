@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use crate::Studio;
 use crate::common::dialogs::{
-    DetailAction, DetailDialogData, DetailPill, TransitionDialogState, TransitionEdge,
-    TransitionEdgeVerdict, detail_dialog, transition_dialog,
+    CommitDialogHost, DetailAction, DetailDialogData, DetailPill, TransitionDialogState,
+    TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
 };
 use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
@@ -277,6 +277,7 @@ pub struct RoadmapXrayPage {
     task_dialog: TaskDialogState,
     task_dialog_target: Option<String>,
     task_dialog_loaded: Option<String>,
+    commit_host: CommitDialogHost,
 }
 
 impl std::fmt::Debug for RoadmapXrayPage {
@@ -882,6 +883,7 @@ impl RoadmapXrayPage {
         let faces = Arc::clone(&self.faces);
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
+        let close_page = page.clone();
         let dialog_label = label.clone();
         let data = task_transition_dialog(
             &dialog_label,
@@ -901,6 +903,7 @@ impl RoadmapXrayPage {
                 let note = note.to_owned();
                 let page = page.clone();
                 let target_label = crate::common::labels::task_status_label(to.as_str()).label;
+                crate::common::dialog_stack::clear_in(cx);
                 window.close_dialog(cx);
                 let task = cx.background_spawn(async move {
                     faces.transition_task_status(&project_key, &task_id, to, &note)
@@ -915,10 +918,35 @@ impl RoadmapXrayPage {
                     .detach();
             }),
         );
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            push_task_dialog_frame(cx, &close_page);
+        }
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
+                .on_close(|_, _, cx| crate::common::dialog_stack::clear_if_not_popping(cx))
         });
+    }
+
+    fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_key = self.project_key.clone();
+        let hash = commit_hash.to_owned();
+        let task =
+            cx.background_spawn(async move { crate::studio_read::commit_read_deps(&project_key) });
+        cx.spawn(async move |page, cx| {
+            let deps = task.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.commit_host.consume(&hash, deps, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn settle_task_transition(
@@ -1739,11 +1767,31 @@ impl RoadmapXrayPage {
 
 /// 共用任务详情浮层装配：spec_detail 与路线图页同一张浮层，
 /// 跳缝由本页注入——状态 pill → 任务流转弹窗；依赖 / 修复来源 pill → 换 target。
+fn push_task_dialog_frame(cx: &mut App, page: &WeakEntity<RoadmapXrayPage>) {
+    let reopen_page = page.clone();
+    crate::common::dialog_stack::push_frame(cx, move |window, cx| {
+        let reopen_page = reopen_page.clone();
+        window.open_dialog(cx, move |_, _, cx| {
+            let close_page = reopen_page.clone();
+            task_dialog_of_page(&reopen_page, cx).on_close(move |_, _, cx| {
+                crate::common::dialog_stack::clear_if_not_popping(cx);
+                close_page
+                    .update(cx, |page: &mut RoadmapXrayPage, _| {
+                        page.task_dialog_target = None;
+                        page.task_dialog_loaded = None;
+                    })
+                    .ok();
+            })
+        });
+    });
+}
+
 fn open_task_dialog(page: &WeakEntity<RoadmapXrayPage>, window: &mut Window, cx: &mut App) {
     let page = page.clone();
     window.open_dialog(cx, move |_, _, cx| {
         let close_page = page.clone();
         task_dialog_of_page(&page, cx).on_close(move |_, _, cx| {
+            crate::common::dialog_stack::clear_if_not_popping(cx);
             close_page
                 .update(cx, |page: &mut RoadmapXrayPage, _| {
                     page.task_dialog_target = None;
@@ -1768,6 +1816,8 @@ fn task_dialog_of_page(page: &WeakEntity<RoadmapXrayPage>, cx: &mut App) -> Dial
 fn task_dialog_links(entity: &Entity<RoadmapXrayPage>) -> TaskDialogLinks {
     let status_page = entity.downgrade();
     let dep_page = entity.downgrade();
+    let key_page = entity.downgrade();
+    let commit_page = entity.downgrade();
     TaskDialogLinks {
         on_status_pill: Rc::new(move |window: &mut Window, cx: &mut App| {
             let _ = status_page.update(cx, |page: &mut RoadmapXrayPage, cx| {
@@ -1785,6 +1835,20 @@ fn task_dialog_links(entity: &Entity<RoadmapXrayPage>) -> TaskDialogLinks {
                 });
             },
         ),
+        resolve_project_key: Rc::new(move |cx: &App| {
+            key_page
+                .upgrade()
+                .map_or_default(|page| SharedString::from(page.read(cx).project_key.clone()))
+        }),
+        on_commit_pill: Rc::new(move |hash: &str, window: &mut Window, cx: &mut App| {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            push_task_dialog_frame(cx, &commit_page);
+            let _ = commit_page.update(cx, |page: &mut RoadmapXrayPage, cx| {
+                page.request_commit_detail(hash, window, cx);
+            });
+        }),
     }
 }
 
@@ -1806,8 +1870,23 @@ impl Render for RoadmapXrayPage {
                     .load(&self.reader, slug, local_id, stderr_diag_sink())
                     .is_some()
             });
-            if loaded && !window.has_active_dialog(cx) {
-                open_task_dialog(&cx.entity().downgrade(), window, cx);
+            if loaded {
+                if let Some(commit) = self
+                    .task_dialog
+                    .current()
+                    .and_then(|card| card.settlement.as_ref())
+                    .and_then(|s| s.commit_hash.as_deref())
+                    .filter(|c| !c.is_empty())
+                {
+                    crate::common::commit_cache::CommitMetaCache::prewarm(
+                        &self.project_key,
+                        [commit.to_owned()],
+                        cx,
+                    );
+                }
+                if !window.has_active_dialog(cx) {
+                    open_task_dialog(&cx.entity().downgrade(), window, cx);
+                }
             }
         }
         let theme = cx.theme().clone();
@@ -1880,6 +1959,7 @@ pub fn build(
             task_dialog: TaskDialogState::default(),
             task_dialog_target: None,
             task_dialog_loaded: None,
+            commit_host: CommitDialogHost::default(),
         };
         page.reload_tree(cx);
         if !page.state.active_roadmap.is_empty() {

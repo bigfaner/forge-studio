@@ -111,6 +111,12 @@ pub struct TaskDialogLinks {
         reason = "回调签名随 gpui 事件管线而定，包装类型反而加间接层"
     )]
     pub on_dep_pill: Rc<dyn Fn(&str, &str, &mut Window, &mut App)>,
+    pub resolve_project_key: Rc<dyn Fn(&App) -> SharedString>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "回调签名随 gpui 事件管线而定，包装类型反而加间接层"
+    )]
+    pub on_commit_pill: Rc<dyn Fn(&str, &mut Window, &mut App)>,
 }
 
 impl std::fmt::Debug for TaskDialogLinks {
@@ -821,10 +827,22 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                 .into_any_element(),
         ];
         if let Some(commit) = settlement.commit_hash.as_deref().filter(|c| !c.is_empty()) {
+            let commit_hash = commit.to_owned();
+            let resolve_project_key = Rc::clone(&links.resolve_project_key);
+            let on_commit_pill = Rc::clone(&links.on_commit_pill);
             settle_body.push(kv_row(
                 "settle-commit",
                 "提交哈希",
-                mono_text("task-dlg-settle-commit", commit, cx),
+                h_flex()
+                    .items_center()
+                    .child(super::tag::commit_pill(
+                        "task-dlg-settle-commit",
+                        cx,
+                        move |cx| resolve_project_key(cx),
+                        commit,
+                        move |window, cx| on_commit_pill(&commit_hash, window, cx),
+                    ))
+                    .into_any_element(),
                 cx,
             ));
         }
@@ -1259,5 +1277,157 @@ mod tests {
             short_session_display("12345678-aaaa-bbbb-cccc-000000000000"),
             "12345678"
         );
+    }
+
+    struct TaskDialogProbe;
+
+    impl gpui_kit::Render for TaskDialogProbe {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+        }
+    }
+
+    fn test_task_card(status: TaskStatus, commit_hash: Option<&str>) -> TaskDetailCard {
+        use forge_task::list::TaskCard;
+        use forge_task::query::{QueryTaskResult, TaskDetail, TaskSnapshot};
+        TaskDetailCard {
+            query: QueryTaskResult {
+                task: TaskSnapshot {
+                    task_id: "t-1".to_owned(),
+                    slug: "demo".to_owned(),
+                    local_id: "1.1".to_owned(),
+                    title: "验证提交胶囊".to_owned(),
+                    task_type: "feature".to_owned(),
+                    expert: Some("ui-craftsman".to_owned()),
+                    task_status: status,
+                    brief: None,
+                    acceptance_criteria: vec![],
+                    priority: Some("P0".to_owned()),
+                    scope: None,
+                    context: None,
+                    tiers: vec!["ui".to_owned()],
+                    fix_of_task_id: None,
+                    complexity: "low".to_owned(),
+                    created_at: "2026-12-26T00:00:00Z".to_owned(),
+                    updated_at: "2026-12-26T00:00:00Z".to_owned(),
+                },
+                container_slug: "demo".to_owned(),
+                prerequisites: Some(vec![]),
+                waiting_on_me: Some(vec![]),
+                records: Some(vec![]),
+                sessions: Some(vec![]),
+            },
+            detail: TaskDetail {
+                card: TaskCard {
+                    task_id: "t-1".to_owned(),
+                    slug: "demo".to_owned(),
+                    local_id: "1.1".to_owned(),
+                    title: "验证提交胶囊".to_owned(),
+                    task_type: "feature".to_owned(),
+                    task_status: status,
+                    priority: Some("P0".to_owned()),
+                    actual_duration_ms: None,
+                    prerequisites: vec![],
+                    session_count: 0,
+                    source_task: None,
+                    container_slug: "demo".to_owned(),
+                },
+                brief: None,
+                acceptance_criteria: vec![],
+                scope: None,
+                context: None,
+                tiers: vec!["ui".to_owned()],
+                complexity: "low".to_owned(),
+                created_at: "2026-12-26T00:00:00Z".to_owned(),
+                updated_at: "2026-12-26T00:00:00Z".to_owned(),
+                records: vec![],
+                waiting_on_me: vec![],
+                sessions: vec![],
+                allowed_transitions: vec![],
+            },
+            settlement: commit_hash.map(|hash| SettlementCard {
+                seq: 1,
+                result: "success".to_owned(),
+                commit_hash: Some(hash.to_owned()),
+                evidence_json: None,
+                ac_results: vec![],
+            }),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn task_dialog_renders_clickable_commit_pill_back_button_and_static_terminal_pill(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, ElementId};
+        use std::cell::{Cell, RefCell};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::apply_studio_theme(cx);
+        });
+        let clicked_hash: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let popped = Rc::new(Cell::new(false));
+        let hash_capture = Rc::clone(&clicked_hash);
+        let card = Arc::new(test_task_card(
+            TaskStatus::Completed,
+            Some("deadbeef1234567890abcdef"),
+        ));
+        let window_cx = cx.add_window(|window, cx| {
+            let view = cx.new(|_| TaskDialogProbe);
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+
+        let popped_flag = Rc::clone(&popped);
+        cx.update_window(window_cx.into(), |_, window, cx| {
+            crate::common::dialog_stack::clear_in(cx);
+            crate::common::dialog_stack::push_frame(cx, move |_, _| {
+                popped_flag.set(true);
+            });
+            let links = TaskDialogLinks {
+                on_status_pill: Rc::new(|_, _| {}),
+                on_dep_pill: Rc::new(|_, _, _, _| {}),
+                resolve_project_key: Rc::new(|_| SharedString::from("proj")),
+                on_commit_pill: Rc::new(move |hash, _, _| {
+                    *hash_capture.borrow_mut() = Some(hash.to_owned());
+                }),
+            };
+            window.open_dialog(cx, move |_, _, cx| task_dialog(&card, &links, cx));
+        })
+        .expect("open task dialog");
+
+        cx.update_window(window_cx.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let commit_text = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .find(|t| t.path().last() == Some(&ElementId::from("task-dlg-settle-commit-text")))
+                .map_or_default(|t| t.text().to_owned());
+            assert_eq!(commit_text, "deadbeef");
+            assert!(
+                window
+                    .try_find(ElementId::from("task-dlg-status"))
+                    .is_none()
+            );
+            let status_pill = window
+                .try_find(ElementId::from("task-dlg-status-pill"))
+                .expect("terminal status pill should render");
+            assert!(status_pill.bounds().size.width > px(0.));
+            window.click(ElementId::from("task-dlg-settle-commit"), cx);
+            window.click(ElementId::from("dialog-back"), cx);
+        })
+        .expect("verify elements and click");
+
+        assert_eq!(
+            clicked_hash.borrow().as_deref(),
+            Some("deadbeef1234567890abcdef")
+        );
+        assert!(popped.get());
     }
 }

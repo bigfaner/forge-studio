@@ -1,6 +1,6 @@
 use super::*;
 
-fn push_task_dialog_frame(cx: &mut App, page: &WeakEntity<SpecDetailPage>) {
+pub(super) fn push_task_dialog_frame(cx: &mut App, page: &WeakEntity<SpecDetailPage>) {
     let reopen_page = page.clone();
     crate::common::dialog_stack::push_frame(cx, move |window, cx| {
         let reopen_page = reopen_page.clone();

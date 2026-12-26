@@ -34,7 +34,7 @@ use crate::common::bug_read::{
 };
 use crate::common::dialogs::{
     CommitDetailDialogState, CommitDialogHost, DetailLinkAction, DocFile, DocSequenceState,
-    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
+    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data,
     doc_sequence_dialog, transition_dialog,
 };
 use crate::common::highlight::{Kinship, NodeId};
@@ -572,6 +572,7 @@ fn open_task_dialog(page: &WeakEntity<SpecDetailPage>, window: &mut Window, cx: 
     window.open_dialog(cx, move |_, _, cx| {
         let close_page = page.clone();
         task_dialog_of_page(&page, cx).on_close(move |_, _, cx| {
+            crate::common::dialog_stack::clear_if_not_popping(cx);
             close_page
                 .update(cx, |page: &mut SpecDetailPage, _| {
                     page.task_dialog_target = None;
@@ -598,6 +599,8 @@ pub(crate) fn task_dialog_of_page(page: &WeakEntity<SpecDetailPage>, cx: &mut Ap
 pub(crate) fn task_dialog_links(entity: &Entity<SpecDetailPage>) -> TaskDialogLinks {
     let status_page = entity.downgrade();
     let dep_page = entity.downgrade();
+    let key_page = entity.downgrade();
+    let commit_page = entity.downgrade();
     TaskDialogLinks {
         on_status_pill: Rc::new(move |window: &mut Window, cx: &mut App| {
             let _ = status_page.update(cx, |page: &mut SpecDetailPage, cx| {
@@ -628,6 +631,20 @@ pub(crate) fn task_dialog_links(entity: &Entity<SpecDetailPage>) -> TaskDialogLi
                 });
             },
         ),
+        resolve_project_key: Rc::new(move |cx: &App| {
+            key_page
+                .upgrade()
+                .map_or_default(|page| SharedString::from(page.read(cx).project_key.clone()))
+        }),
+        on_commit_pill: Rc::new(move |hash: &str, window: &mut Window, cx: &mut App| {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            dialogs::push_task_dialog_frame(cx, &commit_page);
+            let _ = commit_page.update(cx, |page: &mut SpecDetailPage, cx| {
+                page.request_commit_detail(hash, window, cx);
+            });
+        }),
     }
 }
 
@@ -661,8 +678,23 @@ impl Render for SpecDetailPage {
             && self.task_dialog_loaded.as_deref() != Some(target.as_str())
         {
             self.task_dialog_loaded = Some(target.clone());
-            if self.ensure_task_card(&target) && !window.has_active_dialog(cx) {
-                open_task_dialog(&cx.entity().downgrade(), window, cx);
+            if self.ensure_task_card(&target) {
+                if let Some(commit) = self
+                    .task_dialog
+                    .current()
+                    .and_then(|card| card.settlement.as_ref())
+                    .and_then(|s| s.commit_hash.as_deref())
+                    .filter(|c| !c.is_empty())
+                {
+                    crate::common::commit_cache::CommitMetaCache::prewarm(
+                        &self.project_key,
+                        [commit.to_owned()],
+                        cx,
+                    );
+                }
+                if !window.has_active_dialog(cx) {
+                    open_task_dialog(&cx.entity().downgrade(), window, cx);
+                }
             }
         }
         if let Some(target) = self.transition_target.clone()
