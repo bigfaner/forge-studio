@@ -38,7 +38,7 @@ use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::catalog;
 use forge_ui::Studio;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::overview::{ActiveTab, OverviewEvent, OverviewPage};
+use forge_ui::pages::project::overview::{OverviewEvent, OverviewPage};
 use forge_ui::pages::project::overview_data::{
     DecisionItem, KernelDecisions, ProjectBugs, load_bug_top, load_decisions, load_spec_page,
 };
@@ -49,7 +49,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px};
 
 use crate::harness::{
-    Anchor, Expect, Scenario, Step, click as harness_click, click as raw_click, segment, settle_stable,
+    Anchor, Expect, Scenario, Step, click as raw_click, settle_stable,
     settle_when,
 };
 use crate::scenarios::support::{click, page_of, page_text, text_under};
@@ -319,137 +319,6 @@ fn decision_row_key(title: &str) -> String {
         .expect("裁决行应在内核行集")
         .key
         .clone()
-}
-
-const ACTIVE_SESSION: &str = "claude-code:ov-active-worker";
-const ACTIVE_SLUG: &str = "ov-active";
-/// 时间线 / 审计分页夹具规模：>10 行保证「每页 10」分页条在场。
-const ACTIVE_TIMELINE_TASKS: usize = 12;
-
-/// 进行中夹具：1 个运行工人（claim + worker_started）+ 12 条任务流转
-/// （时间线 / 审计 >10 行触发分页），全部经生产写径。返回领取回执
-/// （attempt_id / task_id 进点击锚）。
-#[expect(
-    clippy::too_many_lines,
-    reason = "夹具按生产写径逐条预置：建规格 → 建卡 → 领取 → 事件 → 流转 → 形态锚事件"
-)]
-fn build_active_fixture(project_key: &str) -> (String, String) {
-    let home = catalog::forge_home();
-    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
-    let specs = SpecService::from_shared(Arc::clone(&conn));
-    if specs
-        .find_spec(project_key, ACTIVE_SLUG)
-        .expect("查进行中走查 spec 失败")
-        .is_some()
-    {
-        // 批内幂等：回执只被首次构造方（overview-active）消费，重复叠加时返回空值。
-        return (String::new(), String::new());
-    }
-    let writer = FsDocWriter {
-        project_root: home.join("project"),
-    };
-    specs
-        .create_spec(
-            &CreateSpecInput {
-                project_key: project_key.to_owned(),
-                slug: ACTIVE_SLUG.to_owned(),
-                title: "进行中走查规格".to_owned(),
-                tiers: None,
-                goals: vec![GoalInput {
-                    title: "G1".to_owned(),
-                    brief: None,
-                    acs: vec!["进行中走查判据".to_owned()],
-                }],
-                doc_rel_path: None,
-                doc_content: None,
-                milestone_id: None,
-            },
-            &writer,
-            WallClock.now(),
-        )
-        .expect("建进行中走查 spec");
-    let shared = Arc::clone(&conn);
-    let mut guard = shared.lock().expect("夹具连接锁中毒");
-    let mut task_ids = Vec::new();
-    for ix in 0..ACTIVE_TIMELINE_TASKS {
-        let title: &'static str = Box::leak(format!("进行中走查任务 {ix:02}").into_boxed_str());
-        let added = add_task(
-            &guard,
-            &WallClock,
-            &AddTaskInput {
-                project_key,
-                slug: ACTIVE_SLUG,
-                title,
-                brief: None,
-                acceptance_criteria_json: Some(r#"["进行中走查判据"]"#),
-                priority: None,
-                tiers_json: None,
-                scope_json: None,
-                context_json: None,
-                depends_on: &[],
-                source_task: None,
-                block_source: false,
-            },
-        )
-        .expect("建进行中走查任务");
-        task_ids.push(added.task_id);
-    }
-    let claimed = match claim_step(
-        &mut guard,
-        &WallClock,
-        &ClaimStepInput {
-            project_key,
-            slug: ACTIVE_SLUG,
-            session_id: ACTIVE_SESSION,
-        },
-    )
-    .expect("夹具领取任务")
-    {
-        ClaimReceipt::Claimed(claimed) => claimed,
-        other => panic!("夹具应领到任务，实际 {other:?}"),
-    };
-    EventLog::new(&guard, &WallClock)
-        .append(&DispatchAppend {
-            project_key: project_key.to_owned(),
-            slug: Some(ACTIVE_SLUG.to_owned()),
-            event_type: EventType::AttemptWorkerStarted,
-            entity_id: Some(claimed.attempt_id.clone()),
-            session_id: Some(ACTIVE_SESSION.to_owned()),
-            payload: serde_json::json!({ "worker_id": "w1" }),
-        })
-        .expect("夹具 worker_started");
-    for task_id in &task_ids {
-        if *task_id == claimed.task_id {
-            continue;
-        }
-        transition_human(
-            &guard,
-            &WallClock,
-            &TransitionInput {
-                project_key,
-                task_id,
-                to_status: TaskStatus::InProgress,
-                reason: "进行中走查时间线夹具",
-            },
-            AuditActor::Core,
-        )
-        .expect("流转进行中走查任务");
-    }
-    // 审计第二列「-」形态锚：末尾追加一条 dispatch 事件（无 actor），并留出
-    // 毫秒级时间间隔——created_at 精度为毫秒，同毫秒并列会落到插入序决序，
-    // 审计读面按 (created_at DESC, ord DESC) 取行，事件必须严格最新。
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    EventLog::new(&guard, &WallClock)
-        .append(&DispatchAppend {
-            project_key: project_key.to_owned(),
-            slug: Some(ACTIVE_SLUG.to_owned()),
-            event_type: EventType::AttemptSubmitReminded,
-            entity_id: Some(claimed.attempt_id.clone()),
-            session_id: Some(ACTIVE_SESSION.to_owned()),
-            payload: serde_json::json!({ "nudge": "walkthrough" }),
-        })
-        .expect("夹具 submit_reminded 事件");
-    (claimed.attempt_id, claimed.task_id)
 }
 
 fn eid(name: &'static str) -> ElementId {
@@ -940,234 +809,137 @@ fn decisions_scenario() -> Scenario {
     }
 }
 
-fn reload_active() -> Step {
+const DIR_ROW_KEYS: [&str; 8] = [
+    "project.root",
+    "workspace.forge",
+    "project.docs_dir",
+    "project.probes_dir",
+    "project.spikes_dir",
+    "project.tmp_dir",
+    "project.worktrees_dir",
+    "spec.dir",
+];
+
+const WORKSPACE_CHILD_LABELS: [&str; 6] = ["文档", "验证脚本", "方案验证", "临时区", "Worktree", "规格"];
+
+const REMOVED_ELEMENT_IDS: [&str; 13] = [
+    "ov-active-seg",
+    "ov-active-idle",
+    "ov-active-bar",
+    "ov-active-label",
+    "ov-active-to-roadmap",
+    "ov-wi",
+    "ov-wi-kv",
+    "ov-wi-events",
+    "ov-wi-close",
+    "ov-cfg-experts",
+    "ov-cfg-skills",
+    "ov-cfg-mcp",
+    "ov-cfg-hooks",
+];
+
+fn overview_page_of(studio: &Studio) -> gpui_kit::Entity<OverviewPage> {
+    page_of(studio, PageId::Overview)
+        .downcast::<OverviewPage>()
+        .unwrap_or_else(|_| panic!("概览页视图类型不符"))
+}
+
+fn reload_config() -> Step {
     Step::Act {
-        describe: "概览页进行中分段按需重读内核",
+        describe: "概览页右栏产物目录按需重读",
         action: Box::new(|studio, _, cx| {
-            let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
-            page.update(cx, OverviewPage::reload_active);
+            overview_page_of(studio.read(cx)).update(cx, OverviewPage::reload_config);
         }),
     }
 }
 
-fn active_page<'a>(studio: &'a Studio, _cx: &'a App) -> gpui_kit::Entity<OverviewPage> {
-    let view = page_of(studio, PageId::Overview);
-    view.downcast::<OverviewPage>()
-        .unwrap_or_else(|_| panic!("概览页视图类型不符"))
+fn settle_dir_panel() -> Step {
+    settle_when(
+        "产物目录面板装配收敛（两棵目录树 + 八个目录行在场）",
+        |studio, window, cx| {
+            overview_page_of(studio)
+                .read(cx)
+                .config()
+                .is_some_and(|config| config.dirs.len() == 2)
+                && DIR_ROW_KEYS
+                    .iter()
+                    .all(|key| window.try_find(named(format!("cfg-dir-{key}"))).is_some())
+        },
+    )
 }
 
-fn settle_worker_row() -> Step {
-    settle_when("工人分段装配收敛（工人行在场）", |_, window, _| {
-        window
-            .try_find(named(format!("ov-worker-row-{ACTIVE_SESSION}")))
-            .is_some()
+fn expect_dir_panel() -> Expect {
+    Box::new(|studio, window, cx| {
+        let page = overview_page_of(studio);
+        let config = page.read(cx).config().expect("配置应已装配").clone();
+        assert_eq!(config.dirs[0].key, "project.root");
+        assert_eq!(config.dirs[0].label, "项目根目录");
+        assert_eq!(
+            config.dirs[0].dir,
+            forge_ui::studio_read::decision_doc_root(PROJECT_KEY),
+            "树一 = 项目根目录"
+        );
+        assert_eq!(config.dirs[1].key, "workspace.forge");
+        assert_eq!(config.dirs[1].label, "工作区 .forge");
+        assert_eq!(config.dirs[1].dir, config.dirs[0].dir.join(".forge"));
+        let child_labels: Vec<&str> = config.dirs[1]
+            .children
+            .iter()
+            .map(|child| child.label.as_str())
+            .collect();
+        assert_eq!(child_labels, WORKSPACE_CHILD_LABELS, ".forge 下应恰六项产物目录");
+        for key in DIR_ROW_KEYS {
+            let row = window
+                .try_find(named(format!("cfg-dir-{key}")))
+                .unwrap_or_else(|| panic!("产物目录行 {key} 应在场"));
+            assert!(
+                row.visible() && row.bounds().size.height > px(0.),
+                "产物目录行 {key} 应可见且有布局尺寸，实测 {:?}",
+                row.bounds()
+            );
+            assert!(
+                window
+                    .try_find(named(format!("cfg-dir-open-{key}")))
+                    .is_some(),
+                "产物目录行 {key} 应带「打开文件夹」按钮"
+            );
+        }
     })
 }
 
-fn settle_attempts_loaded() -> Step {
-    settle_when("尝试分段装配收敛（行集非空）", |studio, _, cx| {
-        !active_page(studio, cx).read(cx).attempts_state().is_empty()
+fn expect_removed_cards_absent() -> Expect {
+    Box::new(|_, window, _| {
+        for id in REMOVED_ELEMENT_IDS {
+            assert!(
+                window.try_find(eid(id)).is_none(),
+                "精简后概览页不应再渲染 {id}"
+            );
+        }
+        let worker_rows = window
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                element
+                    .path()
+                    .last()
+                    .is_some_and(|id| id.to_string().starts_with("ov-worker-row-"))
+            })
+            .count();
+        assert_eq!(worker_rows, 0, "精简后概览页不应再渲染工人行");
     })
 }
 
-fn settle_timeline_page1() -> Step {
-    settle_when("时间线第一页装配收敛（每页 10 行）", |studio, _, cx| {
-        let page = active_page(studio, cx).read(cx);
-        page.timeline_state().len() == 10 && page.timeline_total() >= ACTIVE_TIMELINE_TASKS as u64
-    })
-}
-
-fn settle_timeline_page2() -> Step {
-    settle_when("时间线第二页装配收敛（余行入页）", |studio, _, cx| {
-        let page = active_page(studio, cx).read(cx);
-        let remaining = usize::try_from(page.timeline_total().saturating_sub(10)).unwrap_or(0);
-        page.timeline_state().len() == remaining.min(10)
-    })
-}
-
-fn settle_audit_loaded() -> Step {
-    settle_when("审计分段装配收敛（行集非空）", |studio, _, cx| {
-        !active_page(studio, cx).read(cx).audit_state().is_empty()
-    })
-}
-
-fn assert_pager_page(window: &Window, page: &gpui_kit::Entity<OverviewPage>, expected_page: usize, describe: &str, cx: &App) {
-    let state = page.read(cx);
-    assert_eq!(state.timeline_page(), expected_page, "{describe}页码");
-    let label = window
-        .try_find(eid("ov-active-label"))
-        .expect("多页数据应渲染「第 i / n 页」分页条");
-    assert!(label.bounds().size.width > px(0.), "{describe}分页条应可见");
-}
-
-
-/// 进行中卡走查（spec G1 AC）：四分段默认工人、工人 / 尝试行点击发 SelectWorker、
-/// 时间线 / 审计读面有数据态直接渲染（不写「暂无数据」占位）、列表每页 10。
-#[expect(
-    clippy::too_many_lines,
-    reason = "进行中卡走查编排：夹具 → 四分段逐张断言 → 分页翻页，顺序语义"
-)]
 fn active_scenario() -> Scenario {
-    // 夹具必须在 Act 期写库：装配期（scenarios::all() 构造）写库会污染批内共享
-    // 临时根——shell 等其他场景的壳计数会把这里预置的运行工人折进 counts.workers。
-    let fixture_ids: std::rc::Rc<std::cell::RefCell<Option<(String, String)>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
-    let ids_seed = std::rc::Rc::clone(&fixture_ids);
-    let ids_assert = std::rc::Rc::clone(&fixture_ids);
     Scenario {
         ignored: false,
         name: "overview-active",
         size: OVERVIEW_SIZE,
         steps: vec![
-            Step::Act {
-                describe: "预置进行中夹具（claim + worker_started + 时间线分页任务，经生产写径）",
-                action: Box::new(move |_, _, _| {
-                    *ids_seed.borrow_mut() = Some(build_active_fixture(PROJECT_KEY));
-                }),
-            },
-            reload_active(),
-            settle_worker_row(),
-            Step::ExpectState(Box::new(|studio, window, cx| {
-                let page = active_page(studio, cx);
-                let state = page.read(cx);
-                assert_eq!(state.active_tab(), ActiveTab::Workers, "默认分段应为工人");
-                assert_eq!(state.selected_worker(), None, "未点击前不应有选中工人");
-                assert!(
-                    window.try_find(eid("ov-active-idle")).is_none(),
-                    "有工人时不应渲染「空闲」空态"
-                );
-                // 四分段 TabBar 的在场性由后续 segment 点击锚验证（resolve 缺锚即红）；
-                // TabBar 自身 id 只注册为路径前缀（叶子是逐 Tab 的 Integer 键），不可 try_find。
-            })),
-            Step::Snapshot("overview-active-workers"),
-            click(
-                "进行中工人行",
-                anchor(format!("ov-worker-row-{ACTIVE_SESSION}")),
-            ),
-            Step::ExpectState(Box::new(|studio, _, cx| {
-                assert_eq!(
-                    active_page(studio, cx).read(cx).selected_worker(),
-                    Some(ACTIVE_SESSION),
-                    "工人行点击应发 SelectWorker 并记选中会话"
-                );
-            })),
-            click("分段：尝试", segment("ov-active-seg", 1)),
-            settle_attempts_loaded(),
-            Step::ExpectState(Box::new(|studio, window, cx| {
-                let state = active_page(studio, cx).read(cx);
-                assert_eq!(state.active_tab(), ActiveTab::Attempts);
-                let rows = state.attempts_state();
-                assert!(
-                    !rows.is_empty(),
-                    "尝试行集应有工人夹具的 attempt"
-                );
-                let attempt_id = rows[0].attempt_id.clone();
-                let row_el = window
-                    .try_find(named(format!("ov-attempt-row-{attempt_id}")))
-                    .expect("尝试行元素应在场");
-                assert!(row_el.bounds().size.width > px(0.), "尝试行应有布局尺寸");
-            })),
-            Step::Snapshot("overview-active-attempts"),
-            Step::Act {
-                describe: "点击尝试行（有工人，点击同工人行）",
-                action: Box::new(|studio, window, cx| {
-                    let rows = active_page(studio.read(cx), cx).read(cx).attempts_state();
-                    let attempt_id = rows[0].attempt_id.clone();
-                    harness_click(
-                        window,
-                        &anchor(format!("ov-attempt-row-{attempt_id}")),
-                        cx,
-                    );
-                }),
-            },
-            Step::ExpectState(Box::new(move |studio, _, cx| {
-                let task_id = ids_assert
-                    .borrow()
-                    .as_ref()
-                    .map_or_default(|(_, task_id)| task_id.clone());
-                assert_eq!(
-                    active_page(studio, cx).read(cx).selected_worker(),
-                    Some(ACTIVE_SESSION),
-                    "尝试行点击应按任务号对上工人会话并发 SelectWorker（task {task_id}）"
-                );
-            })),
-            click("分段：时间线", segment("ov-active-seg", 2)),
-            settle_timeline_page1(),
-            Step::ExpectState(Box::new(|studio, window, cx| {
-                let state = active_page(studio, cx).read(cx);
-                assert_eq!(state.active_tab(), ActiveTab::Timeline);
-                assert_eq!(
-                    state.timeline_state().len(),
-                    10,
-                    "时间线第一页应恰 10 行（每页 10）"
-                );
-                assert!(
-                    state.timeline_total() >= ACTIVE_TIMELINE_TASKS as u64,
-                    "时间线应含夹具 12 条任务流转，实际 {}",
-                    state.timeline_total()
-                );
-                assert_pager_page(window, &active_page(studio, cx), 1, "时间线第一页", cx);
-            })),
-            Step::Snapshot("overview-active-timeline"),
-            // 规格进度卡分页器入场后「next」全局重名：在 ov-active 分页器作用域内定位。
-            Step::Act {
-                describe: "时间线分页下一页（ov-active 分页器作用域内定位 next）",
-                action: Box::new(|_, window, cx| {
-                    let next = window
-                        .within(eid("ov-active-bar"))
-                        .find(eid("next"))
-                        .bounds()
-                        .center();
-                    crate::harness::click(window, &Anchor::At(next), cx);
-                }),
-            },
-            settle_timeline_page2(),
-            Step::ExpectState(Box::new(|studio, window, cx| {
-                let state = active_page(studio, cx).read(cx);
-                let remaining =
-                    usize::try_from(state.timeline_total().saturating_sub(10)).unwrap_or(0);
-                assert_eq!(
-                    state.timeline_state().len(),
-                    remaining.min(10),
-                    "第二页应收余下行"
-                );
-                assert_pager_page(window, &active_page(studio, cx), 2, "时间线第二页", cx);
-            })),
-            Step::Snapshot("overview-active-timeline-page2"),
-            click("分段：审计", segment("ov-active-seg", 3)),
-            settle_audit_loaded(),
-            Step::ExpectState(Box::new(|studio, window, cx| {
-                let state = active_page(studio, cx).read(cx);
-                assert_eq!(state.active_tab(), ActiveTab::Audit);
-                let rows = state.audit_state();
-                assert!(!rows.is_empty(), "审计行集应含任务流转夹具行");
-                let row_el = window
-                    .try_find(named(format!("ov-audit-row-{}", rows[0].id)))
-                    .expect("审计行元素应在场");
-                assert!(row_el.bounds().size.width > px(0.), "审计行应有布局尺寸");
-                // 审计第二列 = 操作者。夹具末尾的 dispatch 事件无
-                // actor → 第二列「未知」；任务流转行经 transition_human 写
-                // actor=core → 词表「内核」。元素 id 编码显示文本，显示与读面分叉即红。
-                assert!(
-                    rows[0].actor.is_none(),
-                    "夹具最新行应为 dispatch 事件（无 actor），实际 {:?}",
-                    rows[0].actor
-                );
-                assert!(
-                    rows.iter().any(|row| row.actor.as_deref() == Some("core")),
-                    "审计行集应含任务流转行（actor=core）"
-                );
-                for row in rows {
-                    let text = forge_ui::common::labels::actor_label(row.actor.as_deref());
-                    window
-                        .try_find(named(format!("ov-audit-actor-{}-{text}", row.id)))
-                        .unwrap_or_else(|| panic!("审计行 {} 第二列应显示操作者 {text}", row.id));
-                }
-            })),
-            Step::Snapshot("overview-active-audit"),
+            reload_config(),
+            settle_dir_panel(),
+            Step::ExpectState(expect_dir_panel()),
+            Step::ExpectState(expect_removed_cards_absent()),
+            Step::Snapshot("overview-active"),
         ],
     }
 }
@@ -1432,12 +1204,42 @@ fn spec_progress_scenario() -> Scenario {
                         .map(|card| (card.slug.as_str(), card.status.as_str()))
                         .collect::<Vec<_>>()
                 );
-                let row = window
-                    .try_find(named(format!("ov-spec-row-{SPEC_DONE_SLUG}")))
-                    .expect("已完成规格行应在场");
-                assert!(row.bounds().size.width > px(0.));
+                let completed = state
+                    .spec_cards()
+                    .iter()
+                    .filter(|card| card.status == "completed")
+                    .count();
+                let toggle = window
+                    .try_find(eid("ov-spec-completed-toggle"))
+                    .expect("已完成规格应折成一行计数");
+                assert!(toggle.visible() && toggle.bounds().size.width > px(0.));
+                assert!(
+                    text_under(window, "ov-spec-completed-toggle")
+                        .contains(&format!("已完成 {completed} 份")),
+                    "计数行应写明已完成份数 {completed}，实测 {:?}",
+                    text_under(window, "ov-spec-completed-toggle")
+                );
+                assert!(
+                    window
+                        .try_find(named(format!("ov-spec-row-{SPEC_DONE_SLUG}")))
+                        .is_none(),
+                    "折叠态不应渲染已完成规格行"
+                );
             })),
             Step::Snapshot("overview-spec-progress-last"),
+            click("展开已完成规格计数行", by("ov-spec-completed-toggle")),
+            settle_when("已完成规格行展开入场", |_, window, _| {
+                window
+                    .try_find(named(format!("ov-spec-row-{SPEC_DONE_SLUG}")))
+                    .is_some()
+            }),
+            Step::ExpectState(Box::new(|_, window, _| {
+                let row = window
+                    .try_find(named(format!("ov-spec-row-{SPEC_DONE_SLUG}")))
+                    .expect("展开后已完成规格行应在场");
+                assert!(row.bounds().size.width > px(0.) && row.bounds().size.height > px(0.));
+            })),
+            Step::Snapshot("overview-spec-progress-completed-expanded"),
             Step::Act {
                 describe: "状态注入：设置规格进度里程碑筛选",
                 action: Box::new({
@@ -1767,9 +1569,8 @@ fn bugs_scenario() -> Scenario {
                     window.try_find(eid("ov-spec-empty")).is_some(),
                     "空项目规格进度应渲染空态"
                 );
-                // 三块空态都要有可点下一步：行元素在场且可见。
+                // 两块空态都要有可点下一步：行元素在场且可见。
                 for (row, button) in [
-                    ("ov-active-idle", "ov-active-to-roadmap"),
                     ("ov-spec-empty", "ov-spec-create"),
                     ("ov-bug-empty", "ov-bug-to-ledger"),
                 ] {
@@ -1786,24 +1587,6 @@ fn bugs_scenario() -> Scenario {
                     );
                 }
             })),
-            click("进行中空态「去路线图挑一个规格」", by("ov-active-to-roadmap")),
-            Step::ExpectState(Box::new(|studio, _, _| {
-                assert_eq!(
-                    studio.current_page(),
-                    PageId::RoadmapXray,
-                    "进行中空态下一步应跳路线图"
-                );
-            })),
-            Step::Act {
-                describe: "经壳回跳清栈回概览",
-                action: Box::new(|studio, _, cx| {
-                    studio.update(cx, |studio, cx| studio.jump_back(0, cx));
-                }),
-            },
-            settle_when("回跳后概览重建（空项目）", |studio, _, _| {
-                studio.current_page() == PageId::Overview
-                    && studio.project_key() == Some("walk-proj-ovb")
-            }),
             click("规格空态「创建第一个规格」", by("ov-spec-create")),
             Step::ExpectState(Box::new(|studio, _, _| {
                 assert_eq!(
@@ -1845,142 +1628,17 @@ fn bugs_scenario() -> Scenario {
     }
 }
 
-/// 右栏默认态（项目配置五卡）装配：挂载期已自动装配，走查按需重读并收敛。
-fn reload_config() -> Step {
-    Step::Act {
-        describe: "概览页右栏项目配置按需重读",
-        action: Box::new(|studio, _, cx| {
-            let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
-            page.update(cx, OverviewPage::reload_config);
-        }),
-    }
-}
-
-fn config_page_of(studio: &Studio, _cx: &App) -> gpui_kit::Entity<OverviewPage> {
-    let view = page_of(studio, PageId::Overview);
-    view.downcast::<OverviewPage>()
-        .unwrap_or_else(|_| panic!("概览页视图类型不符"))
-}
-
-/// 宿主产物夹具：项目根下预置 `.claude` 专家 / 技能 / MCP / Hook 四类条目，
-/// 全部落真实文件（走查共享同一次运行的临时 FORGE_HOME）。
-fn build_host_fixture() {
-    let home = catalog::forge_home();
-    crate::project_seed::seed_project_row(&home, "p-ov-host", "", "概览走查项目");
-    let root = forge_ui::studio_read::decision_doc_root("");
-    let agents = root.join(".claude").join("agents");
-    let skills = root.join(".claude").join("skills").join("walk-skill");
-    std::fs::create_dir_all(&agents).expect("mkdir .claude/agents");
-    std::fs::create_dir_all(&skills).expect("mkdir .claude/skills");
-    std::fs::write(
-        agents.join("walk-expert.md"),
-        "---\nname: walk-expert\ndescription: 走查专家档案\n---\n\n# 走查专家\n\n说明正文。\n",
-    )
-    .expect("write expert fixture");
-    std::fs::write(
-        skills.join("SKILL.md"),
-        "---\nname: walk-skill\ndescription: 走查技能正本\n---\n\n# 走查技能\n",
-    )
-    .expect("write skill fixture");
-    std::fs::write(
-        root.join(".mcp.json"),
-        r#"{"mcpServers":{"forge":{"command":"forge","args":["mcp","serve"]}}}"#,
-    )
-    .expect("write .mcp.json");
-    // Hook 夹具只预置专家 / 技能 / MCP：Hook 卡验证「未托管 Hook」空列表态。
-}
-
-/// 右栏默认态走查（spec G2 AC）：五卡在场（产物目录 / 专家 / 技能 / MCP / Hook）、
-/// 条目行 名称 + 描述、来源目录右缀、条目行点击 → wide 详情弹窗（pill / 两列元信息 /
-/// 说明正文）、Hook 空列表态；无宿主空态由 config.rs 单测覆盖（共享项目根无法二次模拟）。
 fn inspector_scenario() -> Scenario {
-    build_host_fixture();
     Scenario {
         ignored: false,
         name: "overview-inspector",
         size: OVERVIEW_SIZE,
         steps: vec![
             reload_config(),
-            settle_when("项目配置装配收敛（五卡 + 目录行 + 专家条目在场）", |studio, window, cx| {
-                let page = config_page_of(studio, cx);
-                let Some(config) = page.read(cx).config() else {
-                    return false;
-                };
-                config.dirs.len() == 2
-                    && window.try_find(eid("ov-cfg-dirs")).is_some()
-                    && window.try_find(eid("ov-cfg-experts")).is_some()
-                    && window.try_find(eid("ov-cfg-skills")).is_some()
-                    && window.try_find(eid("ov-cfg-mcp")).is_some()
-                    && window.try_find(eid("ov-cfg-hooks")).is_some()
-                    && window
-                        .try_find(eid("ov-cfg-row-expert:claude:walk-expert"))
-                        .is_some()
-            }),
-            Step::ExpectState(Box::new(|studio, window, cx| {
-                let page = config_page_of(studio, cx);
-                let config = page.read(cx).config().expect("配置应已装配").clone();
-                assert!(
-                    window.try_find(eid("cfg-dir-forge.home")).is_some(),
-                    "产物目录树一表头行（forge 根）应在场"
-                );
-                assert!(
-                    window.try_find(eid("cfg-dir-workspace.forge")).is_some(),
-                    "产物目录树二表头行（工作区 .forge）应在场"
-                );
-                assert!(
-                    window.try_find(eid("ov-cfg-src-experts")).is_some(),
-                    "专家卡头来源目录应在场"
-                );
-                let experts = &config.cards[0];
-                assert_eq!(experts.items.len(), 1, "应识别 .claude 专家条目");
-                assert_eq!(experts.items[0].name, "walk-expert");
-                assert_eq!(experts.items[0].desc, "走查专家档案");
-                assert_eq!(experts.items[0].host, "Claude Code");
-                assert_eq!(config.cards[1].items.len(), 1, "应识别 .claude 技能条目");
-                assert_eq!(config.cards[2].items.len(), 1, "应识别 .mcp.json 服务条目");
-                assert!(
-                    config.cards[2].items[0].name == "forge",
-                    "MCP 条目应取 mcpServers 键名"
-                );
-                let hook_empty = window
-                    .try_find(eid("ov-cfg-hooks-empty"))
-                    .expect("Hook 空列表文案应在场");
-                assert!(
-                    hook_empty.bounds().size.width > px(0.),
-                    "Hook 空列表文案应可见"
-                );
-            })),
+            settle_dir_panel(),
+            Step::ExpectState(expect_dir_panel()),
+            Step::ExpectState(expect_removed_cards_absent()),
             Step::Snapshot("overview-inspector"),
-            click(
-                "项目专家条目行 → 宿主条目详情弹窗",
-                by("ov-cfg-row-expert:claude:walk-expert"),
-            ),
-            settle_when("条目详情弹窗入场", |_, window, _| {
-                window.try_find(eid("detail-body")).is_some()
-            }),
-            Step::ExpectState(Box::new(|_, window, _| {
-                let badge = window.try_find(eid("detail-badge")).expect("pill「宿主 · 类别」应在场");
-                assert!(badge.bounds().size.width > px(0.), "头部 pill 应可见");
-                for id in ["detail-value-0", "detail-value-1", "detail-value-2"] {
-                    let value = window
-                        .try_find(eid(id))
-                        .unwrap_or_else(|| panic!("弹窗元信息值 {id} 应在场"));
-                    assert!(value.bounds().size.width > px(0.), "元信息值 {id} 应可见");
-                }
-                let md = window.try_find(eid("detail-md")).expect("说明正文应在场");
-                assert!(md.bounds().size.height > px(0.), "说明正文应可见");
-            })),
-            Step::Snapshot("overview-inspector-dialog"),
-            Step::Act {
-                describe: "关闭条目详情弹窗",
-                action: Box::new(|_, window, cx| window.close_dialog(cx)),
-            },
-            settle_when("条目详情弹窗退场完成", |_, window, _| {
-                window.try_find(eid("dialog")).is_none()
-            }),
         ],
     }
 }
@@ -2066,9 +1724,6 @@ fn build_worker_inspector_fixture() {
     let _ = added;
 }
 
-/// 右栏工人态走查（spec G2 AC，验收锚 overview-worker-inspector）：工人行点击 →
-/// 右栏切工人态（dispatch_events · 专家 + × 关闭）、键值四项、事件流列表、
-/// × 关闭回默认态。工人详情数据正确性已由 3.2（internal-api）验证。
 fn worker_inspector_scenario() -> Scenario {
     Scenario {
         ignored: false,
@@ -2076,62 +1731,22 @@ fn worker_inspector_scenario() -> Scenario {
         size: OVERVIEW_SIZE,
         steps: vec![
             Step::Act {
-                describe: "生产写径构造工人态夹具（spec + 任务 + 领取 + worker_started）",
+                describe: "生产写径构造运行工人夹具（spec + 任务 + 领取 + worker_started）",
                 action: Box::new(|_, _, _| build_worker_inspector_fixture()),
             },
-            Step::Act {
-                describe: "概览页进行中工人分段按需重读",
-                action: Box::new(|studio, _, cx| {
-                    let view = page_of(studio.read(cx), PageId::Overview);
-                    let page = view
-                        .downcast::<OverviewPage>()
-                        .expect("概览页视图类型不符");
-                    page.update(cx, OverviewPage::reload_workers);
-                }),
-            },
-            settle_when("工人行装配收敛（夹具工人行在场）", |_, window, _| {
-                window
-                    .try_find(named(format!("ov-worker-row-{INSP_SESSION}")))
-                    .is_some()
-            }),
-            click(
-                "工人行点击 → 右栏切工人态",
-                anchor(format!("ov-worker-row-{INSP_SESSION}")),
-            ),
-            settle_when("工人态装配收敛（inspector 头 + 键值盒 + 事件流盒在场）", |_, window, _| {
-                window.try_find(eid("ov-wi")).is_some()
-                    && window.try_find(eid("ov-wi-kv")).is_some()
-                    && window.try_find(eid("ov-wi-events")).is_some()
-            }),
-            Step::ExpectState(Box::new(|studio, window, cx| {
-                let page = config_page_of(studio, cx);
-                let detail = page
-                    .read(cx)
-                    .worker_detail_state()
-                    .expect("worker_detail 应已装配");
-                assert_eq!(detail.session_id, INSP_SESSION, "会话号键值取选中工人");
+            reload_config(),
+            settle_dir_panel(),
+            Step::ExpectState(Box::new(|_, _, _| {
+                let detail = production_reader(&catalog::forge_home())
+                    .worker_detail(&WorkerDetailInput {
+                        session_id: INSP_SESSION.to_owned(),
+                    })
+                    .expect("worker_detail 读面应可读");
                 assert_eq!(detail.status, "running", "夹具工人应处运行态");
-                assert!(
-                    !detail.events.is_empty(),
-                    "worker_started 事件应入事件流"
-                );
-                let close = window
-                    .try_find(eid("ov-wi-close"))
-                    .expect("× 关闭按钮应在场");
-                assert!(close.bounds().size.width > px(0.), "× 关闭按钮应可见");
-                let trace = window
-                    .try_find(eid("ov-wi-trace-0"))
-                    .expect("事件流行应在场");
-                assert!(trace.bounds().size.width > px(0.), "事件流行应可见");
             })),
+            Step::ExpectState(expect_dir_panel()),
+            Step::ExpectState(expect_removed_cards_absent()),
             Step::Snapshot("overview-worker-inspector"),
-            click("× 关闭 → 右栏回默认态", by("ov-wi-close")),
-            settle_when("右栏回默认态（项目配置面板在场）", |studio, window, cx| {
-                let page = config_page_of(studio, cx);
-                page.read(cx).selected_worker().is_none()
-                    && window.try_find(eid("ov-cfg-dirs")).is_some()
-            }),
-            Step::Snapshot("overview-worker-inspector-closed"),
         ],
     }
 }
@@ -2178,16 +1793,9 @@ fn switch_project() -> Vec<Step> {
     ]
 }
 
-/// 时间线翻页首行缓存：页 1 首行 (行键, 观察文本) → 页 2 对照。
-type FirstRowSlot = std::rc::Rc<std::cell::RefCell<Option<(String, String)>>>;
-
-/// 计数一致性走查：三夹具叠加在独立项目（COUNT_PROJECT_KEY）→ 经真实入口
+/// 计数一致性走查：两夹具叠加在独立项目（COUNT_PROJECT_KEY）→ 经真实入口
 /// 切换过去 → 全区块收敛端际对照（徽标跨项目聚合只作下限与求和不变式，
-/// 其余计数对独立项目精确等于夹具真值）→ 时间线翻页首行变化。
-#[expect(
-    clippy::too_many_lines,
-    reason = "计数一致性走查编排：三夹具叠加 → 全区块收敛端际对照 → 时间线翻页，顺序语义"
-)]
+/// 其余计数对独立项目精确等于夹具真值）。
 fn count_consistency_scenario() -> Scenario {
     // 项目行须在窗口挂载前预置：项目弹层清单随壳启动装配，Act 期补种不进清单。
     crate::project_seed::seed_project_row(
@@ -2196,14 +1804,12 @@ fn count_consistency_scenario() -> Scenario {
         COUNT_PROJECT_KEY,
         "计数一致性走查项目",
     );
-    let first_row: FirstRowSlot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let mut steps = vec![
         Step::Act {
-            describe: "生产写径叠加计数夹具（独立项目：待验收×2 + 开放 bug + 12 条时间线任务）",
+            describe: "生产写径叠加计数夹具（独立项目：待验收×2 + 开放 bug）",
             action: Box::new(|_, _, _| {
                 build_fixture(COUNT_PROJECT_KEY);
                 build_decision_fixture(COUNT_PROJECT_KEY);
-                build_active_fixture(COUNT_PROJECT_KEY);
             }),
         },
     ];
@@ -2287,92 +1893,6 @@ fn count_consistency_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("shell-count-consistency"),
-            click("分段：时间线", segment("ov-active-seg", 2)),
-            settle_timeline_page1(),
-            Step::ExpectState(Box::new({
-                let slot = std::rc::Rc::clone(&first_row);
-                move |studio, window, cx| {
-                    let page = active_page(studio, cx);
-                    let state = page.read(cx);
-                    let first = state.timeline_state().first().expect("第一页应有首行");
-                    let row = window
-                        .try_find(named(format!("ov-timeline-row-{}", first.id)))
-                        .unwrap_or_else(|| panic!("页 1 首行元素应在场，行 {}", first.id));
-                    assert!(
-                        row.bounds().size.width > px(0.) && row.bounds().size.height > px(0.),
-                        "页 1 首行元素应有布局尺寸，行 {}，实测 {:?}",
-                        first.id,
-                        row.bounds()
-                    );
-                    *slot.borrow_mut() =
-                        Some((first.id.clone(), first.title.clone()));
-                }
-            })),
-            Step::Snapshot("shell-count-consistency-timeline-p1"),
-            Step::Act {
-                describe: "时间线分页下一页（ov-active 分页器作用域内定位 next）",
-                action: Box::new(|_, window, cx| {
-                    let next = window
-                        .within(eid("ov-active-bar"))
-                        .find(eid("next"))
-                        .bounds()
-                        .center();
-                    crate::harness::click(window, &Anchor::At(next), cx);
-                }),
-            },
-            settle_when("时间线第二页装配收敛（页码 2 且首行换新行）", {
-                let slot = std::rc::Rc::clone(&first_row);
-                move |studio, _, cx| {
-                    let page = active_page(studio, cx);
-                    let state = page.read(cx);
-                    if state.timeline_page() != 2 {
-                        return false;
-                    }
-                    let Some((page1_id, _)) = slot.borrow().clone() else {
-                        return false;
-                    };
-                    let Some(first) = state.timeline_state().first() else {
-                        return false;
-                    };
-                    first.id != page1_id
-                }
-            }),
-            Step::ExpectState(Box::new({
-                let slot = first_row;
-                move |studio, window, cx| {
-                    let page = active_page(studio, cx);
-                    let state = page.read(cx);
-                    let first = state.timeline_state().first().expect("第二页应有首行");
-                    let (page1_id, page1_title) =
-                        slot.borrow().clone().expect("页 1 首行应已捕获");
-                    assert_ne!(
-                        first.id, page1_id,
-                        "翻页后首行应是新行（页 2 行 {} ≠ 页 1 行 {page1_id}）",
-                        first.id
-                    );
-                    assert_ne!(
-                        first.title, page1_title,
-                        "翻页后首行文本应变化：页 2 首行 {:?} vs 页 1 首行 {page1_title:?}",
-                        first.title
-                    );
-                    let row = window
-                        .try_find(named(format!("ov-timeline-row-{}", first.id)))
-                        .unwrap_or_else(|| panic!("页 2 首行元素应在场，行 {}", first.id));
-                    assert!(
-                        row.bounds().size.width > px(0.) && row.bounds().size.height > px(0.),
-                        "页 2 首行元素应有布局尺寸，行 {}，实测 {:?}",
-                        first.id,
-                        row.bounds()
-                    );
-                    assert!(
-                        window
-                            .try_find(named(format!("ov-timeline-row-{page1_id}")))
-                            .is_none(),
-                        "页 1 首行元素应退场"
-                    );
-                }
-            })),
-            Step::Snapshot("shell-count-consistency-timeline-p2"),
     ]);
     Scenario {
         ignored: false,

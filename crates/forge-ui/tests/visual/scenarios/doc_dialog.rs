@@ -9,7 +9,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use fixtures::{FIX_NONROOT_DESIGN_MARK, FIX_NONROOT_SPEC_MARK, FIX_NONROOT_SPEC_SLUG};
-use forge_infra::project_key::derive_dir_name;
 use forge_ui::catalog;
 use forge_ui::common::opener::FolderOpenerHandle;
 use forge_ui::pages::PageId;
@@ -525,8 +524,8 @@ fn forge_dir_label_parts(label: &str) -> DirRowLabel {
     }
 }
 
-/// config.rs 两棵树的表头键（与 FORGE_TREE_KEY / WORKSPACE_TREE_KEY 同源钉住）。
-const FORGE_TREE_KEY: &str = "forge.home";
+/// config.rs 两棵树的表头键（与 PROJECT_ROOT_KEY / WORKSPACE_TREE_KEY 同源钉住）。
+const PROJECT_ROOT_KEY: &str = "project.root";
 const WORKSPACE_TREE_KEY: &str = "workspace.forge";
 
 fn path_of(cell: &PathCell) -> PathBuf {
@@ -637,25 +636,21 @@ fn tooltip_window_reached(window: &Window) -> bool {
         && FRAME_BASELINE.with(Cell::get) != frame_checksum(window)
 }
 
-/// product-tree 走查：两棵树表头与子行文案齐备、
-/// 快照不含退役键与 "." 路径；行尾「打开文件夹」经记录型 opener 断言请求路径；
-/// 目录不在场行显示「目录尚未生成」。
+/// product-tree 走查：项目根目录与工作区 .forge 六项表头与子行文案、路径齐备、
+/// 快照不含退役键与 "." 路径；行尾「打开文件夹」经记录型 opener 断言请求路径。
 #[expect(
     clippy::too_many_lines,
     reason = "两棵树文案/退役键/开目录请求四组断言一场景走完，拆分会散落同一形态口径"
 )]
 fn product_tree_scenario() -> Scenario {
-    let home_cell: PathCell = Rc::default();
     let ws_cell: PathCell = Rc::default();
     let requested: RequestedCell = Arc::default();
 
-    let fixture_cell = Rc::clone(&home_cell);
     let ws_for_fixture = Rc::clone(&ws_cell);
     let mut steps = vec![nonroot_fixture_act(
-        "预置非根工作区夹具并记录 forge 根与工作区根",
+        "预置非根工作区夹具并记录工作区根",
         move |home| {
             let fx = fixtures::fx_nonroot_workspace(home);
-            *fixture_cell.borrow_mut() = Some(home.to_path_buf());
             *ws_for_fixture.borrow_mut() = Some(fx.workspace_root);
         },
     )];
@@ -668,8 +663,7 @@ fn product_tree_scenario() -> Scenario {
                 let Some(ws) = ws_for_settle.borrow().clone() else {
                     return false;
                 };
-                // 运行数据目录不在场（占位），用规格行（夹具已建 specs 目录）判断
-                // 重读收敛：aria 路径段应指向非根工作区的 .forge\specs。
+                // 用规格行判断重读收敛：aria 路径段应指向非根工作区的 .forge\specs。
                 let ws_text = ws.to_string_lossy().into_owned();
                 window
                     .try_find(ElementId::from("cfg-dir-spec.dir"))
@@ -678,38 +672,23 @@ fn product_tree_scenario() -> Scenario {
             },
         ),
         Step::ExpectState(Box::new({
-            let home_cell = Rc::clone(&home_cell);
             let ws_cell = Rc::clone(&ws_cell);
             move |_: &Studio, window: &Window, _: &App| {
-                // 行元素标签 = 行首名称 + 相对段 + 路径/「目录尚未生成」：
+                // 行元素标签 = 行首名称｜完整路径：
                 // 文本绘制在缓存视图下不重画（gpui-base test_support 注记），
-                // 产物目录卡的整卡渲染面按九个行元素逐行取 aria label 断言。
+                // 产物目录卡的整卡渲染面按八个行元素逐行取 aria label 断言。
                 let label_of = |key: &'static str| -> String {
                     window
                         .try_find(ElementId::from(format!("cfg-dir-{key}")))
                         .and_then(|row| row.label().map(str::to_owned))
                         .unwrap_or_else(|| panic!("产物目录行 {key} 应在场"))
                 };
-                let home = path_of(&home_cell);
                 let ws = path_of(&ws_cell);
                 let forge_dir = ws.join(".forge");
 
-                let forge_label = label_of(FORGE_TREE_KEY);
-                assert!(
-                    forge_label.contains("forge 根"),
-                    "树一表头 = forge 根，实际 {forge_label}"
-                );
-                assert_path_contains(&forge_label, &home);
-                let runtime = forge_dir_label_parts(&label_of("project.runtime_dir"));
-                assert_eq!(
-                    runtime.name, "运行数据",
-                    "子行标签 = 目录标签（相对段退役，路径进 tooltip，1ab4d3f1）"
-                );
-                assert!(
-                    runtime.path.contains("目录尚未生成"),
-                    "不在场的运行数据目录行应显示「目录尚未生成」（完整路径走 tooltip），实际 {}",
-                    runtime.path
-                );
+                let root_row = forge_dir_label_parts(&label_of(PROJECT_ROOT_KEY));
+                assert_eq!(root_row.name, "项目根目录", "树一表头 = 项目根目录");
+                assert_path_contains(&root_row.path, &ws);
 
                 let ws_label = label_of(WORKSPACE_TREE_KEY);
                 assert!(
@@ -718,42 +697,26 @@ fn product_tree_scenario() -> Scenario {
                 );
                 assert_path_contains(&ws_label, &forge_dir);
                 let child_expectations = [
-                    ("project.docs_dir", "文档", forge_dir.join("docs"), false),
-                    ("project.probes_dir", "验证脚本", forge_dir.join("probes"), false),
-                    ("project.spikes_dir", "方案验证", forge_dir.join("spikes"), false),
-                    ("project.tmp_dir", "临时区", forge_dir.join("tmp"), false),
-                    ("project.worktrees_dir", "Worktree", forge_dir.join("worktrees"), false),
-                    // spec.dir 以项目键为 slug 参数；概览右栏无任务上下文，
-                    // 项目键为空 → 目录 = <工作区>/.forge/specs。
-                    (
-                        "spec.dir",
-                        "规格",
-                        forge_dir.join("specs"),
-                        true,
-                    ),
+                    ("project.docs_dir", "文档", forge_dir.join("docs")),
+                    ("project.probes_dir", "验证脚本", forge_dir.join("probes")),
+                    ("project.spikes_dir", "方案验证", forge_dir.join("spikes")),
+                    ("project.tmp_dir", "临时区", forge_dir.join("tmp")),
+                    ("project.worktrees_dir", "Worktree", forge_dir.join("worktrees")),
+                    ("spec.dir", "规格", forge_dir.join("specs")),
                 ];
-                for (key, name, dir, exists) in child_expectations {
+                for (key, name, dir) in child_expectations {
                     let row = forge_dir_label_parts(&label_of(key));
                     assert_eq!(
                         row.name, name,
                         "树二子行 {name} = 目录标签（路径进 tooltip，1ab4d3f1）"
                     );
-                    if exists {
-                        assert_path_contains(&row.path, &dir);
-                    } else {
-                        assert!(
-                            row.path.contains("目录尚未生成"),
-                            "不在场目录行 {name} 应显示「目录尚未生成」，实际 {}",
-                            row.path
-                        );
-                    }
+                    assert_path_contains(&row.path, &dir);
                 }
 
                 // 机械判据：各行标签同一起始位置（bounds.left 相等）、
                 // 路径列退役、行 tooltip 注册（悬停全文）。
                 let keys = [
-                    FORGE_TREE_KEY,
-                    "project.runtime_dir",
+                    PROJECT_ROOT_KEY,
                     WORKSPACE_TREE_KEY,
                     "project.docs_dir",
                     "project.probes_dir",
@@ -791,9 +754,8 @@ fn product_tree_scenario() -> Scenario {
                 // 快照文本作兜底负断言（缓存视图下可能欠采，欠采不减证据）。
                 let mut text = page_text(window);
                 for key in [
-                    FORGE_TREE_KEY,
+                    PROJECT_ROOT_KEY,
                     WORKSPACE_TREE_KEY,
-                    "project.runtime_dir",
                     "project.docs_dir",
                     "project.probes_dir",
                     "project.spikes_dir",
@@ -836,12 +798,12 @@ fn product_tree_scenario() -> Scenario {
             },
         },
     ]);
-    let home_for_expect = Rc::clone(&home_cell);
+    let ws_for_root_open = Rc::clone(&ws_cell);
     steps.extend(click_open_and_expect(
-        "打开 forge 根",
-        "cfg-dir-open-forge.home",
+        "打开项目根目录",
+        "cfg-dir-open-project.root",
         Arc::clone(&requested),
-        move || path_of(&home_for_expect),
+        move || path_of(&ws_for_root_open),
     ));
     let ws_for_ws_open = Rc::clone(&ws_cell);
     steps.extend(click_open_and_expect(
@@ -856,19 +818,6 @@ fn product_tree_scenario() -> Scenario {
         "cfg-dir-open-spec.dir",
         Arc::clone(&requested),
         move || path_of(&ws_for_specs_open).join(".forge").join("specs"),
-    ));
-    let home_for_runtime = Rc::clone(&home_cell);
-    let ws_for_runtime = Rc::clone(&ws_cell);
-    steps.extend(click_open_and_expect(
-        "打开运行数据行",
-        "cfg-dir-open-project.runtime_dir",
-        Arc::clone(&requested),
-        move || {
-            let home = path_of(&home_for_runtime);
-            let ws = path_of(&ws_for_runtime);
-            home.join("projects")
-                .join(derive_dir_name(&ws.to_string_lossy()))
-        },
     ));
     steps.push(Step::Snapshot("product-tree"));
     steps.push(Step::ExpectState(Box::new(|_, window, _| {
