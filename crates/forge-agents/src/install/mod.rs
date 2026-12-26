@@ -34,6 +34,7 @@ pub const EMIT_MCP_SKIP_PREFIX: &str = "MCP 登记跳过：";
 
 pub use block::BlockError;
 pub(crate) use block::write_atomic;
+pub(crate) use mcp_read::external_mcps;
 pub use mcp_read::{
     McpManualCommands, McpRegistered, McpRegistration, McpTarget, mcp_registered, mcp_registration,
 };

@@ -209,6 +209,83 @@ pub fn installed_entries(
     Ok(installed)
 }
 
+pub(crate) fn external_entries(
+    definition: &AgentDefinition,
+    file: &Path,
+) -> Result<Vec<crate::views::ExternalHook>, io::Error> {
+    let root = read_object(file)?;
+    let mut external = Vec::new();
+    let container_keys: &[&str] = match definition.hook.install.shape {
+        HooksShape::HooksKey => &[HOOKS_KEY],
+        HooksShape::TopLevelKey(name) => &[name, HOOKS_KEY],
+    };
+    for &key in container_keys {
+        let Some(node) = root.get(key) else {
+            continue;
+        };
+        let events = node
+            .as_object()
+            .ok_or_else(|| invalid(file, &format!("的 {key} 不是对象")))?;
+        for (event, event_val) in events {
+            let nodes = event_val
+                .as_array()
+                .ok_or_else(|| invalid(file, &format!("的 {event} 不是数组")))?;
+            collect_external_event_hooks(definition, event, nodes, &mut external);
+        }
+    }
+    Ok(external)
+}
+
+fn collect_external_event_hooks(
+    definition: &AgentDefinition,
+    event: &str,
+    nodes: &[Value],
+    out: &mut Vec<crate::views::ExternalHook>,
+) {
+    let our_needles: Vec<String> = entries(definition)
+        .into_iter()
+        .filter(|item| item.event == event)
+        .map(|item| marker(&item, definition))
+        .collect();
+    let is_ours = |handler: &Value| {
+        our_needles
+            .iter()
+            .any(|needle| handler_matches(handler, needle))
+    };
+
+    for node in nodes {
+        let matcher = node
+            .get("matcher")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(handlers) = node.get("hooks").and_then(Value::as_array) {
+            for handler in handlers {
+                if !is_ours(handler) {
+                    out.push(external_hook_from_handler(event, matcher.clone(), handler));
+                }
+            }
+        } else if !is_ours(node) {
+            out.push(external_hook_from_handler(event, matcher, node));
+        }
+    }
+}
+
+fn external_hook_from_handler(
+    event: &str,
+    matcher: Option<String>,
+    handler: &Value,
+) -> crate::views::ExternalHook {
+    let command = handler.get("command").and_then(Value::as_str).map_or_else(
+        || serde_json::to_string(handler).unwrap_or_default(),
+        str::to_owned,
+    );
+    crate::views::ExternalHook {
+        event_name: event.to_owned(),
+        matcher,
+        command,
+    }
+}
+
 #[must_use]
 pub fn entry_preview(definition: &AgentDefinition, entry: HookEntry, exe: &Path) -> String {
     let Some(&(event, matcher, _)) = definition

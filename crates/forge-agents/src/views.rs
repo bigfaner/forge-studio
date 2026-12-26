@@ -87,6 +87,20 @@ pub struct McpView {
     pub status: ViewStatus,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalHook {
+    pub event_name: String,
+    pub matcher: Option<String>,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalMcp {
+    pub name: String,
+    pub command: Option<String>,
+    pub url: Option<String>,
+}
+
 #[must_use]
 pub fn skill_view(
     definition: &AgentDefinition,
@@ -320,5 +334,207 @@ pub fn mcp_view(
         registration,
         registered,
         status,
+    }
+}
+
+pub fn external_hooks(
+    agent: Agent,
+    scope: Scope,
+    scope_root: &Path,
+) -> Result<Vec<ExternalHook>, String> {
+    let definition = agent.definition();
+    let hooks_file = definition
+        .install
+        .layout(scope)
+        .hooks_file
+        .resolve(scope_root);
+    crate::hooks_config::external_entries(definition, &hooks_file).map_err(|e| e.to_string())
+}
+
+pub fn external_mcps(
+    agent: Agent,
+    scope: Scope,
+    scope_root: &Path,
+) -> Result<Vec<ExternalMcp>, String> {
+    crate::install::external_mcps(agent, scope, scope_root).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn external_hooks_exclude_forge_entries_and_parse_groups_and_direct_handlers() {
+        let dir = tempdir().expect("tempdir");
+        let exe = dir.path().join("forge.exe");
+        let agent = Agent::ClaudeCode;
+        let def = agent.definition();
+        let hooks_file = def
+            .install
+            .layout(Scope::User)
+            .hooks_file
+            .resolve(dir.path());
+        assert_eq!(
+            external_hooks(agent, Scope::User, dir.path()),
+            Ok(Vec::new())
+        );
+
+        crate::hooks_config::install(def, &hooks_file, &exe).expect("install forge hooks");
+        let mut root: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&hooks_file).expect("read hooks"))
+                .expect("valid json");
+        root["hooks"]["PreToolUse"]
+            .as_array_mut()
+            .expect("PreToolUse array")
+            .push(serde_json::json!({
+                "matcher": "Bash",
+                "hooks": [{ "type": "command", "command": "echo lint-check" }]
+            }));
+        root["hooks"]["Notification"] = serde_json::json!([
+            { "type": "command", "command": "notify-send done" }
+        ]);
+        fs::write(
+            &hooks_file,
+            serde_json::to_string_pretty(&root).expect("serialize"),
+        )
+        .expect("write hooks");
+
+        let found = external_hooks(agent, Scope::User, dir.path()).expect("external hooks");
+        assert_eq!(
+            found,
+            vec![
+                ExternalHook {
+                    event_name: "Notification".to_owned(),
+                    matcher: None,
+                    command: "notify-send done".to_owned(),
+                },
+                ExternalHook {
+                    event_name: "PreToolUse".to_owned(),
+                    matcher: Some("Bash".to_owned()),
+                    command: "echo lint-check".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn external_hooks_top_level_key_reads_both_own_container_and_hooks_key() {
+        let dir = tempdir().expect("tempdir");
+        let exe = dir.path().join("forge.exe");
+        let agent = Agent::Antigravity;
+        let def = agent.definition();
+        let hooks_file = def
+            .install
+            .layout(Scope::Project)
+            .hooks_file
+            .resolve(dir.path());
+        crate::hooks_config::install(def, &hooks_file, &exe).expect("install agy hooks");
+        let mut root: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&hooks_file).expect("read hooks"))
+                .expect("valid json");
+        root["hooks"] = serde_json::json!({
+            "Stop": [{ "type": "command", "command": "echo external-stop" }]
+        });
+        fs::write(
+            &hooks_file,
+            serde_json::to_string_pretty(&root).expect("serialize"),
+        )
+        .expect("write hooks");
+
+        let found = external_hooks(agent, Scope::Project, dir.path()).expect("external hooks");
+        assert_eq!(
+            found,
+            vec![ExternalHook {
+                event_name: "Stop".to_owned(),
+                matcher: None,
+                command: "echo external-stop".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn external_mcps_returns_empty_for_registry_and_parses_json_and_toml_files() {
+        let dir = tempdir().expect("tempdir");
+        assert_eq!(
+            external_mcps(Agent::ClaudeCode, Scope::User, dir.path()),
+            Ok(Vec::new())
+        );
+
+        let proj_mcp = Agent::ClaudeCode
+            .definition()
+            .install
+            .layout(Scope::Project)
+            .mcp_file
+            .expect("project mcp file")
+            .resolve(dir.path());
+        fs::write(
+            &proj_mcp,
+            serde_json::json!({
+                "mcpServers": {
+                    "forge": { "command": "/bin/forge", "args": ["mcp"] },
+                    "context7": { "command": "npx", "args": ["-y", "@upstash/context7-mcp"] },
+                    "remote": { "url": "https://mcp.example.com/sse" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write project mcp json");
+        assert_eq!(
+            external_mcps(Agent::ClaudeCode, Scope::Project, dir.path()),
+            Ok(vec![
+                ExternalMcp {
+                    name: "context7".to_owned(),
+                    command: Some("npx".to_owned()),
+                    url: None,
+                },
+                ExternalMcp {
+                    name: "remote".to_owned(),
+                    command: None,
+                    url: Some("https://mcp.example.com/sse".to_owned()),
+                },
+            ])
+        );
+
+        let codex_mcp = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::User)
+            .mcp_file
+            .expect("codex mcp file")
+            .resolve(dir.path());
+        fs::create_dir_all(codex_mcp.parent().expect("codex dir")).expect("mkdir .codex");
+        fs::write(
+            &codex_mcp,
+            r#"[mcp_servers.forge]
+command = "/bin/forge"
+args = ["mcp"]
+
+[mcp_servers.github]
+command = "gh-mcp"
+
+[mcp_servers.docs]
+url = "https://docs.example.com/mcp"
+"#,
+        )
+        .expect("write codex toml");
+        assert_eq!(
+            external_mcps(Agent::Codex, Scope::User, dir.path()),
+            Ok(vec![
+                ExternalMcp {
+                    name: "github".to_owned(),
+                    command: Some("gh-mcp".to_owned()),
+                    url: None,
+                },
+                ExternalMcp {
+                    name: "docs".to_owned(),
+                    command: None,
+                    url: Some("https://docs.example.com/mcp".to_owned()),
+                },
+            ])
+        );
     }
 }

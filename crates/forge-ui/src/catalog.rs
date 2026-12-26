@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
-    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered,
-    SKILLS, Scope, ViewStatus, agents_dir, builtin_status, capabilities, validate_name,
+    AGENTS, Agent, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered,
+    SKILLS, Scope, ViewStatus, agents_dir, builtin_status, capabilities, expert_file,
+    validate_name,
 };
 pub use forge_agents::{EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX};
 
@@ -575,6 +577,143 @@ pub fn external_experts(definition: &AgentDefinition, root: &Path) -> Vec<String
         .into_iter()
         .filter(|name| !known.contains(&name.as_str()))
         .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalEntry {
+    pub kind: CapabilityKind,
+    pub name: String,
+    pub agent: Agent,
+    pub scope: Scope,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TwoLevelExternal {
+    pub user: Vec<ExternalEntry>,
+    pub project: Option<Vec<ExternalEntry>>,
+    pub custom_error: Option<String>,
+}
+
+#[must_use]
+pub fn external_skills_in_scope(
+    definition: &AgentDefinition,
+    scope: Scope,
+    scope_root: &Path,
+    known: &BTreeSet<String>,
+) -> Vec<String> {
+    let skill_dir = definition
+        .install
+        .layout(scope)
+        .skill_dir
+        .resolve(scope_root);
+    directory_names(&skill_dir)
+        .into_iter()
+        .filter(|name| {
+            !is_temp_or_backup(name)
+                && !known.contains(name)
+                && is_file(&skill_dir.join(name).join("SKILL.md"))
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn external_experts_in_scope(
+    definition: &AgentDefinition,
+    scope: Scope,
+    scope_root: &Path,
+    known: &BTreeSet<String>,
+) -> Vec<String> {
+    let dir = agents_dir(definition, scope, scope_root);
+    expert_names_in(&dir, definition)
+        .into_iter()
+        .filter(|name| !is_temp_or_backup(name) && !known.contains(name))
+        .collect()
+}
+
+#[must_use]
+pub fn scan_external_two_level(
+    forge_home: &Path,
+    user_root: &Path,
+    project_root: Option<&Path>,
+) -> TwoLevelExternal {
+    let (known_skills, known_experts, custom_error) = known_capability_names(forge_home);
+    let user = scan_external_scope(Scope::User, user_root, &known_skills, &known_experts);
+    let project = project_root
+        .map(|root| scan_external_scope(Scope::Project, root, &known_skills, &known_experts));
+    TwoLevelExternal {
+        user,
+        project,
+        custom_error,
+    }
+}
+
+fn known_capability_names(
+    forge_home: &Path,
+) -> (BTreeSet<String>, BTreeSet<String>, Option<String>) {
+    let mut skills: BTreeSet<String> = SKILLS.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let mut experts: BTreeSet<String> =
+        EXPERTS.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let custom_error = match capabilities::list(forge_home) {
+        Ok(listing) => {
+            for entry in listing.entries {
+                match entry.kind {
+                    CapabilityKind::Skill => {
+                        skills.insert(entry.name);
+                    }
+                    CapabilityKind::Expert => {
+                        experts.insert(entry.name);
+                    }
+                }
+            }
+            (!listing.reports.is_empty()).then(|| listing.reports.join("；"))
+        }
+        Err(err) => Some(err.to_string()),
+    };
+    (skills, experts, custom_error)
+}
+
+fn scan_external_scope(
+    scope: Scope,
+    scope_root: &Path,
+    known_skills: &BTreeSet<String>,
+    known_experts: &BTreeSet<String>,
+) -> Vec<ExternalEntry> {
+    let mut entries = Vec::new();
+    for agent in AGENTS {
+        let definition = agent.definition();
+        let skill_dir = definition
+            .install
+            .layout(scope)
+            .skill_dir
+            .resolve(scope_root);
+        for name in external_skills_in_scope(definition, scope, scope_root, known_skills) {
+            let path = skill_dir.join(&name);
+            entries.push(ExternalEntry {
+                kind: CapabilityKind::Skill,
+                name,
+                agent,
+                scope,
+                path,
+            });
+        }
+        let agents_root = agents_dir(definition, scope, scope_root);
+        for name in external_experts_in_scope(definition, scope, scope_root, known_experts) {
+            let path = expert_file(definition, &agents_root, &name);
+            entries.push(ExternalEntry {
+                kind: CapabilityKind::Expert,
+                name,
+                agent,
+                scope,
+                path,
+            });
+        }
+    }
+    entries
+}
+
+fn is_temp_or_backup(name: &str) -> bool {
+    name.starts_with(".tmp-") || name.starts_with(".bak-")
 }
 
 #[must_use]
@@ -2365,5 +2504,106 @@ mod merge_tests {
             rows.iter()
                 .all(|(name, path)| !name.is_empty() && path.starts_with(root))
         );
+    }
+
+    #[test]
+    fn scan_external_two_level_separates_scopes_excludes_custom_and_filters_empty_or_tmp() {
+        use super::{ExternalEntry, scan_external_two_level};
+        use forge_agents::{AGENTS, CapabilityKind, SKILLS, Scope, agents_dir, expert_file};
+        use std::fs;
+        use std::path::Path;
+        use tempfile::tempdir;
+
+        fn write_skill(root: &Path, name: &str) {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).expect("mkdir skill");
+            fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\n---\n"))
+                .expect("write SKILL.md");
+        }
+
+        let home = tempdir().expect("forge_home");
+        let user_root = tempdir().expect("user_root");
+        let project_root = tempdir().expect("project_root");
+
+        write_skill(
+            &home.path().join("capabilities").join("skills"),
+            "my-custom-skill",
+        );
+        let custom_expert = home
+            .path()
+            .join("capabilities")
+            .join("experts")
+            .join("my-custom-expert.md");
+        fs::create_dir_all(custom_expert.parent().expect("experts dir")).expect("mkdir experts");
+        fs::write(&custom_expert, "---\nname: my-custom-expert\n---\n").expect("write custom");
+
+        let agent = AGENTS[0];
+        let def = agent.definition();
+        let user_skill_dir = def
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(user_root.path());
+        write_skill(&user_skill_dir, "ext-user-skill");
+        fs::create_dir_all(user_skill_dir.join("empty-skill")).expect("mkdir empty skill");
+        write_skill(&user_skill_dir, ".tmp-skill");
+        write_skill(&user_skill_dir, ".bak-skill");
+        write_skill(&user_skill_dir, "my-custom-skill");
+        write_skill(&user_skill_dir, SKILLS[0].0);
+
+        let proj_skill_dir = def
+            .install
+            .layout(Scope::Project)
+            .skill_dir
+            .resolve(project_root.path());
+        write_skill(&proj_skill_dir, "ext-proj-skill");
+
+        let user_agents = agents_dir(def, Scope::User, user_root.path());
+        fs::create_dir_all(&user_agents).expect("mkdir user agents");
+        let ext = def.install.expert_file.extension;
+        for name in [
+            "ext-user-expert",
+            ".tmp-expert",
+            ".bak-expert",
+            "my-custom-expert",
+        ] {
+            fs::write(user_agents.join(format!("{name}.{ext}")), "# expert").expect("write expert");
+        }
+
+        let scan =
+            scan_external_two_level(home.path(), user_root.path(), Some(project_root.path()));
+        assert_eq!(scan.custom_error, None);
+        assert_eq!(
+            scan.user,
+            vec![
+                ExternalEntry {
+                    kind: CapabilityKind::Skill,
+                    name: "ext-user-skill".to_owned(),
+                    agent,
+                    scope: Scope::User,
+                    path: user_skill_dir.join("ext-user-skill"),
+                },
+                ExternalEntry {
+                    kind: CapabilityKind::Expert,
+                    name: "ext-user-expert".to_owned(),
+                    agent,
+                    scope: Scope::User,
+                    path: expert_file(def, &user_agents, "ext-user-expert"),
+                },
+            ]
+        );
+        assert_eq!(
+            scan.project,
+            Some(vec![ExternalEntry {
+                kind: CapabilityKind::Skill,
+                name: "ext-proj-skill".to_owned(),
+                agent,
+                scope: Scope::Project,
+                path: proj_skill_dir.join("ext-proj-skill"),
+            }])
+        );
+
+        let no_proj = scan_external_two_level(home.path(), user_root.path(), None);
+        assert_eq!(no_proj.project, None);
     }
 }

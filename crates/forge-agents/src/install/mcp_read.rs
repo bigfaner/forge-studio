@@ -86,6 +86,71 @@ pub fn mcp_registered(agent: Agent, scope: Scope, root: &Path) -> io::Result<Mcp
     })
 }
 
+pub(crate) fn external_mcps(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+) -> io::Result<Vec<crate::views::ExternalMcp>> {
+    let layout = agent.definition().install.layout(scope);
+    if let McpFormat::Registry = layout.mcp.format {
+        return Ok(Vec::new());
+    }
+    let file = file_face(layout, root);
+    match layout.mcp.format {
+        McpFormat::Registry => Ok(Vec::new()),
+        McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
+            let (_, servers) = mcpjson::read_servers(&file)?;
+            Ok(servers
+                .into_iter()
+                .filter(|(name, _)| name != mcpjson::SERVICE)
+                .map(|(name, entry)| crate::views::ExternalMcp {
+                    name,
+                    command: entry
+                        .get("command")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                    url: entry
+                        .get("url")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                })
+                .collect())
+        }
+        McpFormat::Toml => {
+            let Some(doc) = mcptoml::read_doc(&file)? else {
+                return Ok(Vec::new());
+            };
+            let Some(item) = doc.get("mcp_servers") else {
+                return Ok(Vec::new());
+            };
+            let file_name = file
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let servers = item.as_table().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{file_name} 的 mcp_servers 不是表"),
+                )
+            })?;
+            Ok(servers
+                .iter()
+                .filter(|(name, _)| *name != mcptoml::SERVICE)
+                .map(|(name, entry)| crate::views::ExternalMcp {
+                    name: name.to_owned(),
+                    command: entry
+                        .get("command")
+                        .and_then(toml_edit::Item::as_str)
+                        .map(str::to_owned),
+                    url: entry
+                        .get("url")
+                        .and_then(toml_edit::Item::as_str)
+                        .map(str::to_owned),
+                })
+                .collect())
+        }
+    }
+}
+
 #[expect(
     clippy::expect_used,
     reason = "文件形态的落点表在 agents/*.rs 定义中恒有 mcp_file，纯描述函数不设错误臂"
