@@ -156,7 +156,7 @@ pub fn detail_head(
                             Some(on_delete) => row.child(
                                 Button::new(delete_id)
                                     .small()
-                                    .danger()
+                                    .outline()
                                     .label("删除")
                                     .disabled(busy)
                                     .on_click(move |_, window, cx| {

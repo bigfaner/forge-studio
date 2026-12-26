@@ -139,11 +139,11 @@ fn ac_status_maps_kernel_three_state_strings() {
 fn gate_pill_passes_only_when_all_recorded_gates_hold() {
     assert_eq!(
         gate_pill(Some("compile:1 fmt:1 lint:1 test:1")),
-        Some((PillVariant::Green, "gate: PASS"))
+        Some((PillVariant::Green, "通过"))
     );
     assert_eq!(
         gate_pill(Some("compile:1 test:0")),
-        Some((PillVariant::Red, "gate: FAIL"))
+        Some((PillVariant::Red, "未通过"))
     );
     assert_eq!(gate_pill(None), None);
     assert_eq!(gate_pill(Some("")), None);

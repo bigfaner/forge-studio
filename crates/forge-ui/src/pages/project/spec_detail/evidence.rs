@@ -66,7 +66,6 @@ impl SpecDetailPage {
 pub(super) fn evidence_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
-    _expanded_sources: &Entity<std::collections::HashSet<String>>,
     card: Option<&SpecDetailCard>,
 ) -> AnyElement {
     let Some(card) = card else {
@@ -320,8 +319,7 @@ fn evidence_row(
                 },
             ));
     }
-    if let Some((variant, _)) = gate_pill(reference.gate.as_deref()) {
-        let text = crate::common::labels::gate_verdict_label(variant == PillVariant::Green);
+    if let Some((variant, text)) = gate_pill(reference.gate.as_deref()) {
         row = row
             .child(row_label(cx, format!("sd-ev-lbl-gate-{row_key}"), "门禁"))
             .child(named_pill(

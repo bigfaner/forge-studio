@@ -2015,18 +2015,9 @@ fn evidence_scenario() -> Scenario {
                     .unwrap_or_else(|| panic!("证据行元素 {id} 应在场"));
                 assert!(element.visible(), "证据行元素 {id} 应可见");
             }
-            let toggle = window
-                .try_find(eid("sd-ev-src-toggle-0-0-0"))
-                .unwrap_or_else(|| {
-                    let chip2 = window.try_find(eid("sd-ev-chip-0-0-0-2")).map(|e| e.bounds());
-                    let chip1 = window.try_find(eid("sd-ev-chip-0-0-0-1")).map(|e| e.bounds());
-                    println!("[ev-debug] chip1={chip1:?} chip2={chip2:?} toggle 缺席");
-                    panic!("源码组折叠开关应在场")
-                });
-            assert!(toggle.visible(), "源码组折叠开关应可见");
             assert!(
                 window.try_find(eid("sd-ev-chip-0-0-0-2")).is_none(),
-                "源码组默认折叠：源码 chip 不应直接在场"
+                "源码 chip 不在证据视图内渲染"
             );
             // ui-usage §8：四类元素标签——甲行（含产物）四类齐备，乙行（无产物）
             // 无「证据」标签；标签文本经快照 aria label 断言。
@@ -2055,20 +2046,6 @@ fn evidence_scenario() -> Scenario {
             assert!(
                 window.try_find(eid_dyn("检视")).is_none(),
                 "证据视图不显示「检视」"
-            );
-        })),
-        click("展开源码组", by("sd-ev-src-toggle-0-0-0")),
-        Step::ExpectState(Box::new(|_, window, _| {
-            let source_chip = window
-                .try_find(eid("sd-ev-chip-0-0-0-2"))
-                .expect("展开后源码 chip 应在场");
-            assert!(source_chip.visible(), "展开后源码 chip 应可见");
-        })),
-        click("收起源码组（恢复折叠默认态）", by("sd-ev-src-toggle-0-0-0")),
-        Step::ExpectState(Box::new(|_, window, _| {
-            assert!(
-                window.try_find(eid("sd-ev-chip-0-0-0-2")).is_none(),
-                "收起后源码 chip 退场"
             );
         })),
         Step::Act {

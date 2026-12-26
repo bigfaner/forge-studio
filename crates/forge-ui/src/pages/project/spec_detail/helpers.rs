@@ -90,18 +90,19 @@ impl AcStatus {
     }
 }
 
-/// 含 0 `gate: FAIL` 红（红只给失败），全绿 `gate: PASS` 绿。
 #[must_use]
 pub fn gate_pill(gate: Option<&str>) -> Option<(PillVariant, &'static str)> {
     let gate = gate?;
     if gate.is_empty() {
         return None;
     }
-    if gate.split(' ').any(|item| item.ends_with(":0")) {
-        Some((PillVariant::Red, "gate: FAIL"))
+    let passed = !gate.split(' ').any(|item| item.ends_with(":0"));
+    let variant = if passed {
+        PillVariant::Green
     } else {
-        Some((PillVariant::Green, "gate: PASS"))
-    }
+        PillVariant::Red
+    };
+    Some((variant, crate::common::labels::gate_verdict_label(passed)))
 }
 
 /// total 0 无百分比，只给 0/0（ui-usage §3.7 盒①）。

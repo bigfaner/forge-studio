@@ -37,15 +37,14 @@ use crate::common::dialogs::{
 };
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::labels::{StatusLabel, UNKNOWN_STATUS};
-use crate::common::widgets::{self as widgets};
-use crate::common::widgets::{
-    HistoryEntry, KpiCell, KpiClick, KpiTone, PillVariant,
-    WireTaskCardFace, chip_file, commit_pill, head_count, history_card, is_image_artifact,
-    kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block, segmented, tier_chip,
-    wire_task_card_rows,
-};
 #[cfg(test)]
 use crate::common::widgets::HistoryLine;
+use crate::common::widgets::{self as widgets};
+use crate::common::widgets::{
+    HistoryEntry, KpiCell, KpiClick, KpiTone, PillVariant, WireTaskCardFace, chip_file,
+    commit_pill, head_count, history_card, is_image_artifact, kpi_strip, kpi_strip_skeleton,
+    kv_row_w, pill, section_block, segmented, tier_chip, wire_task_card_rows,
+};
 use crate::common::widgets::{
     TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
 };
@@ -151,7 +150,6 @@ pub struct SpecDetailPage {
     bug_detail: Option<Arc<GetBugResponse>>,
     /// 行点击成功装载后的待开标记（render 时开窗，显示 = 实际可开）。
     bug_pending_open: bool,
-    expanded_sources: Entity<std::collections::HashSet<String>>,
 }
 
 impl SpecDetailPage {
@@ -161,17 +159,6 @@ impl SpecDetailPage {
         self.bug_detail
             .as_ref()
             .map(|detail| detail.card.row.id.as_str())
-    }
-
-    pub(crate) fn toggle_source(&mut self, row_key: &str, cx: &mut Context<Self>) {
-        let key = row_key.to_owned();
-        self.expanded_sources.update(cx, |set, cx| {
-            if !set.remove(&key) {
-                set.insert(key);
-            }
-            cx.notify();
-        });
-        cx.notify();
     }
 }
 
@@ -635,7 +622,7 @@ impl Render for SpecDetailPage {
                                         .child(dag.clone())
                                         .into_any_element(),
                                     (SpecView::Evidence, _, _) => {
-                                        evidence_body(cx, &page, &self.expanded_sources, card.as_ref())
+                                        evidence_body(cx, &page, card.as_ref())
                                     }
                                     (SpecView::Swimlane, _, _) => {
                                         swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
@@ -764,7 +751,6 @@ pub fn build(
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
-            expanded_sources: cx.new(|_| std::collections::HashSet::new()),
         };
         if slug.is_some() {
             page.reload(cx);
