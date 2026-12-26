@@ -786,15 +786,17 @@ pub fn build<W: 'static>(
                 }
             },
         );
-        let name_events = cx.subscribe(
+        let name_events = cx.subscribe_in(
             &name_input,
-            |page, _, event: &InputEvent, cx: &mut Context<SkillsPage>| {
+            window,
+            |page, _, event: &InputEvent, window: &mut Window, cx: &mut Context<SkillsPage>| {
                 if matches!(event, InputEvent::Change) {
                     let name = page.name_input.read(cx).value().to_string();
                     page.state = page
                         .state
                         .clone()
                         .apply(SkillsEvent::SetDraftName(name), &page.user_entries());
+                    page.sync_active_source(window, cx);
                     cx.notify();
                 }
             },
@@ -824,11 +826,11 @@ pub fn build<W: 'static>(
         );
         let edit_tree = cx.new(|cx| TreeState::new(cx));
         let view_tree = cx.new(|cx| TreeState::new(cx));
-        let edit_tree_events = cx.observe(&edit_tree, |page, tree, cx| {
-            page.follow_tree_file(&tree, false, cx);
+        let edit_tree_events = cx.observe_in(&edit_tree, window, |page, tree, window, cx| {
+            page.follow_tree_file(&tree, false, window, cx);
         });
-        let view_tree_events = cx.observe(&view_tree, |page, tree, cx| {
-            page.follow_tree_file(&tree, true, cx);
+        let view_tree_events = cx.observe_in(&view_tree, window, |page, tree, window, cx| {
+            page.follow_tree_file(&tree, true, window, cx);
         });
         let mut page = SkillsPage {
             state,
@@ -1270,6 +1272,23 @@ impl SkillsPage {
         cx.notify();
     }
 
+    fn sync_active_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.state.edit.as_ref() else {
+            return;
+        };
+        let source = edit
+            .files
+            .get(&edit.active)
+            .map_or("", String::as_str)
+            .to_string();
+        if self.source_area.read(cx).value().as_ref() == source.as_str() {
+            return;
+        }
+        self.source_area.update(cx, |area, cx| {
+            area.set_value(source.as_str(), window, cx);
+        });
+    }
+
     fn sync_edit_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.state.edit.clone() else {
             return;
@@ -1345,12 +1364,25 @@ impl SkillsPage {
     }
 
     pub fn commit_new_file(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.state.edit.as_ref() else {
+            return;
+        };
         match validate_rel_path(raw) {
+            Ok(path) if edit.files.contains_key(&path) => {
+                window.push_notification(
+                    Notification::error(format!("文件已存在：{}", path.display())),
+                    cx,
+                );
+            }
             Ok(path) => {
                 self.state = self.state.clone().apply(
                     SkillsEvent::CommitNewFile(path.clone()),
                     &self.user_entries(),
                 );
+                self.tree_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+                self.sync_active_source(window, cx);
                 window.push_notification(
                     Notification::success(format!("已新建文件 {}", path.display())),
                     cx,
@@ -2264,6 +2296,7 @@ impl SkillsPage {
         &mut self,
         tree: &Entity<TreeState>,
         viewing: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(id) = tree
@@ -2292,7 +2325,7 @@ impl SkillsPage {
             .as_ref()
             .is_some_and(|edit| edit.active.as_path() != Path::new(id.as_str()))
         {
-            self.select_draft_file(&id, cx);
+            self.select_draft_file(&id, window, cx);
         }
     }
 
@@ -2416,11 +2449,12 @@ impl SkillsPage {
             .on_mouse_up(MouseButton::Left, on_up)
     }
 
-    fn select_draft_file(&mut self, rel: &str, cx: &mut Context<Self>) {
+    fn select_draft_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.state = self.state.clone().apply(
             SkillsEvent::SelectDraftFile(PathBuf::from(rel)),
             &self.scan_entries(),
         );
+        self.sync_active_source(window, cx);
         cx.notify();
     }
 
@@ -2461,7 +2495,8 @@ impl SkillsPage {
                 Input::new(&self.name_input)
                     .id("skill-edit-name")
                     .small()
-                    .w(px(240.)),
+                    .w(px(240.))
+                    .disabled(!draft.is_new),
             )
             .child(widgets::segmented(
                 "skill-edit-seg",
@@ -3653,11 +3688,17 @@ mod tests {
         let canceled = seeded.clone().apply(SkillsEvent::CancelDelete, &[]);
         assert_eq!(canceled.delete_pick, None);
         assert_eq!(canceled.delete_scan, None);
-        assert!(canceled.delete_failures.is_empty());
+        assert_eq!(
+            canceled.delete_failures,
+            [] as [catalog::UninstallFailure; 0]
+        );
         let confirmed = seeded.apply(SkillsEvent::ConfirmDelete, &[]);
         assert_eq!(confirmed.delete_pick, None);
         assert_eq!(confirmed.delete_scan, None);
-        assert!(confirmed.delete_failures.is_empty());
+        assert_eq!(
+            confirmed.delete_failures,
+            [] as [catalog::UninstallFailure; 0]
+        );
         assert!(confirmed.busy);
     }
 

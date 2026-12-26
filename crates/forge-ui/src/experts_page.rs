@@ -259,6 +259,7 @@ impl ExpertsState {
             ExpertsEvent::BeginEdit(draft) => {
                 state.edit = Some(draft);
                 state.save_error = None;
+                state.view = ExpertView::MarkdownPreview;
             }
             ExpertsEvent::UpdateDraft(draft) => {
                 if editing_entry_matches(state.edit.as_ref(), &draft.name) {
@@ -477,15 +478,17 @@ pub fn build<W: 'static>(
                 }
             },
         );
-        let name_events = cx.subscribe(
+        let name_events = cx.subscribe_in(
             &name_input,
-            |page, _, event: &InputEvent, cx: &mut Context<ExpertsPage>| {
+            window,
+            |page, _, event: &InputEvent, window: &mut Window, cx: &mut Context<ExpertsPage>| {
                 if matches!(event, InputEvent::Change) {
                     let name = page.name_input.read(cx).value().to_string();
                     page.state = page
                         .state
                         .clone()
                         .apply(ExpertsEvent::SetDraftName(name), &page.scan_entries());
+                    page.sync_active_source(window, cx);
                     cx.notify();
                 }
             },
@@ -889,6 +892,19 @@ impl ExpertsPage {
             &self.scan_entries(),
         );
         cx.notify();
+    }
+
+    fn sync_active_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.state.edit.as_ref() else {
+            return;
+        };
+        let source = edit.source.clone();
+        if self.source_area.read(cx).value().as_ref() == source.as_str() {
+            return;
+        }
+        self.source_area.update(cx, |area, cx| {
+            area.set_value(source.as_str(), window, cx);
+        });
     }
 
     fn sync_edit_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1965,7 +1981,8 @@ impl ExpertsPage {
                 Input::new(&self.name_input)
                     .id("expert-edit-name")
                     .small()
-                    .w(px(240.)),
+                    .w(px(240.))
+                    .disabled(!draft.is_new),
             )
             .child(widgets::segmented(
                 "expert-edit-seg",
@@ -2015,20 +2032,27 @@ impl ExpertsPage {
                     format!("保存失败：{reason}"),
                 ))
             });
-        let content: AnyElement = match view {
+        let body: AnyElement = match view {
             ExpertView::MarkdownPreview => div()
                 .id("expert-edit-source")
                 .test_support()
-                .size_full()
+                .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .bg(popover)
                 .font_family(mono)
                 .text_size(px(12.5))
                 .child(Textarea::new(&self.source_area).bordered(false).h_full())
                 .into_any_element(),
-            ExpertView::AgentRender => {
-                widgets::markdown_block(cx, &draft.source).into_any_element()
-            }
+            ExpertView::AgentRender => div()
+                .id("expert-edit-source")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .overflow_y_scrollbar()
+                .child(widgets::markdown_block(cx, &draft.source))
+                .into_any_element(),
         };
         v_flex()
             .flex_1()
@@ -2036,16 +2060,7 @@ impl ExpertsPage {
             .min_w_0()
             .child(toolbar)
             .child(error_row)
-            .child(
-                div()
-                    .id("expert-edit-source")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_y_scrollbar()
-                    .child(content),
-            )
+            .child(body)
             .into_any_element()
     }
 
@@ -2184,18 +2199,10 @@ impl ExpertsPage {
                         .min_h_0()
                         .on_mouse_move(on_panel_move)
                         .on_mouse_up(MouseButton::Left, on_panel_up)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scrollbar()
-                                .id("expert-content")
-                                .child({
-                                    let (unavailable, files) =
-                                        expert_agent_render_parts(&expert_view);
-                                    widgets::agent_render_block(cx, unavailable, &files)
-                                }),
-                        )
+                        .child({
+                            let (unavailable, files) = expert_agent_render_parts(&expert_view);
+                            widgets::agent_render_block(cx, unavailable, &files)
+                        })
                         .into_any_element(),
                 );
             }
@@ -2734,6 +2741,15 @@ mod tests {
     }
 
     #[test]
+    fn begin_edit_resets_view_to_source_tab() {
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::SetView(ExpertView::AgentRender), &[]);
+        assert_eq!(state.view, ExpertView::AgentRender);
+        let state = state.apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
+        assert_eq!(state.view, ExpertView::MarkdownPreview);
+    }
+
+    #[test]
     fn new_draft_template_carries_frontmatter() {
         let draft = ExpertDraft::new_draft("my-expert");
         assert!(draft.is_new);
@@ -2977,11 +2993,17 @@ mod tests {
         let canceled = seeded.clone().apply(ExpertsEvent::CancelDelete, &[]);
         assert_eq!(canceled.delete_pick, None);
         assert_eq!(canceled.delete_scan, None);
-        assert!(canceled.delete_failures.is_empty());
+        assert_eq!(
+            canceled.delete_failures,
+            [] as [catalog::UninstallFailure; 0]
+        );
         let confirmed = seeded.apply(ExpertsEvent::ConfirmDelete, &[]);
         assert_eq!(confirmed.delete_pick, None);
         assert_eq!(confirmed.delete_scan, None);
-        assert!(confirmed.delete_failures.is_empty());
+        assert_eq!(
+            confirmed.delete_failures,
+            [] as [catalog::UninstallFailure; 0]
+        );
         assert!(confirmed.busy);
     }
 
