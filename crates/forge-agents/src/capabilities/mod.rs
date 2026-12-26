@@ -161,8 +161,10 @@ fn skill_entries(
     file_digests: &digests::DigestsFile,
 ) -> Result<Vec<CustomEntry>, CapabilityError> {
     let mut entries = Vec::new();
-    let Ok(read) = fs::read_dir(cap_root.join("skills")) else {
-        return Ok(entries);
+    let read = match fs::read_dir(cap_root.join("skills")) {
+        Ok(read) => read,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(entries),
+        Err(err) => return Err(err.into()),
     };
     for entry in read {
         let entry = entry?;
@@ -193,8 +195,10 @@ fn expert_entries(
     file_digests: &digests::DigestsFile,
 ) -> Result<Vec<CustomEntry>, CapabilityError> {
     let mut entries = Vec::new();
-    let Ok(read) = fs::read_dir(cap_root.join("experts")) else {
-        return Ok(entries);
+    let read = match fs::read_dir(cap_root.join("experts")) {
+        Ok(read) => read,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(entries),
+        Err(err) => return Err(err.into()),
     };
     for entry in read {
         let entry = entry?;
@@ -1479,5 +1483,25 @@ mod tests {
             ),
             EntryStatus::Installed
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_propagates_read_dir_permission_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let home = tempdir().expect("tempdir");
+        let skills_root = home.path().join("capabilities").join("skills");
+        fs::create_dir_all(&skills_root).expect("mkdir skills");
+        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+        let blocked = fs::read_dir(&skills_root).is_err();
+        let res = list(home.path());
+        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o755))
+            .expect("restore perms");
+
+        if blocked {
+            assert!(matches!(res, Err(CapabilityError::Io(_))));
+        }
     }
 }

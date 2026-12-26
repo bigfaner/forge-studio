@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
@@ -34,34 +33,27 @@ pub struct Scan {
 }
 
 #[must_use]
-pub fn digest_prefix(digest: Option<&str>) -> String {
-    digest.unwrap_or_default().chars().take(8).collect()
-}
-
-#[must_use]
 pub fn rescan(forge_home: &Path, scope: Scope, scope_root: &Path) -> Scan {
     Scan {
-        skills: scan_kind(CapabilityKind::Skill, SKILLS, forge_home, scope, scope_root),
+        skills: scan_kind(CapabilityKind::Skill, SKILLS, forge_home, scope, scope_root).0,
         experts: scan_kind(
             CapabilityKind::Expert,
             EXPERTS,
             forge_home,
             scope,
             scope_root,
-        ),
+        )
+        .0,
     }
 }
 
-/// 单能力域两级扫描快照：装配期后台 Task 一次算好存入页状态，
-/// render 与事件处理器只读内存，不再触发读盘。
 #[derive(Clone, Debug, Default)]
 pub struct TwoLevelEntries {
     pub user: Vec<Entry>,
     pub project: Option<Vec<Entry>>,
+    pub custom_error: Option<String>,
 }
 
-/// 页面扫描快照三态：Loading 渲染空列表；Failed 渲染「读取失败，请重试」
-/// 兜底态——空数据与读失败必须可区分，不得 `.ok()` 后落空态。
 #[derive(Clone, Debug)]
 pub enum TwoLevelSnapshot {
     Loading,
@@ -69,18 +61,41 @@ pub enum TwoLevelSnapshot {
     Ready(TwoLevelEntries),
 }
 
-/// 单能力域的用户级 + 项目级一次扫描；只允许装配期与写径回流的后台 Task
-/// 调用，不得出现在 render 或事件闭包内（lints 规则 forge-ui-no-disk-scan-in-render）。
 pub fn scan_two_level(
     kind: CapabilityKind,
     project_root: Option<&Path>,
 ) -> Result<TwoLevelEntries, String> {
     let home = forge_home();
     let user_root = user_root();
+    Ok(scan_two_level_with_home(
+        kind,
+        &home,
+        &user_root,
+        project_root,
+    ))
+}
+
+#[must_use]
+pub fn scan_two_level_with_home(
+    kind: CapabilityKind,
+    forge_home: &Path,
+    user_root: &Path,
+    project_root: Option<&Path>,
+) -> TwoLevelEntries {
     let list = kind_list(kind);
-    let user = scan_kind(kind, list, &home, Scope::User, &user_root);
-    let project = project_root.map(|root| scan_kind(kind, list, &home, Scope::Project, root));
-    Ok(TwoLevelEntries { user, project })
+    let (user, user_err) = scan_kind(kind, list, forge_home, Scope::User, user_root);
+    let (project, project_err) = match project_root {
+        Some(root) => {
+            let (entries, err) = scan_kind(kind, list, forge_home, Scope::Project, root);
+            (Some(entries), err)
+        }
+        None => (None, None),
+    };
+    TwoLevelEntries {
+        user,
+        project,
+        custom_error: user_err.or(project_err),
+    }
 }
 
 fn kind_list(kind: CapabilityKind) -> &'static [(&'static str, &'static str)] {
@@ -96,7 +111,7 @@ fn scan_kind(
     forge_home: &Path,
     scope: Scope,
     scope_root: &Path,
-) -> Vec<Entry> {
+) -> (Vec<Entry>, Option<String>) {
     merge(list, kind, forge_home, scope, scope_root)
 }
 
@@ -307,11 +322,16 @@ fn merge(
     forge_home: &Path,
     scope: Scope,
     scope_root: &Path,
-) -> Vec<Entry> {
-    builtin_entries(list, kind, scope, scope_root)
-        .into_iter()
-        .chain(custom_entries(forge_home, kind, scope, scope_root))
-        .collect()
+) -> (Vec<Entry>, Option<String>) {
+    let mut entries = builtin_entries(list, kind, scope, scope_root);
+    match custom_entries(forge_home, kind, scope, scope_root) {
+        Ok((custom, reports)) => {
+            entries.extend(custom);
+            let error = (!reports.is_empty()).then(|| reports.join("；"));
+            (entries, error)
+        }
+        Err(err) => (entries, Some(err)),
+    }
 }
 
 fn builtin_entries(
@@ -340,10 +360,8 @@ fn custom_entries(
     kind: CapabilityKind,
     scope: Scope,
     scope_root: &Path,
-) -> Vec<Entry> {
-    let Ok(listing) = capabilities::list(forge_home) else {
-        return Vec::new();
-    };
+) -> Result<(Vec<Entry>, Vec<String>), String> {
+    let listing = capabilities::list(forge_home).map_err(|err| err.to_string())?;
     let mut entries: Vec<Entry> = listing
         .entries
         .into_iter()
@@ -372,7 +390,7 @@ fn custom_entries(
         })
         .collect();
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-    entries
+    Ok((entries, listing.reports))
 }
 
 #[must_use]
@@ -913,47 +931,6 @@ pub fn entry_status(status: EntryStatus) -> widgets::EntryStatus {
         EntryStatus::Foreign => widgets::EntryStatus::Foreign,
         EntryStatus::Unknown => widgets::EntryStatus::Unknown,
     }
-}
-
-/// 单条目已装 Agent 下标（非 Missing 即视为已装，与 `level_installed` 同口径）。
-#[must_use]
-pub fn installed_agents(entry: &Entry) -> Vec<usize> {
-    entry
-        .statuses
-        .iter()
-        .enumerate()
-        .filter(|(_, status)| **status != EntryStatus::Missing)
-        .map(|(ix, _)| ix)
-        .collect()
-}
-
-/// 待卸载 Agent 下标（禁用后仍已装的落点）。
-#[must_use]
-pub fn pending_uninstall_agents(entry: &Entry) -> Vec<usize> {
-    entry
-        .statuses
-        .iter()
-        .enumerate()
-        .filter(|(_, status)| **status == EntryStatus::PendingUninstall)
-        .map(|(ix, _)| ix)
-        .collect()
-}
-
-/// 安装对话框默认勾选：缺失 / 待更新 / 状态不明默认勾上，已装与被手改不勾。
-#[must_use]
-pub fn default_install_selection(entry: &Entry) -> BTreeSet<usize> {
-    entry
-        .statuses
-        .iter()
-        .enumerate()
-        .filter(|(_, status)| {
-            matches!(
-                **status,
-                EntryStatus::Missing | EntryStatus::Stale | EntryStatus::Unknown
-            )
-        })
-        .map(|(ix, _)| ix)
-        .collect()
 }
 
 /// 新建能力正本的 frontmatter 模板。
@@ -1497,11 +1474,63 @@ mod tests {
     }
 
     #[test]
-    fn digest_prefix_takes_first_eight_chars() {
-        let digest = "0123456789abcdef";
-        assert_eq!(digest_prefix(Some(digest)), "01234567");
-        assert_eq!(digest_prefix(Some("abc")), "abc");
-        assert_eq!(digest_prefix(None), "");
+    fn scan_two_level_with_home_propagates_manifest_report_and_keeps_builtins() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        fs::create_dir_all(home.path().join("capabilities")).expect("mkdir cap");
+        fs::write(
+            home.path().join("capabilities").join("manifest.json"),
+            "not json",
+        )
+        .expect("write invalid manifest");
+
+        let two = scan_two_level_with_home(CapabilityKind::Skill, home.path(), scope.path(), None);
+        assert!(
+            two.custom_error
+                .as_deref()
+                .is_some_and(|err| err.contains("manifest.json")),
+            "expected manifest error report, got {:?}",
+            two.custom_error
+        );
+        assert_eq!(
+            two.user
+                .iter()
+                .filter(|entry| entry.origin == Origin::Builtin)
+                .count(),
+            SKILLS.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_two_level_with_home_propagates_read_dir_error_and_keeps_builtins() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        let skills_root = home.path().join("capabilities").join("skills");
+        fs::create_dir_all(&skills_root).expect("mkdir skills");
+        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+        let blocked = fs::read_dir(&skills_root).is_err();
+        let two = scan_two_level_with_home(CapabilityKind::Skill, home.path(), scope.path(), None);
+        fs::set_permissions(&skills_root, fs::Permissions::from_mode(0o755))
+            .expect("restore perms");
+
+        if blocked {
+            let err = two.custom_error.as_deref().expect("应透传目录读取错误");
+            assert!(
+                err.contains("Permission denied") || err.contains("denied") || err.contains("权限"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(
+                two.user
+                    .iter()
+                    .filter(|entry| entry.origin == Origin::Builtin)
+                    .count(),
+                SKILLS.len()
+            );
+        }
     }
 
     fn skill_files(name: &str, body: &str) -> BTreeMap<PathBuf, Vec<u8>> {
