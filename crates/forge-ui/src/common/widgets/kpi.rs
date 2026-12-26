@@ -59,8 +59,10 @@ impl std::fmt::Debug for KpiCell {
 }
 
 fn is_zero_kpi_value(value: &str) -> bool {
-    let head = value.trim().split('/').next().unwrap_or("");
-    head == "0"
+    value.trim().strip_prefix('0').is_some_and(|rest| {
+        let rest = rest.trim_start();
+        rest.is_empty() || rest.starts_with('/')
+    })
 }
 
 #[must_use]
