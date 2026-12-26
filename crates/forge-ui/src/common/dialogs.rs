@@ -1556,7 +1556,6 @@ impl TransitionDialogState {
         cx.notify();
     }
 
-    /// 确认条件（footer 确认按钮的 disabled 判据，不在提交回调外二次校验边规则）。
     #[must_use]
     pub fn can_confirm(&self, cx: &App) -> bool {
         let Some(edge) = self.selected_edge() else {
@@ -1565,7 +1564,10 @@ impl TransitionDialogState {
         if edge.is_blocked() {
             return false;
         }
-        !self.note_value(cx).trim().is_empty()
+        if self.selected_note_required() {
+            return !self.note_value(cx).trim().is_empty();
+        }
+        true
     }
 
     /// 确认切换：记录（边 id + 理由）并直发确认回调；回调内落内核写径，成功后由页面关弹窗。
@@ -1574,7 +1576,9 @@ impl TransitionDialogState {
             return;
         };
         let note = self.note_value(cx);
-        if note.trim().is_empty() || self.data.edges[ix].is_blocked() {
+        if self.data.edges[ix].is_blocked()
+            || (self.selected_note_required() && note.trim().is_empty())
+        {
             return;
         }
         let edge = &self.data.edges[ix];
@@ -1794,6 +1798,8 @@ pub fn transition_dialog(
         )
         .child(Textarea::new(&note_entity).h(px(64.)));
 
+    let has_checks = !state.read(cx).data.checks.is_empty();
+    let has_docs = !state.read(cx).data.docs.is_empty();
     let empty_edges = state.read(cx).data.edges.is_empty();
     let body = v_flex()
         .id("tr-body")
@@ -1802,27 +1808,29 @@ pub fn transition_dialog(
         .px(px(24.))
         .py(px(16.))
         .gap(px(12.))
-        .child(
-            v_flex()
-                .w_full()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(border)
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tx2)
-                        .child("审核证据核验"),
-                )
-                .child(checks)
-                .when(!state.read(cx).data.docs.is_empty(), |box_| {
-                    box_.child(doc_chips)
-                }),
-        )
+        .when(has_checks || has_docs, |body| {
+            body.child(
+                v_flex()
+                    .id("tr-checks-box")
+                    .test_support()
+                    .w_full()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tx2)
+                            .child("审核证据核验"),
+                    )
+                    .when(has_checks, |box_| box_.child(checks))
+                    .when(has_docs, |box_| box_.child(doc_chips)),
+            )
+        })
         .child(
             v_flex()
                 .w_full()
@@ -1844,7 +1852,7 @@ pub fn transition_dialog(
                 })
                 .when(!empty_edges, |section| section.child(edge_cards)),
         )
-        .child(note_block);
+        .when(note_required, |body| body.child(note_block));
 
     let header = dialog_header_row()
         .gap(px(10.))
@@ -2939,5 +2947,90 @@ mod tests {
             DetailValue::Text(text) => assert_eq!(text.as_ref(), "—"),
             _ => panic!("无首发任务应渲染占位符"),
         }
+    }
+
+    #[gpui_kit::test]
+    fn transition_dialog_hides_note_for_switchable_and_empty_checks_box(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let confirmed = Rc::new(std::cell::RefCell::new(None::<(String, String)>));
+        let confirmed_cb = Rc::clone(&confirmed);
+        let state_cell = Rc::new(std::cell::RefCell::new(
+            None::<Entity<TransitionDialogState>>,
+        ));
+        let state_open = Rc::clone(&state_cell);
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = TransitionDialogState::new(
+                TransitionDialogData {
+                    title: SharedString::from("状态流转 · spec demo"),
+                    status_variant: PillVariant::Amber,
+                    status_label: SharedString::from("待评审"),
+                    checks: Vec::new(),
+                    docs: Vec::new(),
+                    edges: vec![
+                        TransitionEdge {
+                            id: SharedString::from("edge-switch"),
+                            from_label: SharedString::from("待评审"),
+                            from_variant: PillVariant::Amber,
+                            to_label: SharedString::from("已批准"),
+                            to_variant: PillVariant::Gray,
+                            verdict: TransitionEdgeVerdict::Switchable,
+                            description: SharedString::from("可切换。"),
+                            blocked_reason: None,
+                        },
+                        TransitionEdge {
+                            id: SharedString::from("edge-note"),
+                            from_label: SharedString::from("待评审"),
+                            from_variant: PillVariant::Amber,
+                            to_label: SharedString::from("草稿"),
+                            to_variant: PillVariant::Gray,
+                            verdict: TransitionEdgeVerdict::NoteRequired,
+                            description: SharedString::from("须填说明。"),
+                            blocked_reason: None,
+                        },
+                    ],
+                    on_confirm: Some(Rc::new(move |edge, note, _, _| {
+                        *confirmed_cb.borrow_mut() = Some((edge.id.to_string(), note.to_owned()));
+                    })),
+                    on_docs: None,
+                },
+                window,
+                cx,
+            );
+            state.update(cx, |dialog, cx| dialog.select(0, cx));
+            *state_open.borrow_mut() = Some(state.clone());
+            window.open_dialog(cx, move |_, window, cx| {
+                transition_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开流转弹窗");
+
+        let state = state_cell.borrow().clone().expect("状态应已创建");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from("tr-checks-box")).is_none());
+            assert!(window.try_find(ElementId::from("tr-note-block")).is_none());
+            assert!(state.read(cx).can_confirm(cx));
+            state.update(cx, |dialog, cx| dialog.confirm(window, cx));
+            assert_eq!(
+                confirmed.borrow().clone(),
+                Some(("edge-switch".to_owned(), String::new()))
+            );
+        })
+        .expect("断言 Switchable 分支与空核验框隐藏");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            state.update(cx, |dialog, cx| dialog.select(1, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let note_block = window.find(ElementId::from("tr-note-block")).bounds();
+            assert!(note_block.size.height > px(0.));
+            assert!(!state.read(cx).can_confirm(cx));
+        })
+        .expect("断言 NoteRequired 分支显示说明块且阻断空提交");
     }
 }
