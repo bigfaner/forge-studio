@@ -99,6 +99,60 @@ pub enum HookEntry {
     Stop,
 }
 
+impl HookEntry {
+    pub const ALL: [Self; 4] = [
+        Self::PreToolUse,
+        Self::WorkerStart,
+        Self::WorkerStop,
+        Self::Stop,
+    ];
+
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        match self {
+            Self::PreToolUse => "pre-tool-use",
+            Self::WorkerStart => "worker-start",
+            Self::WorkerStop => "worker-stop",
+            Self::Stop => "stop",
+        }
+    }
+
+    #[must_use]
+    pub const fn display_name(&self) -> &'static str {
+        match self {
+            Self::PreToolUse => "工具调用前拦截",
+            Self::WorkerStart => "子代理启动",
+            Self::WorkerStop => "子代理结束",
+            Self::Stop => "主会话结束",
+        }
+    }
+
+    #[must_use]
+    pub const fn description(&self) -> &'static str {
+        match self {
+            Self::PreToolUse => "拦截对 forge MCP 工具或派发工具的调用，注入会话上下文。",
+            Self::WorkerStart => "在子代理或工作会话启动时向 forge 登记工作进程。",
+            Self::WorkerStop => "在子代理结束时向 forge 注销对应工作进程。",
+            Self::Stop => "在主会话结束时向 forge 上报并等待放行裁决。",
+        }
+    }
+
+    #[must_use]
+    pub const fn event_name(&self) -> &'static str {
+        match self {
+            Self::PreToolUse => "PreToolUse",
+            Self::WorkerStart => "SubagentStart",
+            Self::WorkerStop => "SubagentStop",
+            Self::Stop => "Stop",
+        }
+    }
+
+    #[must_use]
+    pub const fn matcher(&self) -> Option<&'static str> {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HooksShape {
     HooksKey,
@@ -613,5 +667,46 @@ mod tests {
                 worker_start_event: "SubagentStart",
             })
         );
+    }
+
+    #[test]
+    fn hook_entry_neutral_metadata_covers_all_four_entries() {
+        assert_eq!(
+            HookEntry::ALL,
+            [
+                HookEntry::PreToolUse,
+                HookEntry::WorkerStart,
+                HookEntry::WorkerStop,
+                HookEntry::Stop,
+            ]
+        );
+        let keys: Vec<&str> = HookEntry::ALL.iter().map(HookEntry::key).collect();
+        assert_eq!(
+            keys,
+            ["pre-tool-use", "worker-start", "worker-stop", "stop"]
+        );
+        let events: Vec<&str> = HookEntry::ALL.iter().map(HookEntry::event_name).collect();
+        assert_eq!(
+            events,
+            ["PreToolUse", "SubagentStart", "SubagentStop", "Stop"]
+        );
+        let names: Vec<&str> = HookEntry::ALL.iter().map(HookEntry::display_name).collect();
+        assert_eq!(
+            names,
+            ["工具调用前拦截", "子代理启动", "子代理结束", "主会话结束"]
+        );
+        let descriptions: Vec<&str> = HookEntry::ALL.iter().map(HookEntry::description).collect();
+        assert_eq!(
+            descriptions,
+            [
+                "拦截对 forge MCP 工具或派发工具的调用，注入会话上下文。",
+                "在子代理或工作会话启动时向 forge 登记工作进程。",
+                "在子代理结束时向 forge 注销对应工作进程。",
+                "在主会话结束时向 forge 上报并等待放行裁决。",
+            ]
+        );
+        for entry in HookEntry::ALL {
+            assert_eq!(entry.matcher(), None);
+        }
     }
 }

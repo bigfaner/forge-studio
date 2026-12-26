@@ -13,7 +13,8 @@ use tempfile::TempDir;
 
 use forge_agents::{
     Agent, AgentDefinition, ExpertFormat, FieldSpec, HookEntry, HookEntryView, HookFieldDoc,
-    HooksShape, Scope, ViewStatus, entry_preview, expert_file, expert_view, hook_view,
+    HooksShape, MCP_DESCRIPTION, MCP_DISPLAY_NAME, MCP_SERVICE_NAME, Scope, ViewStatus,
+    entry_preview, expert_file, expert_view, hook_view,
     install::{McpRegistered, mcp_registered, mcp_registration},
     installed_entries, mcp_view, render_expert, render_skill_files, skill_view,
 };
@@ -186,29 +187,37 @@ fn assert_entry_view_matches_read_face(
     );
 }
 
-#[test]
-fn hook_view_matches_read_face_in_same_tempdir() {
-    for agent in [Agent::Codex, Agent::Antigravity] {
-        let home = TempDir::new().expect("临时 HOME");
-        let project = TempDir::new().expect("临时项目");
-        let exe = home.path().join("bin").join("forge");
-        drive(agent, Scope::User, false, home.path(), project.path(), &exe);
+fn assert_hook_view_matches_agent_scope(agent: Agent, scope: Scope) {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let exe = home.path().join("bin").join("forge");
+    drive(agent, scope, false, home.path(), project.path(), &exe);
 
-        let definition = agent.definition();
-        let file = hooks_file_of(agent, home.path());
-        let installed = installed_entries(definition, &file).expect("读回应成功");
-        let root: Value =
-            serde_json::from_str(&fs::read_to_string(&file).expect("hooks 文件应存在"))
-                .expect("应为合法 JSON");
+    let definition = agent.definition();
+    let root = if scope == Scope::Project {
+        project.path()
+    } else {
+        home.path()
+    };
+    let file = definition.install.layout(scope).hooks_file.resolve(root);
+    let installed = installed_entries(definition, &file).expect("读回应成功");
+    let root: Value = serde_json::from_str(&fs::read_to_string(&file).expect("hooks 文件应存在"))
+        .expect("应为合法 JSON");
 
-        let view = hook_view(definition, &file, &exe);
-        assert_eq!(view.status, ViewStatus::Ready);
-        assert_eq!(view.hooks_file, file);
-        assert_eq!(view.entries.len(), definition.hook.install.entries.len());
+    let view = hook_view(agent, &file, &exe);
+    assert_eq!(view.status, ViewStatus::Ready);
+    assert_eq!(view.hooks_file, file);
+    assert_eq!(view.entries.len(), HookEntry::ALL.len());
 
-        for (&(_, matcher, entry), entry_view) in
-            definition.hook.install.entries.iter().zip(&view.entries)
+    for (&entry, entry_view) in HookEntry::ALL.iter().zip(&view.entries) {
+        if let Some(&(_, matcher, _)) = definition
+            .hook
+            .install
+            .entries
+            .iter()
+            .find(|&&(_, _, listed)| listed == entry)
         {
+            assert!(entry_view.supported, "{agent:?} 应支持 {entry:?}");
             let expected = EntryExpectation {
                 definition,
                 entry,
@@ -218,14 +227,35 @@ fn hook_view_matches_read_face_in_same_tempdir() {
                 installed: installed.contains(&entry),
             };
             assert_entry_view_matches_read_face(&expected, entry_view);
+        } else {
+            assert!(!entry_view.supported, "{agent:?} 不应支持 {entry:?}");
+            assert_eq!(entry_view.entry, entry);
+            assert_eq!(entry_view.event_name, entry.event_name());
+            assert_eq!(entry_view.matcher, entry.matcher());
+            assert_eq!(entry_view.command, "");
+            assert_eq!(entry_view.preview, "");
+            assert_eq!(entry_view.installed, Ok(false));
+            assert_eq!(entry_view.purpose, entry.description());
+            assert_eq!(entry_view.fields, Vec::new());
         }
+    }
 
-        drive(agent, Scope::User, true, home.path(), project.path(), &exe);
-        let view_after = hook_view(definition, &file, &exe);
-        assert_eq!(view_after.status, ViewStatus::Ready);
-        for entry_view in &view_after.entries {
-            assert_eq!(entry_view.installed, Ok(false), "卸载后全部条目应未装");
-        }
+    drive(agent, scope, true, home.path(), project.path(), &exe);
+    let view_after = hook_view(agent, &file, &exe);
+    assert_eq!(view_after.status, ViewStatus::Ready);
+    for entry_view in &view_after.entries {
+        assert_eq!(entry_view.installed, Ok(false), "卸载后全部条目应未装");
+    }
+}
+
+#[test]
+fn hook_view_matches_read_face_in_same_tempdir() {
+    for (agent, scope) in [
+        (Agent::ClaudeCode, Scope::Project),
+        (Agent::Codex, Scope::User),
+        (Agent::Antigravity, Scope::User),
+    ] {
+        assert_hook_view_matches_agent_scope(agent, scope);
     }
 }
 
@@ -233,12 +263,11 @@ fn hook_view_matches_read_face_in_same_tempdir() {
 fn hook_view_reports_unavailable_with_filename_prefix_on_invalid_file() {
     let home = TempDir::new().expect("临时 HOME");
     let agent = Agent::Codex;
-    let definition = agent.definition();
     let file = hooks_file_of(agent, home.path());
     fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
     fs::write(&file, "{broken").expect("种入非法文件");
 
-    let view = hook_view(definition, &file, &exe_of(&home));
+    let view = hook_view(agent, &file, &exe_of(&home));
     let reason = match &view.status {
         ViewStatus::Unavailable(reason) => reason,
         ViewStatus::Ready => panic!("非法文件应使视图不可用"),
@@ -276,6 +305,11 @@ fn mcp_view_matches_read_face_for_each_file_form() {
         drive(agent, scope, false, home.path(), project.path(), &exe);
 
         let view = mcp_view(agent, scope, home.path(), project.path(), &exe, EAGER_TOOLS);
+        assert_eq!(view.service_name, MCP_SERVICE_NAME);
+        assert_eq!(view.display_name, MCP_DISPLAY_NAME);
+        assert_eq!(view.description, MCP_DESCRIPTION);
+        assert_eq!(view.scope, scope);
+        assert_eq!(view.command, format!("\"{}\" mcp", exe.display()));
         assert_eq!(
             view.registration,
             mcp_registration(agent, scope, root, &exe, EAGER_TOOLS),

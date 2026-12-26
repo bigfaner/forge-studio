@@ -4,11 +4,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::definition::{Agent, AgentDefinition, FieldKind, HookEntry, HookEvent};
+use crate::definition::{Agent, AgentDefinition, FieldKind, HookEntry};
 use crate::format::ExpertFormat;
-use crate::hooks_config::{
-    Entry, command, entry_cli, entry_preview, event_name, installed_entries,
-};
+use crate::hooks_config::{Entry, command, entry_preview, event_name, installed_entries};
 pub use crate::install::{McpManualCommands, McpRegistered, McpRegistration, McpTarget};
 use crate::install::{mcp_registered, mcp_registration};
 use crate::layout::Scope;
@@ -21,6 +19,10 @@ const SKILL_ENTRY_FILE: &str = "SKILL.md";
 const INVOCATION_CONDITION: &str =
     "正本 frontmatter 含 disable-model-invocation: true 时追加（仅 TOML 形态宿主）";
 const MCP_TOOL_NOTE: &str = "存在映射为空表的工具：这些 MCP 工具不写入该宿主的产物，由宿主按需发现";
+
+pub const MCP_SERVICE_NAME: &str = crate::install::SERVICE;
+pub const MCP_DISPLAY_NAME: &str = "Forge MCP 服务";
+pub const MCP_DESCRIPTION: &str = "向宿主暴露 Forge 任务、规格、路线图与工作流工具。";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewStatus {
@@ -63,6 +65,7 @@ pub struct HookView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookEntryView {
     pub entry: HookEntry,
+    pub supported: bool,
     pub event_name: &'static str,
     pub matcher: Option<&'static str>,
     pub command: String,
@@ -82,6 +85,11 @@ pub struct HookFieldDoc {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpView {
+    pub service_name: &'static str,
+    pub display_name: &'static str,
+    pub description: &'static str,
+    pub scope: Scope,
+    pub command: String,
     pub registration: McpRegistration,
     pub registered: Result<McpRegistered, String>,
     pub status: ViewStatus,
@@ -225,19 +233,15 @@ fn mcp_tool_note(definition: &AgentDefinition) -> Option<&'static str> {
 }
 
 #[must_use]
-pub fn hook_view(definition: &AgentDefinition, hooks_file: &Path, exe: &Path) -> HookView {
+pub fn hook_view(agent: Agent, hooks_file: &Path, exe: &Path) -> HookView {
+    let definition = agent.definition();
     let installed = match installed_entries(definition, hooks_file) {
         Ok(list) => Ok(list),
         Err(e) => Err(e.to_string()),
     };
-    let entries = definition
-        .hook
-        .install
-        .entries
+    let entries = HookEntry::ALL
         .iter()
-        .map(|&(event, matcher, entry)| {
-            hook_entry_view(definition, event, matcher, entry, exe, &installed)
-        })
+        .map(|&entry| hook_entry_view(definition, entry, exe, &installed))
         .collect();
     let status = match &installed {
         Ok(_) => ViewStatus::Ready,
@@ -252,28 +256,52 @@ pub fn hook_view(definition: &AgentDefinition, hooks_file: &Path, exe: &Path) ->
 
 fn hook_entry_view(
     definition: &AgentDefinition,
-    event: HookEvent,
-    matcher: Option<&'static str>,
     entry: HookEntry,
     exe: &Path,
     installed: &Result<Vec<HookEntry>, String>,
 ) -> HookEntryView {
+    let installed_state = |hit: bool| match installed {
+        Ok(list) => Ok(hit && list.contains(&entry)),
+        Err(reason) => Err(reason.clone()),
+    };
+    let Some(&(event, matcher, _)) = definition
+        .hook
+        .install
+        .entries
+        .iter()
+        .find(|(_, _, listed)| *listed == entry)
+    else {
+        return HookEntryView {
+            entry,
+            supported: false,
+            event_name: entry.event_name(),
+            matcher: entry.matcher(),
+            command: String::new(),
+            preview: String::new(),
+            installed: installed_state(false),
+            purpose: entry.description(),
+            fields: Vec::new(),
+        };
+    };
     let item = Entry {
         event: event_name(event),
         matcher,
-        cli: entry_cli(entry),
+        cli: entry.key(),
     };
+    let purpose = purpose_of(definition, entry);
     HookEntryView {
         entry,
+        supported: true,
         event_name: item.event,
         matcher: item.matcher,
         command: command(exe, &item, definition),
         preview: entry_preview(definition, entry, exe),
-        installed: match installed {
-            Ok(list) => Ok(list.contains(&entry)),
-            Err(reason) => Err(reason.clone()),
+        installed: installed_state(true),
+        purpose: if purpose.is_empty() {
+            entry.description()
+        } else {
+            purpose
         },
-        purpose: purpose_of(definition, entry),
         fields: field_docs(definition, entry),
     }
 }
@@ -331,6 +359,11 @@ pub fn mcp_view(
         Err(e) => (Err(e.to_string()), ViewStatus::Unavailable(e.to_string())),
     };
     McpView {
+        service_name: MCP_SERVICE_NAME,
+        display_name: MCP_DISPLAY_NAME,
+        description: MCP_DESCRIPTION,
+        scope,
+        command: format!("\"{}\" mcp", exe.display()),
         registration,
         registered,
         status,
@@ -536,5 +569,39 @@ url = "https://docs.example.com/mcp"
                 },
             ])
         );
+    }
+
+    #[test]
+    fn hook_view_returns_all_four_entries_with_supported_flag() {
+        let dir = tempdir().expect("tempdir");
+        let exe = dir.path().join("forge");
+        for agent in crate::AGENTS {
+            let def = agent.definition();
+            let file = def
+                .install
+                .layout(Scope::User)
+                .hooks_file
+                .resolve(dir.path());
+            let view = hook_view(agent, &file, &exe);
+            assert_eq!(view.entries.len(), 4);
+            for item in &view.entries {
+                let expected_supported = def
+                    .hook
+                    .install
+                    .entries
+                    .iter()
+                    .any(|&(_, _, listed)| listed == item.entry);
+                assert_eq!(item.supported, expected_supported);
+                if !item.supported {
+                    assert_eq!(item.event_name, item.entry.event_name());
+                    assert_eq!(item.matcher, item.entry.matcher());
+                    assert_eq!(item.command, "");
+                    assert_eq!(item.preview, "");
+                    assert_eq!(item.installed, Ok(false));
+                    assert_eq!(item.purpose, item.entry.description());
+                    assert_eq!(item.fields, Vec::new());
+                }
+            }
+        }
     }
 }

@@ -50,10 +50,10 @@ pub use render::{
     render_method_text, render_skill_files,
 };
 pub use views::{
-    ExpertView, ExternalHook, ExternalMcp, HookEntryView, HookFieldDoc, HookView,
-    McpManualCommands, McpRegistered, McpRegistration, McpTarget, McpView, SkillFileView,
-    SkillView, ViewStatus, expert_view, external_hooks, external_mcps, hook_view, mcp_view,
-    skill_view,
+    ExpertView, ExternalHook, ExternalMcp, HookEntryView, HookFieldDoc, HookView, MCP_DESCRIPTION,
+    MCP_DISPLAY_NAME, MCP_SERVICE_NAME, McpManualCommands, McpRegistered, McpRegistration,
+    McpTarget, McpView, SkillFileView, SkillView, ViewStatus, expert_view, external_hooks,
+    external_mcps, hook_view, mcp_view, skill_view,
 };
 
 #[cfg(test)]
@@ -89,7 +89,7 @@ mod tests {
         let _: fn(&RelPath, &Path) -> PathBuf = RelPath::resolve;
         let _: fn(&AgentDefinition, Scope, &Path, &str, &str) -> SkillView = skill_view;
         let _: fn(&AgentDefinition, Scope, &Path, &str, &str) -> ExpertView = expert_view;
-        let _: fn(&AgentDefinition, &Path, &Path) -> HookView = hook_view;
+        let _: fn(Agent, &Path, &Path) -> HookView = hook_view;
         let _: fn(Agent, Scope, &Path, &Path, &Path, &[&str]) -> McpView = mcp_view;
         let _: fn(Agent, Scope, &Path) -> Result<Vec<ExternalHook>, String> = external_hooks;
         let _: fn(Agent, Scope, &Path) -> Result<Vec<ExternalMcp>, String> = external_mcps;
