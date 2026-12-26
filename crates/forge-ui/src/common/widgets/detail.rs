@@ -67,18 +67,8 @@ pub fn detail_head(
     let entry = entry.clone();
     let entry_for_delete = entry.clone();
     let entry_for_edit = entry.clone();
-    let digest_row = h_flex()
+    let status_row = h_flex()
         .gap_2()
-        .when_some(entry.canonical.as_deref(), |row, digest| {
-            let prefix: String = digest.chars().take(8).collect();
-            row.child(
-                div()
-                    .font_family(mono.clone())
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child(format!("sha {prefix}")),
-            )
-        })
         // 状态文案用启用词表值（与列表开关、toast 同源同词）；
         // 独占次行且不与行尾动作按钮同排（bounds 不相交）。
         .when(!builtin, |row| {
@@ -104,7 +94,7 @@ pub fn detail_head(
                     }),
             )
         });
-    // 头部两行：首行 = 标题 + 徽标 + 行尾动作按钮，次行 = sha/状态文案，
+    // 头部两行：首行 = 标题 + 徽标 + 行尾动作按钮，次行 = 状态文案，
     // 状态文案与按钮不同排，bounds 恒不相交。
     v_flex()
         .flex_shrink_0()
@@ -177,7 +167,7 @@ pub fn detail_head(
                         }),
                 ),
         )
-        .child(digest_row)
+        .child(status_row)
         .into_any_element()
 }
 
