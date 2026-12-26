@@ -10,7 +10,6 @@ use std::sync::Arc;
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size;
 use gpui_kit::component::WindowExt as _;
@@ -21,9 +20,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, Bounds, ClickEvent, Context, DragMoveEvent, ElementId,
@@ -32,7 +30,7 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
-use forge_dispatch::studio_read::{AttemptRow, SpecCard, WORKER_SLOT_CAPACITY, WorkerCard};
+use forge_dispatch::studio_read::{AttemptRow, SpecCard, WorkerCard};
 use forge_dispatch::timeline::TimelineFilter;
 
 use crate::Studio;
@@ -56,7 +54,6 @@ use crate::pages::project::overview_data::{
     OverviewReadSource, TimelineRow, WorkerDetailView,
 };
 
-use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
@@ -65,7 +62,6 @@ use crate::studio_read::{
 };
 use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::base::text::TextViewState;
 
 /// 窄屏断点：主区宽低于该值收右栏、左树与 KPI 布局。
 const NARROW_BREAKPOINT: f32 = 1120.;
@@ -118,11 +114,10 @@ impl ActiveTab {
     }
 }
 
-/// 页内滚动锚点区块（KPI 格 1 / 5 点击定位，不换页）。
+/// 页内滚动锚点区块（KPI 格 1 点击定位，不换页）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverviewBlock {
     Decisions,
-    Active,
 }
 
 /// 概览页事件词汇表：区块回调一律上抛本枚举，页面统一分派。
@@ -143,9 +138,6 @@ pub enum OverviewEvent {
         session_id: String,
     },
     CloseWorker,
-    OpenHostItem {
-        item: String,
-    },
     ScrollTo(OverviewBlock),
     OpenTransitionDialog {
         slug: String,
@@ -185,7 +177,6 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
         | OverviewEvent::OpenBug { .. }
         | OverviewEvent::SelectWorker { .. }
         | OverviewEvent::CloseWorker
-        | OverviewEvent::OpenHostItem { .. }
         | OverviewEvent::OpenTransitionDialog { .. }
         | OverviewEvent::OpenDocSequence { .. }
         | OverviewEvent::TransitionRequested { .. }
@@ -249,18 +240,11 @@ fn action_plan(item: &DecisionItem) -> Vec<DecisionAction> {
     }
 }
 
-/// 待裁决区显示条件：有待裁决才显示（读面未就绪按无待裁决收敛）。
+/// 滚动锚点的画布子项序号：KPI 恒在第 0 位，其后是待裁决区。
 #[must_use]
-fn decisions_shown(kpi: Option<&KpiCounts>) -> bool {
-    kpi.is_some_and(|kpi| kpi.pending_decisions > 0)
-}
-
-/// 滚动锚点的画布子项序号：KPI 恒在第 0 位，其后按显示条件排。
-#[must_use]
-fn block_index(decisions: bool, block: OverviewBlock) -> usize {
+fn block_index(block: OverviewBlock) -> usize {
     match block {
         OverviewBlock::Decisions => 1,
-        OverviewBlock::Active => usize::from(decisions) + 1,
     }
 }
 
@@ -392,7 +376,7 @@ impl DecisionWriteJob {
             Self::Accept { slug, title } => match write.accept_spec(project_key, &slug) {
                 Ok(()) => DecisionWriteOutcome::Done {
                     toast: format!("已验收通过 {title}"),
-                    reload_specs: false,
+                    reload_specs: true,
                 },
                 Err(failure) => DecisionWriteOutcome::Failed {
                     action: "验收通过",
@@ -402,7 +386,7 @@ impl DecisionWriteJob {
             Self::Reject { slug, note } => match write.reject_spec(project_key, &slug, &note) {
                 Ok(()) => DecisionWriteOutcome::Done {
                     toast: format!("已打回 {slug}"),
-                    reload_specs: false,
+                    reload_specs: true,
                 },
                 Err(failure) => DecisionWriteOutcome::Failed {
                     action: "打回",
@@ -497,6 +481,7 @@ pub struct OverviewPage {
     tree: Option<Arc<forge_dispatch::studio_read::ProjectTree>>,
     /// 规格进度里程碑筛选游标（KPI 格 2 的筛选态来源）。
     spec_milestone_filter: Option<String>,
+    completed_specs_expanded: bool,
     /// 规格进度卡缓存（内核分页一页，读模型排序：未完成在前）。
     spec_cards: Vec<SpecCard>,
     spec_total: u64,
@@ -982,28 +967,6 @@ impl OverviewPage {
         }
     }
 
-    /// 分页翻页：写游标后重装配该分段当前页（工人分段为 UI 层切窗，只通知）。
-    fn set_active_page(&mut self, tab: ActiveTab, page_no: usize, cx: &mut Context<Self>) {
-        match tab {
-            ActiveTab::Workers => {
-                self.worker_pager = self.worker_pager.with_page(page_no);
-                cx.notify();
-            }
-            ActiveTab::Attempts => {
-                self.attempt_pager = self.attempt_pager.with_page(page_no);
-                self.reload_attempts(cx);
-            }
-            ActiveTab::Timeline => {
-                self.timeline_pager = self.timeline_pager.with_page(page_no);
-                self.reload_timeline(cx);
-            }
-            ActiveTab::Audit => {
-                self.audit_pager = self.audit_pager.with_page(page_no);
-                self.reload_audit(cx);
-            }
-        }
-    }
-
     /// 待裁决读面装配：`pending_decisions` 一次聚合。
     pub fn reload_decisions(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
@@ -1157,7 +1120,7 @@ impl OverviewPage {
         }
         match event {
             OverviewEvent::ScrollTo(block) => {
-                let index = block_index(decisions_shown(self.kpi.as_ref()), *block);
+                let index = block_index(*block);
                 self.canvas_scroll.scroll_to_item(index);
                 cx.notify();
             }
@@ -1206,9 +1169,6 @@ impl OverviewPage {
                 self.worker_detail = None;
                 cx.notify();
             }
-            OverviewEvent::OpenHostItem { item } => {
-                self.open_host_item_dialog(item, window, cx);
-            }
             OverviewEvent::TransitionRequested { .. }
             | OverviewEvent::OpenSpec { .. }
             | OverviewEvent::OpenRoadmap { .. }
@@ -1250,24 +1210,6 @@ impl OverviewPage {
             });
         })
         .detach();
-    }
-
-    /// 宿主条目 → 详情弹窗。
-    fn open_host_item_dialog(&self, item_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(config) = self.config.as_ref() else {
-            return;
-        };
-        let Some(item) = config.find_item(item_id) else {
-            return;
-        };
-        let markdown = if item.detail.is_empty() {
-            "暂无说明"
-        } else {
-            &item.detail
-        };
-        let markdown = cx.new(|cx| TextViewState::markdown(markdown, cx));
-        let data = crate::pages::project::dialog_data::host_item_detail_dialog(item, markdown);
-        window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
     }
 
     /// 打回 → 状态流转弹窗（awaiting_acceptance → in_progress，须填说明边）；
@@ -1443,8 +1385,8 @@ impl OverviewPage {
                 value: format!("{}/{}", kpi.running_workers, kpi.max_slots).into(),
                 tone: KpiTone::Green,
                 active: false,
-                tooltip: "点击定位到下方「进行中」区",
-                on_click: Some(dispatch(OverviewEvent::ScrollTo(OverviewBlock::Active))),
+                tooltip: "正在执行的任务数 / 并发槽位上限",
+                on_click: None,
             },
         ]
     }
@@ -1502,13 +1444,8 @@ fn bug_source_loaded(
 enum FailureFace {
     Kpi,
     Decisions,
-    Workers,
-    Attempts,
-    Timeline,
-    Audit,
     Specs,
     Bugs,
-    WorkerDetail,
 }
 
 impl FailureFace {
@@ -1516,13 +1453,8 @@ impl FailureFace {
         match self {
             Self::Kpi => "kpi",
             Self::Decisions => "decisions",
-            Self::Workers => "workers",
-            Self::Attempts => "attempts",
-            Self::Timeline => "timeline",
-            Self::Audit => "audit",
             Self::Specs => "specs",
             Self::Bugs => "bugs",
-            Self::WorkerDetail => "worker-detail",
         }
     }
 
@@ -1530,13 +1462,8 @@ impl FailureFace {
         let slot = match self {
             Self::Kpi => &mut page.kpi_failure,
             Self::Decisions => &mut page.decisions_failure,
-            Self::Workers => &mut page.workers_failure,
-            Self::Attempts => &mut page.attempts_failure,
-            Self::Timeline => &mut page.timeline_failure,
-            Self::Audit => &mut page.audit_failure,
             Self::Specs => &mut page.specs_failure,
             Self::Bugs => &mut page.bugs_failure,
-            Self::WorkerDetail => &mut page.worker_detail_failure,
         };
         *slot = None;
     }
@@ -1545,13 +1472,8 @@ impl FailureFace {
         match self {
             Self::Kpi => page.reload_overview(cx),
             Self::Decisions => page.reload_decisions(cx),
-            Self::Workers => page.reload_workers(cx),
-            Self::Attempts => page.reload_attempts(cx),
-            Self::Timeline => page.reload_timeline(cx),
-            Self::Audit => page.reload_audit(cx),
             Self::Specs => page.reload_specs(cx),
             Self::Bugs => page.reload_bugs(cx),
-            Self::WorkerDetail => page.reload_worker_detail(cx),
         }
     }
 }
@@ -1833,82 +1755,6 @@ fn decision_action_button(
         .into_any_element()
 }
 
-/// 进行中卡：卡头「进行中」+ 右侧四分段；正文 ListCap + Pager。
-/// 分段标签带动态计数（n / 槽位、尝试 n），故直接组 gpui-kit TabBar 而不走
-/// `widgets::segmented`（其入参只收静态文案）。
-fn active_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
-    let title = crate::common::labels::task_status_label("in_progress").label;
-    let head = h_flex()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .child(card_title(title))
-        .child(active_segmented(cx, page, state));
-    let body = match state.active_tab {
-        ActiveTab::Workers => worker_rows(cx, page, state),
-        ActiveTab::Attempts => attempts_rows(cx, page, state),
-        ActiveTab::Timeline => timeline_rows(cx, page, state),
-        ActiveTab::Audit => audit_rows(cx, page, state),
-    };
-    let pager_state = match state.active_tab {
-        ActiveTab::Workers => state.worker_pager,
-        ActiveTab::Attempts => state.attempt_pager,
-        ActiveTab::Timeline => state.timeline_pager,
-        ActiveTab::Audit => state.audit_pager,
-    };
-    card(
-        cx,
-        "ov-active-card",
-        head.into_any_element(),
-        false,
-        [list_cap("ov-active-list", body)]
-            .into_iter()
-            .chain(pager_bar(cx, "ov-active", &pager_state, {
-                let page = page.clone();
-                let tab = state.active_tab;
-                move |page_no: &usize, _, cx| {
-                    page.update(cx, |page, cx| page.set_active_page(tab, *page_no, cx))
-                        .ok();
-                }
-            })),
-    )
-}
-
-fn active_segmented(
-    _cx: &App,
-    page: &WeakEntity<OverviewPage>,
-    state: &OverviewPage,
-) -> AnyElement {
-    let slots = state
-        .kpi
-        .as_ref()
-        .map_or(WORKER_SLOT_CAPACITY, |kpi| kpi.max_slots);
-    let labels = [
-        format!("任务 ({}/{slots})", state.workers.len()),
-        format!("尝试 ({})", state.attempts_total),
-        "时间线".to_owned(),
-        "审计".to_owned(),
-    ];
-    let selected = state.active_tab.index();
-    let page = page.clone();
-    TabBar::new("ov-active-seg")
-        .segmented()
-        .small()
-        .children(labels.into_iter().enumerate().map(|(ix, label)| {
-            Tab::new()
-                .label(SharedString::from(label))
-                .selected(ix == selected)
-        }))
-        .on_click(move |index, _, cx| {
-            page.update(cx, |page, cx| {
-                page.set_active_tab(ActiveTab::from_index(*index), cx);
-            })
-            .ok();
-        })
-        .into_any_element()
-}
-
 /// 行右侧状态 pill 词色（运行绿、待派发琥珀、失败红、其余灰）。
 #[must_use]
 pub(crate) fn active_status_variant(status: &str) -> PillVariant {
@@ -2072,229 +1918,16 @@ fn meta_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-fn trailing_pill(cx: &App, status: &str) -> AnyElement {
-    let label = crate::common::labels::run_status_label(status);
-    pill(cx, label.variant, label.label)
-}
-
-fn trailing_time(cx: &App, at: &str) -> AnyElement {
-    div()
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_size(px(11.5))
-        .text_color(cx.theme().muted_foreground)
-        .child(crate::common::labels::time_label(at))
-        .into_any_element()
-}
-
-/// 工人行：任务标识(等宽) + 标题 / 专家 · 会话号 · 开始时间 / 状态 pill；点击发 SelectWorker。
-fn worker_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
-    if let Some(failure) = state.workers_failure.as_ref() {
-        return vec![failure_row(cx, FailureFace::Workers, failure, page)];
-    }
-    if !state.loaded.workers {
-        return vec![widgets::loading_skeleton("ov-workers-skeleton", 3)];
-    }
-    if state.workers.is_empty() {
-        // 空态：现状句 + 去路线图挑一个规格；
-        // 项目还没有路线图时无去向，只写现状句。
-        let action = state.first_roadmap.clone().map(|slug| {
-            let page = page.clone();
-            widgets::next_step_button("ov-active-to-roadmap", "去路线图挑一个规格")
-                .on_click(move |_, window, cx: &mut App| {
-                    page.update(cx, |page, cx| {
-                        page.handle_event(
-                            &OverviewEvent::OpenRoadmap { slug: slug.clone() },
-                            window,
-                            cx,
-                        );
-                    })
-                    .ok();
-                })
-                .into_any_element()
-        });
-        return vec![widgets::empty_next(
-            cx,
-            "ov-active-idle",
-            "没有进行中的工作",
-            action,
-        )];
-    }
-    let window = pager_window(&state.worker_pager);
-    let start = usize::try_from(window.offset).unwrap_or(usize::MAX);
-    let size = state.worker_pager.size;
-    state
-        .workers
-        .iter()
-        .skip(start)
-        .take(size)
-        .enumerate()
-        .map(|(ix, worker)| {
-            let event = OverviewEvent::SelectWorker {
-                session_id: worker.session_id.clone(),
-            };
-            dense_row(
-                cx,
-                format!("ov-worker-row-{}", worker.session_id),
-                [
-                    mono_text(cx, worker.task_id.clone()),
-                    strong_text(worker.task_title.clone()),
-                ],
-                meta_parts(
-                    cx,
-                    [
-                        worker.expert.clone(),
-                        worker.session_id.clone(),
-                        crate::common::labels::time_label(&worker.started_at),
-                    ],
-                ),
-                trailing_pill(cx, &worker.status),
-                Some(&event),
-                false,
-                page,
-                start + ix + 1 == state.workers.len(),
-            )
-        })
-        .collect()
-}
-
-/// 尝试行：att-id(等宽) + 任务 / 专家 · 时间 · 结果 / 状态 pill；有工人（按任务号对上
-/// 工人分段会话）才可点发 SelectWorker——尝试读面不投影会话号，不猜。
-fn attempts_rows(
-    cx: &App,
-    page: &WeakEntity<OverviewPage>,
-    state: &OverviewPage,
-) -> Vec<AnyElement> {
-    if let Some(failure) = state.attempts_failure.as_ref() {
-        return vec![failure_row(cx, FailureFace::Attempts, failure, page)];
-    }
-    if !state.loaded.attempts {
-        return vec![widgets::loading_skeleton("ov-attempts-skeleton", 3)];
-    }
-    state
-        .attempts
-        .iter()
-        .enumerate()
-        .map(|(ix, attempt)| {
-            let event = state
-                .workers
-                .iter()
-                .find(|worker| worker.task_id == attempt.task_id)
-                .map(|worker| OverviewEvent::SelectWorker {
-                    session_id: worker.session_id.clone(),
-                });
-            let task = mono_text(cx, attempt.task_id.clone());
-            dense_row(
-                cx,
-                format!("ov-attempt-row-{}", attempt.attempt_id),
-                [mono_text(cx, attempt.attempt_id.clone()), task],
-                meta_parts(
-                    cx,
-                    [
-                        attempt.expert.clone(),
-                        crate::common::labels::time_label(&attempt.created_at),
-                        attempt.result.clone(),
-                    ],
-                ),
-                trailing_pill(cx, &attempt.status),
-                event.as_ref(),
-                false,
-                page,
-                ix + 1 == state.attempts.len(),
-            )
-        })
-        .collect()
-}
-
-/// 时间线行：事件文案 / stream=…(等宽) / 右侧时间等宽。
-fn timeline_rows(
-    cx: &App,
-    page: &WeakEntity<OverviewPage>,
-    state: &OverviewPage,
-) -> Vec<AnyElement> {
-    if let Some(failure) = state.timeline_failure.as_ref() {
-        return vec![failure_row(cx, FailureFace::Timeline, failure, page)];
-    }
-    if !state.loaded.timeline {
-        return vec![widgets::loading_skeleton("ov-timeline-skeleton", 3)];
-    }
-    state
-        .timeline_rows
-        .iter()
-        .enumerate()
-        .map(|(ix, row)| {
-            dense_row(
-                cx,
-                format!("ov-timeline-row-{}", row.id),
-                [strong_text(crate::common::labels::event_label(&row.title))],
-                mono_text(cx, format!("stream={}", row.stream_label)),
-                trailing_time(cx, &row.created_at),
-                None,
-                false,
-                page,
-                ix + 1 == state.timeline_rows.len(),
-            )
-        })
-        .collect()
-}
-
-/// 审计行：动作(等宽) + 操作者（dispatch 事件行无 actor，显示 `-`）/ 对象 · 来源流 / 右侧时间。
-/// 操作者元素的 id 编码显示文本（`ov-audit-actor-{行键}-{文本}`），走查按此断言第二列。
-fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
-    if let Some(failure) = state.audit_failure.as_ref() {
-        return vec![failure_row(cx, FailureFace::Audit, failure, page)];
-    }
-    if !state.loaded.audit {
-        return vec![widgets::loading_skeleton("ov-audit-skeleton", 3)];
-    }
-    state
-        .audit_rows
-        .iter()
-        .enumerate()
-        .map(|(ix, row)| {
-            dense_row(
-                cx,
-                format!("ov-audit-row-{}", row.id),
-                [
-                    mono_text(cx, crate::common::labels::event_label(&row.kind)),
-                    audit_actor(cx, &row.id, row.actor.as_deref()),
-                ],
-                meta_parts(cx, [row.title.clone(), row.stream_label.clone()]),
-                trailing_time(cx, &row.created_at),
-                None,
-                false,
-                page,
-                ix + 1 == state.audit_rows.len(),
-            )
-        })
-        .collect()
-}
-
-/// 审计第二列：操作者显示词（词表映射，无操作者显示「未知」）。
-fn audit_actor(cx: &App, row_id: &str, actor: Option<&str>) -> AnyElement {
-    let text = crate::common::labels::actor_label(actor);
-    div()
-        .id(ElementId::Name(SharedString::from(format!(
-            "ov-audit-actor-{row_id}-{text}"
-        ))))
-        .test_support()
-        .min_w_0()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
-        .into_any_element()
-}
-
 /// 规格进度卡：卡头「规格进度」(筛选时 · 里程碑名) + 「N 份」；
 /// 行 = slug + 标题 / 出身 · 任务 · 欠账 / 迷你进度条 + AC + 状态 pill（可点弹流转）。
 fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
-    let milestone_name = state
-        .spec_cards
-        .first()
-        .and_then(|card| card.milestone_title.clone())
-        .or_else(|| state.spec_milestone_filter.clone());
+    let milestone_name = state.spec_milestone_filter.as_ref().map(|filter| {
+        state
+            .spec_cards
+            .first()
+            .and_then(|card| card.milestone_title.clone())
+            .unwrap_or_else(|| filter.clone())
+    });
     let mut head = h_flex()
         .w_full()
         .items_center()
@@ -2347,12 +1980,7 @@ fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) ->
             action,
         )]
     } else {
-        state
-            .spec_cards
-            .iter()
-            .enumerate()
-            .map(|(ix, card)| spec_row(cx, page, card, ix + 1 == state.spec_cards.len()))
-            .collect()
+        spec_rows(cx, page, state)
     };
     card(
         cx,
@@ -2369,6 +1997,76 @@ fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) ->
                 }
             })),
     )
+}
+
+fn is_completed(card: &SpecCard) -> bool {
+    spec_status_of(&card.status) == Some(SpecStatus::Completed)
+}
+
+/// 未完成规格逐行展示；已完成规格折成一行计数，点击展开 / 收起。
+fn spec_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
+    let (completed, open): (Vec<&SpecCard>, Vec<&SpecCard>) =
+        state.spec_cards.iter().partition(|card| is_completed(card));
+    let expanded = state.completed_specs_expanded;
+    let shown_completed = if expanded { completed.len() } else { 0 };
+    let total_rows = open.len() + shown_completed;
+    let mut rows: Vec<AnyElement> = open
+        .iter()
+        .enumerate()
+        .map(|(ix, card)| spec_row(cx, page, card, ix + 1 == total_rows))
+        .collect();
+    if completed.is_empty() {
+        return rows;
+    }
+    rows.push(completed_toggle_row(cx, page, completed.len(), expanded));
+    if expanded {
+        let last_ix = completed.len() - 1;
+        rows.extend(
+            completed
+                .iter()
+                .enumerate()
+                .map(|(ix, card)| spec_row(cx, page, card, ix == last_ix)),
+        );
+    }
+    rows
+}
+
+fn completed_toggle_row(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    count: usize,
+    expanded: bool,
+) -> AnyElement {
+    let page = page.clone();
+    let chevron = if expanded {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    h_flex()
+        .id("ov-spec-completed-toggle")
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(6.))
+        .py(px(7.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .text_size(px(11.5))
+        .text_color(cx.theme().muted_foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(head_surface()))
+        .child(Icon::new(chevron).size_3())
+        .child(format!("已完成 {count} 份"))
+        .on_click(move |_, _, cx: &mut App| {
+            page.update(cx, |page, cx| {
+                page.completed_specs_expanded = !page.completed_specs_expanded;
+                cx.notify();
+            })
+            .ok();
+        })
+        .into_any_element()
 }
 
 fn spec_row(cx: &App, page: &WeakEntity<OverviewPage>, card: &SpecCard, last: bool) -> AnyElement {
@@ -2406,6 +2104,12 @@ fn spec_row(cx: &App, page: &WeakEntity<OverviewPage>, card: &SpecCard, last: bo
                         .ok();
                 }),
         );
+    } else {
+        trailing = trailing.child(pill(
+            cx,
+            PillVariant::Gray,
+            format!("未知状态 {}", card.status),
+        ));
     }
     let event = OverviewEvent::OpenSpec {
         slug: card.slug.clone(),
@@ -2626,10 +2330,15 @@ fn measure_main_width(
 
 #[must_use]
 fn union_width(children: &[Bounds<Pixels>]) -> f32 {
-    children
+    let right = children
         .iter()
-        .map(|bounds| bounds.origin.x.as_f32() + bounds.size.width.as_f32())
-        .fold(0.0_f32, f32::max)
+        .map(|bounds| bounds.right().as_f32())
+        .reduce(f32::max);
+    let left = children
+        .iter()
+        .map(|bounds| bounds.left().as_f32())
+        .reduce(f32::min);
+    right.zip(left).map_or(0., |(right, left)| right - left)
 }
 
 /// Bug 详情弹窗：装配在 common::dialogs bug_dialog_data（跨入口唯一实现）。
@@ -2754,39 +2463,14 @@ impl Render for OverviewPage {
                     ))
                 },
             )
-            .child(active_card(cx, &page, self))
             .child(spec_card(cx, &page, self))
             .child(bug_card(cx, &page, self));
 
-        let inspector_content = if let Some(session_id) = self.selected_worker.as_deref() {
-            match self.worker_detail_failure.as_ref() {
-                Some(failure) => failure_row(cx, FailureFace::WorkerDetail, failure, &page),
-                None => worker_inspector(
-                    cx,
-                    &page,
-                    &expert_label_of(&self.workers, session_id),
-                    self.worker_detail.as_ref(),
-                ),
-            }
-        } else {
-            let page_for_cfg = page.clone();
-            config::project_config_panel(
-                cx,
-                self.project_name.as_deref().unwrap_or(&self.project_key),
-                self.config.as_ref(),
-                move |item_id, window, cx| {
-                    let _ = page_for_cfg.update(cx, |page, cx| {
-                        page.handle_event(
-                            &OverviewEvent::OpenHostItem {
-                                item: item_id.to_owned(),
-                            },
-                            window,
-                            cx,
-                        );
-                    });
-                },
-            )
-        };
+        let inspector_content = config::project_config_panel(
+            cx,
+            self.project_name.as_deref().unwrap_or(&self.project_key),
+            self.config.as_ref(),
+        );
         let inspector_width = self
             .studio
             .clone()
@@ -2941,6 +2625,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             first_roadmap: None,
             tree: None,
             spec_milestone_filter: None,
+            completed_specs_expanded: false,
             spec_cards: Vec::new(),
             spec_total: 0,
             spec_pager: PagerState::new(0),
@@ -2991,28 +2676,16 @@ mod tests {
     use super::{
         ActiveTab, BlockLoaded, CommitDialogHost, DecisionActionKey, DecisionInflight,
         DecisionWriteJob, DecisionWriteOutcome, LoadFailure, OverviewBlock, OverviewEvent,
-        OverviewPage, PagerState, ScrollHandle, SharedDecisionWrite, SharedReader, WriteFailure,
-        action_inflight_key, action_plan, block_index, decisions_shown, event_nav_target,
-        failure_toast, new_detail_cache,
+        OverviewPage, PagerState, ScrollHandle, SharedDecisionWrite, SharedReader, SpecCard,
+        WriteFailure, action_inflight_key, action_plan, block_index, event_nav_target,
+        failure_toast, is_completed, new_detail_cache, px, union_width,
     };
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
     use crate::pages::{NavTarget, SpecView};
-    use forge_dispatch::studio_read::OverviewSummary;
     use forge_spec::machines::SpecStatus;
     use gpui_kit::AppContext as _;
-
-    fn kpi(pending: u64) -> OverviewSummary {
-        OverviewSummary {
-            pending_decisions: pending,
-            awaiting_acceptance_specs: 0,
-            ac_met: 0,
-            ac_total: 0,
-            open_bugs: 0,
-            running_workers: 0,
-            max_slots: 4,
-        }
-    }
+    use gpui_kit::{Bounds, point, size};
 
     #[test]
     fn row_keys_map_to_nav_targets() {
@@ -3074,9 +2747,7 @@ mod tests {
                 session_id: "s".into(),
             },
             OverviewEvent::CloseWorker,
-            OverviewEvent::OpenHostItem { item: "i".into() },
             OverviewEvent::ScrollTo(OverviewBlock::Decisions),
-            OverviewEvent::ScrollTo(OverviewBlock::Active),
             OverviewEvent::OpenTransitionDialog { slug: "s".into() },
             OverviewEvent::OpenDocSequence {
                 key: "dec-1".into(),
@@ -3158,17 +2829,34 @@ mod tests {
     }
 
     #[test]
-    fn decisions_card_hides_without_pending_rows() {
-        assert!(!decisions_shown(None));
-        assert!(!decisions_shown(Some(&kpi(0))));
-        assert!(decisions_shown(Some(&kpi(2))));
+    fn union_width_excludes_leading_offset() {
+        let bounds = |x: f32, w: f32| Bounds::new(point(px(x), px(0.)), size(px(w), px(10.)));
+        assert!((union_width(&[bounds(48., 200.), bounds(248., 900.)]) - 1100.).abs() < 0.01);
+        assert!(union_width(&[]).abs() < 0.01);
     }
 
     #[test]
-    fn scroll_anchor_indices_follow_block_visibility() {
-        assert_eq!(block_index(true, OverviewBlock::Decisions), 1);
-        assert_eq!(block_index(true, OverviewBlock::Active), 2);
-        assert_eq!(block_index(false, OverviewBlock::Active), 1);
+    fn completed_spec_is_recognised_by_status_key() {
+        let card = |status: &str| SpecCard {
+            slug: "s".into(),
+            title: "t".into(),
+            status: status.into(),
+            roadmap_slug: None,
+            milestone_title: None,
+            tasks_done: 0,
+            tasks_total: 0,
+            debt_count: 0,
+            ac_met: 0,
+            ac_total: 0,
+        };
+        assert!(is_completed(&card("completed")));
+        assert!(!is_completed(&card("in_progress")));
+        assert!(!is_completed(&card("bogus")));
+    }
+
+    #[test]
+    fn scroll_anchor_index_is_below_kpi_strip() {
+        assert_eq!(block_index(OverviewBlock::Decisions), 1);
     }
 
     #[test]
@@ -3265,6 +2953,7 @@ mod tests {
             first_roadmap: None,
             tree: None,
             spec_milestone_filter: None,
+            completed_specs_expanded: false,
             spec_cards: Vec::new(),
             spec_total: 0,
             spec_pager: PagerState::new(0),
@@ -3340,7 +3029,7 @@ mod tests {
         }
         .run(&ok, "proj");
         assert!(
-            matches!(outcome, DecisionWriteOutcome::Done { toast, reload_specs: false } if toast == "已验收通过 标题"),
+            matches!(outcome, DecisionWriteOutcome::Done { toast, reload_specs: true } if toast == "已验收通过 标题"),
             "成功只走 toast 文案，不产生报告行"
         );
         let failing = FakeDecisionWrite {
