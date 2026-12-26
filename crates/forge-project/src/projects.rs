@@ -1,7 +1,30 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use crate::repos::BugStatus;
 use crate::service::{BugService, BugStatsInput};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPaths {
+    pub forge_dir: String,
+    pub worktree_dir: String,
+}
+
+pub fn project_paths(
+    conn: &Connection,
+    project_key: &str,
+) -> rusqlite::Result<Option<ProjectPaths>> {
+    conn.query_row(
+        "SELECT forge_dir, worktree_dir FROM project_projects WHERE project_key = ?1",
+        [project_key],
+        |row| {
+            Ok(ProjectPaths {
+                forge_dir: row.get(0)?,
+                worktree_dir: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CountsSource {
@@ -83,5 +106,39 @@ fn open_bug_count(service: Option<&BugService>, project_key: &str) -> (u64, Coun
             CountsSource::BugKernel,
         ),
         Err(_) => (0, CountsSource::Unavailable),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrations::{PROJECT_DOMAIN, project_migrations};
+    use forge_db::open_database;
+
+    #[test]
+    fn project_paths_returns_some_when_present_and_none_when_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = open_database(
+            &dir.path().join("project.db"),
+            PROJECT_DOMAIN,
+            &project_migrations(),
+            "2026-01-15",
+        )
+        .expect("open db");
+        conn.execute(
+            "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+             VALUES ('id-1', 'proj-a', 'Project A', '/ws/a/.forge', 0, '/ws/a-wt', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [],
+        )
+        .expect("insert project");
+
+        assert_eq!(
+            project_paths(&conn, "proj-a").expect("query proj-a"),
+            Some(ProjectPaths {
+                forge_dir: "/ws/a/.forge".to_owned(),
+                worktree_dir: "/ws/a-wt".to_owned(),
+            })
+        );
+        assert_eq!(project_paths(&conn, "absent").expect("query absent"), None);
     }
 }

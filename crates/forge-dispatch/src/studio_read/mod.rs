@@ -22,11 +22,12 @@ pub use types::{
     BugSort, BugStatsInput, CheckpointMetrics, CheckpointSnapshot, DocRef, GoalNode, HistoryRow,
     Inspector, ListBugsInput, MilestoneHead, MilestoneModuleAc, MilestoneNode, MilestoneView,
     MilestoneViewInput, MilestoneXray, ModuleAc, OverviewInput, OverviewSummary, ProjectInput,
-    ProjectStatus, ProjectTree, ProjectTreeInput, ReadError, RoadmapHead, RoadmapNode, RoadmapXray,
-    RoadmapXrayInput, SettlementCard, ShellStatus, ShellStatusInput, SpecCard, SpecCardPage,
-    SpecCardsInput, SpecDetailCard, SpecDetailHead, SpecDetailInput, SpecKpi, SpecNode,
-    SpecProgress, SpecXray, StudioReadInput, TaskCard, TaskDetailCard, TaskDetailCardInput,
-    TaskXray, TraceEvent, WorkerCard, WorkerDetail, WorkerDetailInput, XrayCounts, parse_input,
+    ProjectPaths, ProjectStatus, ProjectTree, ProjectTreeInput, ReadError, RoadmapHead,
+    RoadmapNode, RoadmapXray, RoadmapXrayInput, SettlementCard, ShellStatus, ShellStatusInput,
+    SpecCard, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailHead, SpecDetailInput,
+    SpecKpi, SpecNode, SpecProgress, SpecXray, StudioReadInput, TaskCard, TaskDetailCard,
+    TaskDetailCardInput, TaskXray, TraceEvent, WorkerCard, WorkerDetail, WorkerDetailInput,
+    XrayCounts, parse_input,
 };
 
 use std::collections::HashMap;
@@ -58,6 +59,9 @@ pub trait StudioReader {
     fn bug_stats(&self, input: &BugStatsInput) -> Result<BugStats, ReadError>;
     fn bug_list(&self, input: &ListBugsInput) -> Result<BugListPage, ReadError>;
     fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError>;
+    fn project_paths(&self, _input: &ProjectInput) -> Result<Option<ProjectPaths>, ReadError> {
+        Ok(None)
+    }
 }
 
 pub struct SqliteStudioReader {
@@ -191,6 +195,10 @@ impl StudioReader for SqliteStudioReader {
 
     fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError> {
         self.with_conn(|conn| bugs::bug_detail(conn, input))
+    }
+
+    fn project_paths(&self, input: &ProjectInput) -> Result<Option<ProjectPaths>, ReadError> {
+        self.with_conn(|conn| Ok(forge_project::project_paths(conn, &input.project_key)?))
     }
 }
 

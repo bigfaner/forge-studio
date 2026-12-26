@@ -14,7 +14,9 @@ pub use commit_detail::{ChangedFile, CommitDetail, CommitReadError, FileStatus, 
 
 pub use errors::ProjectError;
 pub use filter::{BugCard, BugListPage, ListSort};
-pub use projects::{CountsSource, ProjectCounters, ProjectSummary, list_projects};
+pub use projects::{
+    CountsSource, ProjectCounters, ProjectPaths, ProjectSummary, list_projects, project_paths,
+};
 pub use repos::{BugRevisionRow, BugRow, BugStatus, CloseKind, ProjectRow};
 pub use service::{
     BugChainContext, BugErrorTypeAggregate, BugOutcome, BugRevision, BugService, BugStats,

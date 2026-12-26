@@ -14,8 +14,8 @@ use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
 use forge_dispatch::pending::{PendingDecision, pending_decisions};
 use forge_dispatch::studio_read::{
-    BugIdInput, GetBugResponse, ReadError, ShellStatusInput, SqliteStudioReader, StudioReader,
-    TaskDetailCard, TaskDetailCardInput,
+    BugIdInput, GetBugResponse, ProjectInput, ProjectPaths, ReadError, ShellStatusInput,
+    SqliteStudioReader, StudioReader, TaskDetailCard, TaskDetailCardInput,
 };
 use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_timeline};
 use forge_infra::ports::{Clock, SystemClock, SystemRunner};
@@ -673,38 +673,36 @@ pub fn source_task_label_in(forge_root: &Path, project_key: &str, task_id: &str)
     ))
 }
 
-#[must_use]
-pub fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> PathBuf {
-    let fail = |detail: String| {
-        report_degraded(
-            stderr_diag_sink(),
-            "decision_doc_root",
-            project_key,
-            "none",
-            &detail,
-        );
-        PathBuf::new()
-    };
-    let conn = match open_forge_db(forge_root, &SystemClock) {
-        Ok(conn) => conn,
-        Err(error) => return fail(error.to_string()),
-    };
-    let guard = match conn.lock() {
-        Ok(guard) => guard,
-        Err(error) => return fail(error.to_string()),
-    };
-    let forge_dir: String = guard
-        .query_row(
-            "SELECT forge_dir FROM project_projects WHERE project_key = ?1",
-            [project_key],
-            |row| row.get(0),
-        )
-        .unwrap_or_default();
-    doc_root_of(Path::new(&forge_dir))
+fn load_project_paths(
+    forge_root: &Path,
+    project_key: &str,
+    face: &'static str,
+) -> Option<ProjectPaths> {
+    production_reader(forge_root)
+        .project_paths(&ProjectInput {
+            project_key: project_key.to_owned(),
+        })
+        .inspect_err(|error| {
+            report_degraded(
+                stderr_diag_sink(),
+                face,
+                project_key,
+                error.code(),
+                &error.to_string(),
+            );
+        })
+        .ok()
+        .flatten()
 }
 
-/// 提交详情读取装配缝：项目行 `forge_dir` 父目录（工作区根）+ `worktree_dir` + `SystemRunner`。
-/// 行缺席或读失败时返回空根与无台账列，交由读面 typed 错误收敛。
+#[must_use]
+pub fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> PathBuf {
+    let Some(paths) = load_project_paths(forge_root, project_key, "decision_doc_root") else {
+        return PathBuf::new();
+    };
+    doc_root_of(Path::new(&paths.forge_dir))
+}
+
 #[must_use]
 pub fn commit_read_deps(project_key: &str) -> CommitReadDeps {
     commit_read_deps_in(&crate::catalog::forge_home(), project_key)
@@ -712,40 +710,17 @@ pub fn commit_read_deps(project_key: &str) -> CommitReadDeps {
 
 #[must_use]
 pub fn commit_read_deps_in(forge_root: &Path, project_key: &str) -> CommitReadDeps {
-    let fail = |detail: String| {
-        report_degraded(
-            stderr_diag_sink(),
-            "commit_read_deps",
-            project_key,
-            "none",
-            &detail,
-        );
-        CommitReadDeps {
+    let Some(paths) = load_project_paths(forge_root, project_key, "commit_read_deps") else {
+        return CommitReadDeps {
             runner: Arc::new(SystemRunner),
             project_root: PathBuf::new(),
             ledger_worktree: None,
-        }
+        };
     };
-    let conn = match open_forge_db(forge_root, &SystemClock) {
-        Ok(conn) => conn,
-        Err(error) => return fail(error.to_string()),
-    };
-    let guard = match conn.lock() {
-        Ok(guard) => guard,
-        Err(error) => return fail(error.to_string()),
-    };
-    let row = guard
-        .query_row(
-            "SELECT forge_dir, worktree_dir FROM project_projects WHERE project_key = ?1",
-            [project_key],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .unwrap_or_default();
-    let (forge_dir, worktree) = row;
     CommitReadDeps {
         runner: Arc::new(SystemRunner),
-        project_root: doc_root_of(Path::new(&forge_dir)),
-        ledger_worktree: (!worktree.is_empty()).then_some(worktree),
+        project_root: doc_root_of(Path::new(&paths.forge_dir)),
+        ledger_worktree: (!paths.worktree_dir.is_empty()).then_some(paths.worktree_dir),
     }
 }
 
@@ -1725,6 +1700,39 @@ mod tests {
             PathBuf::new(),
             "项目缺席收敛空根，不回退全局目录"
         );
+    }
+
+    #[test]
+    fn commit_read_deps_reads_paths_from_project_row_and_returns_empty_when_absent() {
+        let root = tempfile::tempdir().expect("临时根");
+        let workspace = root.path().join("ws");
+        let forge_dir = workspace.join(".forge");
+        let worktree = root.path().join("wt");
+        open_forge_db(root.path(), &TestClock)
+            .expect("建库")
+            .lock()
+            .expect("连接锁")
+            .execute(
+                "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+                 VALUES (?1, ?1, '项目', ?2, 0, ?3, 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                [
+                    "proj-a",
+                    forge_dir.to_string_lossy().as_ref(),
+                    worktree.to_string_lossy().as_ref(),
+                ],
+            )
+            .expect("预置项目行");
+
+        let deps = commit_read_deps_in(root.path(), "proj-a");
+        assert_eq!(deps.project_root, workspace);
+        assert_eq!(
+            deps.ledger_worktree,
+            Some(worktree.to_string_lossy().into_owned())
+        );
+
+        let absent = commit_read_deps_in(root.path(), "absent");
+        assert_eq!(absent.project_root, PathBuf::new());
+        assert_eq!(absent.ledger_worktree, None);
     }
 
     #[test]

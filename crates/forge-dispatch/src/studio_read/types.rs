@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::error::Category;
 
+pub use forge_project::ProjectPaths;
 pub type HistoryRow = forge_spec::service::ProjectTransitionRow;
 
 /// 首页 Bug 卡的本地投影：字段镜像 bug 台账 `BugRow` 全量，
