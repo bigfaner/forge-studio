@@ -1,0 +1,28 @@
+id: forge-ui-std-fs-read-allowlist
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/catalog.rs"
+  - "crates/forge-ui/src/studio_read.rs"
+  - "crates/forge-ui/src/**/tests.rs"
+  - "crates/forge-ui/src/tests/**"
+message: "forge-ui 非测试源码的 std::fs 读只允许出现在 catalog.rs 与 studio_read.rs"
+note: |
+  修复：文件与目录读取收敛到 studio_read.rs（经 StudioReader 暴露）或 catalog.rs（能力目录扫描），或归入内核服务读面。
+  本规则拦截 std::fs / fs 的读操作（read / read_to_string / read_dir / read_link / metadata / symlink_metadata / canonicalize / exists / File::open / OpenOptions::new）及对应 use 引入；内联 #[cfg(test)] mod tests 豁免。
+  已知漏报面：通过别名引入 std::fs（如 use std::fs as myfs）或仅用 Path::exists/is_file 的存在性探测，靠 review 兜底。
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '^(?:std::)?fs::(?:read(?:_to_string|_dir|_link)?|metadata|symlink_metadata|canonicalize|exists|File::open|OpenOptions::new)$'
+    - kind: use_declaration
+      regex: '^use\s+std::fs::.*?\b(?:read(?:_to_string|_dir|_link)?|metadata|symlink_metadata|canonicalize|exists|File|OpenOptions)\b'
+  not:
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        stopBy: neighbor
+        regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'

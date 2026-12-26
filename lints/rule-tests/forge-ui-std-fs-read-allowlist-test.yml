@@ -1,0 +1,45 @@
+id: forge-ui-std-fs-read-allowlist
+valid:
+  - |
+    fn ok(reader: &dyn StudioReader, path: &std::path::Path) {
+        let _ = path.file_name();
+        let _ = reader.shell_status(&input);
+    }
+  - |
+    fn ok_write(path: &std::path::Path, bytes: &[u8]) {
+        let _ = std::fs::write(path, bytes);
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        use std::fs;
+        fn fixture(path: &std::path::Path) {
+            let _ = std::fs::read_to_string(path);
+            let _ = fs::read_dir(path);
+        }
+    }
+invalid:
+  - |
+    fn bad_read(path: &std::path::Path) {
+        let _ = std::fs::read_to_string(path);
+    }
+  - |
+    fn bad_read_bytes(path: &std::path::Path) {
+        let _ = std::fs::read(path);
+    }
+  - |
+    fn bad_read_dir(path: &std::path::Path) {
+        let _ = fs::read_dir(path);
+    }
+  - |
+    fn bad_metadata(path: &std::path::Path) {
+        let _ = std::fs::metadata(path);
+    }
+  - |
+    fn bad_open(path: &std::path::Path) {
+        let _ = std::fs::File::open(path);
+    }
+  - |
+    use std::fs::read_to_string;
+  - |
+    use std::fs::{self, metadata};

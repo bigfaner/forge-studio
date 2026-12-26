@@ -1,0 +1,45 @@
+id: forge-ui-no-sql-strings
+valid:
+  - |
+    fn ok() -> &'static str {
+        "Select a file or Update settings or Delete item"
+    }
+  - |
+    fn ok_query_via_reader(reader: &dyn StudioReader) {
+        let _ = reader.project_paths("demo");
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        const TEST_SQL: &str = "SELECT id FROM projects WHERE key = ?1";
+        fn fixture() {
+            let _ = "DELETE FROM task_tasks WHERE id = '1'";
+        }
+    }
+invalid:
+  - |
+    const BAD_SQL: &str = "SELECT forge_dir, worktree_dir FROM projects WHERE key = ?1";
+  - |
+    fn bad_raw() -> &'static str {
+        r#"
+        SELECT id, title
+        FROM specs
+        ORDER BY seq ASC
+        "#
+    }
+  - |
+    fn bad_insert() {
+        let _ = "INSERT INTO projects (key, name) VALUES (?1, ?2)";
+    }
+  - |
+    fn bad_update() {
+        let _ = "UPDATE specs SET status = 'approved' WHERE slug = ?1";
+    }
+  - |
+    fn bad_delete() {
+        let _ = "DELETE FROM bugs WHERE id = ?1";
+    }
+  - |
+    fn bad_pragma() {
+        let _ = "PRAGMA journal_mode = WAL";
+    }

@@ -1,0 +1,26 @@
+id: forge-ui-no-sql-strings
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/**/tests.rs"
+  - "crates/forge-ui/src/tests/**"
+message: "forge-ui 非测试源码禁止出现 SQL 字符串字面量；所有数据库读面一律归内核并经 StudioReader / service 暴露"
+note: |
+  修复：将 SQL 查询移入内核（forge-project / forge-spec / forge-dispatch）并在 StudioReader 或 service 暴露只读方法。
+  本规则匹配 string_literal 与 raw_string_literal 中的 SQL 语句结构（SELECT...FROM / INSERT INTO / UPDATE...SET / DELETE FROM / CREATE|ALTER|DROP TABLE|INDEX|VIEW|TRIGGER / PRAGMA / REPLACE INTO / WITH...AS (），避免误伤 UI 英文单词。
+  已知漏报面：经 format! 或 concat! 分段拼接使关键字不连贯的 SQL 片段，靠 review 兜底。
+rule:
+  all:
+    - any:
+        - kind: string_literal
+        - kind: raw_string_literal
+    - regex: '(?is)\b(?:SELECT\s+[\s\S]+?\bFROM|INSERT\s+INTO|UPDATE\s+[a-zA-Z_][a-zA-Z0-9_]*\s+SET|DELETE\s+FROM|CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)|ALTER\s+TABLE|DROP\s+(?:TABLE|INDEX|VIEW|TRIGGER)|PRAGMA\s+[a-zA-Z_][a-zA-Z0-9_]*|REPLACE\s+INTO|WITH\s+[a-zA-Z_][a-zA-Z0-9_]*\s+AS\s*\()\b'
+  not:
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        stopBy: neighbor
+        regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
