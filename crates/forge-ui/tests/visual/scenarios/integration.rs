@@ -322,6 +322,23 @@ fn failure_and_success_toasts_scenario() -> Scenario {
     scenario("integration-install-failure-toast", steps)
 }
 
+fn unlock_skill_file() {
+    *HELD_LOCK.lock().expect("锁槽") = None;
+    #[cfg(not(windows))]
+    {
+        let dir = locked_skill_file().parent().expect("有父目录").to_path_buf();
+        let mut perm = std::fs::metadata(&dir).expect("取父目录元数据").permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            perm.set_mode(perm.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&dir, perm).expect("恢复父目录权限");
+    }
+}
+
 /// 卸载失败/成功：锁住落点文件制造卸载失败 toast，解除后重试得到成功 toast。
 fn uninstall_toasts_scenario() -> Scenario {
     let mut steps = badge_fixture_steps(PageId::Integration);
@@ -372,16 +389,7 @@ fn uninstall_toasts_scenario() -> Scenario {
     ]);
     steps.push(Step::Act {
         describe: "解除落点锁定",
-        action: Box::new(|_, _, _| {
-            *HELD_LOCK.lock().expect("锁槽") = None;
-            #[cfg(not(windows))]
-            {
-                let dir = locked_skill_file().parent().expect("有父目录").to_path_buf();
-                let mut perm = std::fs::metadata(&dir).expect("取父目录元数据").permissions();
-                perm.set_readonly(false);
-                std::fs::set_permissions(&dir, perm).expect("恢复父目录权限");
-            }
-        }),
+        action: Box::new(|_, _, _| unlock_skill_file()),
     });
     steps.extend([
         Step::Act {
