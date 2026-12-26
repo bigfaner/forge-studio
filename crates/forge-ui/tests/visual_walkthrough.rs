@@ -144,6 +144,39 @@ fn reject_debug_walkthrough() {
 #[cfg(not(debug_assertions))]
 fn reject_debug_walkthrough() {}
 
+/// 仓库源码树隔离哨兵：走查不得在仓库源码树落任何安装产物。
+/// 起跑记 crates/ 下未跟踪清单，收尾对差集——有新增即并入 failures.md 判红。
+fn capture_source_tree_untracked() -> std::collections::BTreeSet<String> {
+    use std::collections::BTreeSet;
+    let Some(repo) = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+    else {
+        return BTreeSet::new();
+    };
+    let Ok(output) = std::process::Command::new("git")
+        .args([
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            "crates",
+        ])
+        .current_dir(repo)
+        .output()
+    else {
+        return BTreeSet::new();
+    };
+    if !output.status.success() {
+        return BTreeSet::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("?? "))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[expect(
     clippy::exit,
     clippy::print_stderr,
@@ -193,6 +226,7 @@ fn main() {
     let executed: Vec<&'static str> = scenarios.iter().map(|scenario| scenario.name).collect();
     let out = harness::output_dir();
     let run_started = std::time::SystemTime::now();
+    let untracked_before = capture_source_tree_untracked();
     harness::write_index(&out, &scenarios);
 
     gpui_kit::application()
@@ -214,6 +248,16 @@ fn main() {
                     harness::health_check(&out, &all, &executed, &failed, Some(run_started))
                 {
                     failures.push(("harness-health".to_owned(), message));
+                }
+                let leaked: Vec<String> = capture_source_tree_untracked()
+                    .into_iter()
+                    .filter(|path| !untracked_before.contains(path))
+                    .collect();
+                if !leaked.is_empty() {
+                    failures.push((
+                        "source-tree-sentinel".to_owned(),
+                        format!("走查在仓库源码树新增未跟踪文件（安装产物泄漏）：{leaked:?}"),
+                    ));
                 }
                 harness::write_failures(&out, &failures);
                 cx.update(|cx| cx.quit());

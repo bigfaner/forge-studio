@@ -62,7 +62,6 @@ pub struct RunOutcome {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallEnv {
     pub home_root: PathBuf,
-    pub project_root: PathBuf,
     pub base_dir: PathBuf,
     pub path_entries: Vec<PathBuf>,
 }
@@ -72,7 +71,6 @@ impl InstallEnv {
     pub fn collect() -> Self {
         Self {
             home_root: user_root(env_var),
-            project_root: std::env::current_dir().unwrap_or_default(),
             base_dir: std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
@@ -688,15 +686,16 @@ impl IntegrationPage {
         key.and_then(|key| self.projects.iter().find(|row| row.key == key).cloned())
     }
 
-    /// 对话框所选项目 key → 项目根；无 key 或清单未命中时回落当前项目根，再回落用户根。
-    fn install_root(&self, pick: &catalog::InstallTargetPick) -> PathBuf {
+    /// 对话框所选项目 key → 项目根；无 key、清单未命中或夹具项目行路径为空
+    /// 时不给根——项目级安装 fail-closed，绝不回落 cwd / 其他写径。
+    fn install_root(&self, pick: &catalog::InstallTargetPick) -> Option<PathBuf> {
         match pick.scope {
-            Scope::User => self.env.home_root.clone(),
+            Scope::User => Some(self.env.home_root.clone()),
             Scope::Project => self
                 .project_row(pick.project_key.as_deref())
                 .map(|row| PathBuf::from(row.path))
                 .or_else(|| self.project_root.clone())
-                .unwrap_or_else(|| self.env.home_root.clone()),
+                .filter(|root| !root.as_os_str().is_empty()),
         }
     }
 
@@ -752,7 +751,10 @@ impl IntegrationPage {
             let Some(pick) = page_read.state.target.clone() else {
                 return dialog.w(px(660.)).title("").child(v_flex());
             };
-            let has_project = page_read.project_root.is_some();
+            let has_project = page_read
+                .project_root
+                .as_deref()
+                .is_some_and(|root| !root.as_os_str().is_empty());
             let root = page_read.install_root(&pick);
             let project_name = page_read.install_project_name(&pick);
             let ok_label = if uninstall {
@@ -806,21 +808,29 @@ impl IntegrationPage {
                     &page_read.project_select.clone(),
                     "integration-project-select",
                 ));
+                if root.is_none() {
+                    // 夹具/登记项目无根：项目级安装 fail-closed，绝不回落 cwd。
+                    body = body.child(widgets::warning_alert(
+                        "integration-no-project-root",
+                        "该项目没有工作目录根：请先为项目绑定工作目录，或改选用户级",
+                    ));
+                }
             }
-            let rows: Vec<(String, PathBuf)> = match agent_ix {
-                Some(ix) => vec![
+            let rows: Vec<(String, PathBuf)> = match agent_ix.zip(root.as_ref()) {
+                Some((ix, root)) => vec![
                     (
                         format!("{display} 技能"),
-                        catalog::install_target_path(CapabilityKind::Skill, ix, pick.scope, &root),
+                        catalog::install_target_path(CapabilityKind::Skill, ix, pick.scope, root),
                     ),
                     (
                         format!("{display} 专家"),
-                        catalog::install_target_path(CapabilityKind::Expert, ix, pick.scope, &root),
+                        catalog::install_target_path(CapabilityKind::Expert, ix, pick.scope, root),
                     ),
                 ],
                 None => Vec::new(),
             };
             body = body.child(widgets::target_path_rows(cx, "integration-targets", &rows));
+            let ok_enabled = pick.scope == Scope::User || root.is_some();
             let page_ok = page.clone();
             dialog
                 .w(px(660.))
@@ -830,18 +840,22 @@ impl IntegrationPage {
                     "dialog-cancel",
                     ok_id,
                     ok_label,
-                    Button::primary,
-                    move |_, _, cx| {
+                    move |button| button.primary().disabled(!ok_enabled),
+                    move |_, window, cx| {
                         page_ok
-                            .update(cx, |page, cx| page.begin_run(agent_ix, uninstall, cx))
+                            .update(cx, |page, cx| {
+                                page.begin_run(agent_ix, uninstall, window, cx);
+                            })
                             .ok();
                     },
                 ))
                 .on_ok({
                     let page = page.clone();
-                    move |_, _, cx| {
-                        page.update(cx, |page, cx| page.begin_run(agent_ix, uninstall, cx))
-                            .ok();
+                    move |_, window, cx| {
+                        page.update(cx, |page, cx| {
+                            page.begin_run(agent_ix, uninstall, window, cx);
+                        })
+                        .ok();
                         true
                     }
                 })
@@ -860,7 +874,13 @@ impl IntegrationPage {
         cx.notify();
     }
 
-    fn begin_run(&mut self, agent_ix: Option<usize>, uninstall: bool, cx: &mut Context<Self>) {
+    fn begin_run(
+        &mut self,
+        agent_ix: Option<usize>,
+        uninstall: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(agent_ix) = agent_ix else {
             return;
         };
@@ -870,7 +890,14 @@ impl IntegrationPage {
         let scope = pick.scope;
         let target_key = pick.project_key.clone();
         let target_name = self.install_project_name(&pick);
-        let root = self.install_root(&pick);
+        let Some(root) = self.install_root(&pick) else {
+            // fail-closed：项目无根不落任何写径。
+            window.push_notification(
+                Notification::error("该项目没有工作目录根，项目级安装未执行"),
+                cx,
+            );
+            return;
+        };
         self.state = self
             .state
             .clone()
@@ -1333,7 +1360,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            project_root: project.path().to_path_buf(),
             base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };
@@ -1370,7 +1396,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            project_root: project.path().to_path_buf(),
             base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };
@@ -1422,7 +1447,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            project_root: project.path().to_path_buf(),
             base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };
@@ -1469,7 +1493,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            project_root: project.path().to_path_buf(),
             base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };

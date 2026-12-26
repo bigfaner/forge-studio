@@ -3,7 +3,7 @@
 //! 点击切换后面包屑回概览、已挂载视图清空（ui-usage §2.2）。
 
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -72,8 +72,12 @@ fn seed_project_workspace(forge_root: &Path, project_id: &str, ws_path: &str) {
 
 const PROJ_ALPHA: &str = "walk-proj-alpha";
 const PROJ_BETA: &str = "walk-proj-beta";
-/// alpha 的主工作区路径（弹层次行断言锚）。
-const ALPHA_WORKDIR: &str = "\\\\wsl\\walkthrough\\proj-alpha";
+
+/// alpha 的主工作区路径（弹层次行断言锚）：一律带临时根——UNC 等慢根会让
+/// 项目级能力扫描超 2s settle 上限。
+fn alpha_workdir() -> PathBuf {
+    catalog::forge_home().join("walkthrough-proj-alpha")
+}
 
 /// 经内核写径预置两枚项目：alpha 一枚待验收 spec（琥珀 pill，待裁决 +1），
 /// beta 一枚开放 bug（红 pill，不入徽标和）。
@@ -82,7 +86,7 @@ fn seed_projects() {
     for (key, title) in [(PROJ_ALPHA, "壳走查项目甲"), (PROJ_BETA, "壳走查项目乙")] {
         crate::project_seed::seed_project_row(&home, key, key, title);
     }
-    seed_project_workspace(&home, PROJ_ALPHA, ALPHA_WORKDIR);
+    seed_project_workspace(&home, PROJ_ALPHA, &alpha_workdir().to_string_lossy());
     let conn = open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     // 批内幂等：已预置过即整组跳过（避免 DuplicateSlug 与重复 bug）。
@@ -189,7 +193,8 @@ fn painted_text(window: &gpui_kit::Window, row_id: &str, expected: &str) -> Opti
 
 /// 弹层行两行显示：首行 = 项目名称、次行 = 工作目录路径（读窗口真实绘制文本）。
 fn expect_pop_row_two_lines() -> Step {
-    Step::ExpectState(Box::new(|studio, window, _| {
+    let expected_path = alpha_workdir().to_string_lossy().into_owned();
+    Step::ExpectState(Box::new(move |studio, window, _| {
         let alpha = studio
             .projects()
             .iter()
@@ -202,7 +207,7 @@ fn expect_pop_row_two_lines() -> Step {
         };
         let name_text = painted_text(window, &format!("proj-row-{PROJ_ALPHA}"), &name)
             .expect("弹层首行应绘制项目名称");
-        let path_text = painted_text(window, &format!("proj-path-{PROJ_ALPHA}"), ALPHA_WORKDIR)
+        let path_text = painted_text(window, &format!("proj-path-{PROJ_ALPHA}"), &expected_path)
             .expect("弹层次行应绘制工作目录路径");
         assert!(
             path_text.bounds().top() > name_text.bounds().top(),

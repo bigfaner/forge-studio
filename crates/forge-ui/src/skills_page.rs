@@ -1028,6 +1028,31 @@ impl SkillsPage {
         .detach();
     }
 
+    /// 写径完成后的失效重读：busy 保持到重扫落地才清（导入完成 ≠ 列表含新条目）。
+    fn reload_scan_holding_busy(&mut self, cx: &mut Context<Self>) {
+        let project_root = self.project_root.clone();
+        cx.spawn(async move |page, cx| {
+            let scan = cx
+                .background_spawn(async move {
+                    catalog::scan_two_level(CapabilityKind::Skill, project_root.as_deref())
+                })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.scan = match scan {
+                    Ok(entries) => catalog::TwoLevelSnapshot::Ready(entries),
+                    Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
+                };
+                page.apply_pending_selection();
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::SetBusy(false), &page.scan_entries());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 快照就绪后应用装配种子：种子选中项优先；无种子且尚无选中（装配期
     /// 条目未在场）时补默认首个——不整体重建状态，不冲掉 Loading 期用户操作。
     fn apply_pending_selection(&mut self) {
@@ -1151,15 +1176,16 @@ impl SkillsPage {
         key.and_then(|key| self.projects.iter().find(|row| row.key == key))
     }
 
-    /// 安装对话框所选落点 → 写径目标（项目级取所选项目的 path 为项目根）。
-    fn install_write_target(&self, pick: &InstallPick) -> WriteTarget {
+    /// 安装对话框所选落点 → 写径目标（项目级取所选项目的 path 为项目根）；
+    /// 项目级无有效根时给 None——不回落用户根，不落任何写径。
+    fn install_write_target(&self, pick: &InstallPick) -> Option<WriteTarget> {
         let project_row = self.project_row(pick.target.project_key.as_deref());
         let root = match pick.target.scope {
             forge_agents::Scope::User => catalog::user_root(),
             forge_agents::Scope::Project => project_row
                 .map(|row| PathBuf::from(&row.path))
                 .or_else(|| self.project_root.clone())
-                .unwrap_or_else(catalog::user_root),
+                .filter(|root| !root.as_os_str().is_empty())?,
         };
         let (project_name, project_key) = match pick.target.scope {
             forge_agents::Scope::User => (None, None),
@@ -1173,14 +1199,13 @@ impl SkillsPage {
                 ),
             ),
         };
-        WriteTarget {
+        Some(WriteTarget {
             scope: pick.target.scope,
             root,
             project_name,
             project_key,
-        }
+        })
     }
-
     #[must_use]
     pub fn note_panel_visible(&self) -> bool {
         note_panel_visible(self.state.view, &self.note_fields(&self.user_entries()))
@@ -1587,7 +1612,10 @@ impl SkillsPage {
         let page = cx.entity().downgrade();
         let agents = catalog::agent_display_names();
         let border = cx.theme().border;
-        let has_project = self.project_root.is_some();
+        let has_project = self
+            .project_root
+            .as_deref()
+            .is_some_and(|root| !root.as_os_str().is_empty());
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
             let Some(pick) = page
                 .upgrade()
@@ -1682,24 +1710,32 @@ impl SkillsPage {
                         forge_agents::Scope::Project => {
                             install_project_root(&page, pick.target.project_key.as_deref(), cx)
                         }
-                        forge_agents::Scope::User => catalog::user_root(),
+                        forge_agents::Scope::User => Some(catalog::user_root()),
                     };
-                    let rows: Vec<(String, PathBuf)> = pick
-                        .selected
-                        .iter()
-                        .filter_map(|&ix| agents.get(ix).map(|&agent| (ix, agent)))
-                        .map(|(ix, agent)| {
-                            (
-                                agent.to_string(),
-                                catalog::install_target_path(
-                                    CapabilityKind::Skill,
-                                    ix,
-                                    pick.target.scope,
-                                    &root,
-                                ),
-                            )
-                        })
-                        .collect();
+                    if pick.target.scope == forge_agents::Scope::Project && root.is_none() {
+                        // 项目无根：项目级安装 fail-closed，绝不回落用户根/cwd。
+                        body = body.child(widgets::warning_alert(
+                            "skill-install-no-project-root",
+                            "该项目没有工作目录根：请先为项目绑定工作目录，或改选用户级",
+                        ));
+                    }
+                    let rows: Vec<(String, PathBuf)> = root.as_ref().map_or(Vec::new(), |root| {
+                        pick.selected
+                            .iter()
+                            .filter_map(|&ix| agents.get(ix).map(|&agent| (ix, agent)))
+                            .map(|(ix, agent)| {
+                                (
+                                    agent.to_string(),
+                                    catalog::install_target_path(
+                                        CapabilityKind::Skill,
+                                        ix,
+                                        pick.target.scope,
+                                        root,
+                                    ),
+                                )
+                            })
+                            .collect()
+                    });
                     body = body.child(widgets::target_path_rows(
                         cx,
                         "skill-install-targets",
@@ -1725,6 +1761,9 @@ impl SkillsPage {
                     cx,
                 ));
             }
+            // 项目级落点必须解析出有效项目根，否则确认禁用（fail-closed）。
+            let ok_enabled = pick.target.scope == forge_agents::Scope::User
+                || install_project_root(&page, pick.target.project_key.as_deref(), cx).is_some();
             dialog
                 .w(px(560.))
                 .title(title)
@@ -1737,7 +1776,7 @@ impl SkillsPage {
                         button
                             .primary()
                             .label(label.clone())
-                            .disabled(!enabled || selected_count == 0)
+                            .disabled(!enabled || selected_count == 0 || !ok_enabled)
                     },
                     {
                         let page = page.clone();
@@ -1770,7 +1809,10 @@ impl SkillsPage {
         let Some(pick) = self.state.install_pick.clone() else {
             return;
         };
-        let target = self.install_write_target(&pick);
+        // 项目级无有效根：fail-closed 不落写径（对话框已禁用确认，此为兜底）。
+        let Some(target) = self.install_write_target(&pick) else {
+            return;
+        };
         let agents = pick.selected.into_iter().collect();
         let job = match pick.mode {
             PickMode::Install => {
@@ -1874,6 +1916,10 @@ impl SkillsPage {
         widgets::open_import_dialog(&options, state, on_confirm, window, cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "导入回流域按对话框/直调两态就地收口，拆出只换地方堆参数"
+    )]
     pub fn run_import(
         &mut self,
         spec: widgets::ImportSpec,
@@ -1899,30 +1945,38 @@ impl SkillsPage {
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
-                page.state = page
-                    .state
-                    .clone()
-                    .apply(SkillsEvent::SetBusy(false), &page.user_entries());
-                let Some(dialog) = dialog else {
-                    return;
-                };
-                let attempted = dialog.read(cx).preview_name();
+                let attempted = dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.read(cx).preview_name());
                 match outcome {
                     Ok(imported) => {
-                        window.close_dialog(cx);
-                        page.import_dialog = None;
+                        if dialog.is_some() {
+                            window.close_dialog(cx);
+                            page.import_dialog = None;
+                        }
                         window.push_notification(
                             Notification::success(format!("已导入技能 {}", imported.name)),
                             cx,
                         );
+                        // busy 保持到失效重读落地：导入完成 ≠ 列表含新条目。
+                        page.reload_scan_holding_busy(cx);
                     }
-                    Err(error) => dialog.update(cx, |dialog, cx| {
-                        dialog.set_busy(false, cx);
-                        dialog.set_error(
-                            Some(catalog::import::error_message(&error, attempted.as_deref())),
-                            cx,
-                        );
-                    }),
+                    Err(error) => {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(SkillsEvent::SetBusy(false), &page.user_entries());
+                        if let Some(dialog) = &dialog {
+                            let attempted = attempted.as_deref();
+                            dialog.update(cx, |dialog, cx| {
+                                dialog.set_busy(false, cx);
+                                dialog.set_error(
+                                    Some(catalog::import::error_message(&error, attempted)),
+                                    cx,
+                                );
+                            });
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -2792,7 +2846,7 @@ fn install_project_root(
     page: &gpui_kit::WeakEntity<SkillsPage>,
     key: Option<&str>,
     cx: &App,
-) -> PathBuf {
+) -> Option<PathBuf> {
     page.upgrade()
         .and_then(|page| {
             let page = page.read(cx);
@@ -2800,7 +2854,7 @@ fn install_project_root(
                 .map(|row| PathBuf::from(&row.path))
                 .or_else(|| page.project_root.clone())
         })
-        .unwrap_or_else(catalog::user_root)
+        .filter(|root| !root.as_os_str().is_empty())
 }
 
 fn perform_write(job: &WriteJob, home: &Path, user_root: &Path) -> WriteOutcome {

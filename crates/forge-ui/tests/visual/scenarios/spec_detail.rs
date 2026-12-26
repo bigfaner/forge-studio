@@ -4392,6 +4392,31 @@ fn doc_folder_toast_scenario() -> Scenario {
                 settle_when("打开文件夹 toast 回流", |_, window, _| {
                     !window.find_all(eid("notification")).is_empty()
                 }),
+                // toast 入场动画（自锚点下方滑入）期间 bounds 未达静止位——
+                // 先收敛到稳态再断言视口钳制，不在动画帧采样。
+                {
+                    let last: &'static std::sync::Mutex<Option<(f32, f32)>> =
+                        Box::leak(Box::new(std::sync::Mutex::new(None)));
+                    settle_when("toast 定位收敛（bounds 与上一帧一致）", move |_, window, _| {
+                        let current = window
+                            .find_all(eid("notification"))
+                            .first()
+                            .map(|note| {
+                                let b = note.bounds();
+                                (
+                                    b.origin.y.as_f32(),
+                                    b.origin.y.as_f32() + b.size.height.as_f32(),
+                                )
+                            });
+                        let Some(current) = current else {
+                            return false;
+                        };
+                        let mut last = last.lock().expect("toast bounds 互斥锁");
+                        let settled = *last == Some(current);
+                        *last = Some(current);
+                        settled
+                    })
+                },
                 Step::ExpectState(Box::new(|_, window, _| {
                     let notifications = window.find_all(eid("notification"));
                     assert_eq!(

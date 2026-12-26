@@ -103,6 +103,9 @@ pub fn apply_studio_theme(cx: &mut App) {
         theme.apply_config(&config);
         // 用户裁决 2026-12-25：toast 落右下角不盖详情头动作区；堆叠间距由 gpui-kit ToastStack 实测驱动。
         theme.notification.placement = Anchor::BottomRight;
+        // 底边距让出状态栏高度：toast 静止时不盖状态栏。
+        theme.notification.margins.bottom =
+            px(crate::shell::STATUS_BAR_HEIGHT) + theme.notification.margins.bottom;
     });
 }
 
@@ -295,8 +298,71 @@ mod theme_hex_guard {
                     PlacementAnchor::BottomRight,
                     "toast 应落右下角，不得盖页面动作区（用户裁决 2026-12-25）"
                 );
+                assert!(
+                    theme.notification.margins.bottom.as_f32() >= crate::shell::STATUS_BAR_HEIGHT,
+                    "toast 底边距应让出状态栏高度"
+                );
             });
         });
+    }
+
+    struct ToastProbe;
+
+    impl gpui_kit::Render for ToastProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{InteractiveElement as _, Styled as _};
+            gpui_kit::div().id("toast-probe").size_full()
+        }
+    }
+
+    /// toast 静止时完整落在视口内且不盖状态栏（把走查场景的视口断言集成化：
+    /// 入场动画走完后采样，钳制语义由 theme margins 承担）。
+    #[gpui_kit::test]
+    fn toast_rests_inside_viewport_above_status_bar(cx: &mut gpui_kit::TestAppContext) {
+        use std::time::Duration;
+
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::component::notification::Notification;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::apply_studio_theme(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|_| ToastProbe);
+            Root::new(view, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.push_notification(Notification::success("视口钳制走查"), cx);
+        })
+        .expect("推 toast");
+        cx.executor().advance_clock(Duration::from_millis(700));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let bounds = window
+                .find(gpui_kit::ElementId::from("notification"))
+                .bounds();
+            let viewport = window.viewport_size();
+            let top = bounds.origin.y.as_f32();
+            let bottom = top + bounds.size.height.as_f32();
+            assert!(top >= 0., "toast bounds.top 应 ≥ 0，实际 {bounds:?}");
+            assert!(
+                bottom <= viewport.height.as_f32(),
+                "toast 应完整落在视口内，实际 {bounds:?} viewport {viewport:?}"
+            );
+            assert!(
+                bottom <= viewport.height.as_f32() - crate::shell::STATUS_BAR_HEIGHT,
+                "toast 底边不得盖状态栏，实际 {bounds:?} viewport {viewport:?}"
+            );
+        })
+        .expect("断言 toast bounds");
     }
 
     #[test]

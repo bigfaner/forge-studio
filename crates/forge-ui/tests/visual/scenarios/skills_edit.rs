@@ -2,7 +2,9 @@
 
 use super::support::{
     assert_preset_label,
-    select_skill, 
+    click_sidebar,
+    select_skill,
+    settle_dialog_stable,
     page_of, 
     skills_state, 
     scenario, 
@@ -82,40 +84,39 @@ fn expect_existing_edit_draft(studio: &Studio, _: &Window, cx: &App) {
     assert_eq!(edit.name, WALK_SKILL);
 }
 
+/// 既有技能编辑：夹具预置在导航前——页面快照读面不观察导航后的盘外写入
+/// （同 skills.rs preset_toast_skill 范式）。
 fn edit_existing_skill_scenario() -> Scenario {
-    scenario(
-        "edit-existing-skill",
-        vec![
-            preset_walk_skill(),
-            select_skill(WALK_SKILL),
-            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
-            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
-            scroll_list("skill-list"),
-            Step::ExpectState(Box::new(expect_walk_skill_selected)),
-            click("详情头编辑按钮", id("skill-edit-walk-skill")),
-            Step::ExpectState(Box::new(expect_existing_edit_draft)),
-            Step::Snapshot("edit-existing-source"),
-            click(
-                "编辑态视图分段 → Markdown 预览",
-                segment("skill-edit-seg", 1),
-            ),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                assert_eq!(skills_state(studio, cx).view, SkillView::MarkdownPreview);
-            })),
-            Step::Snapshot("edit-existing-markdown-preview"),
-        ],
-    )
+    let mut steps = vec![preset_walk_skill()];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend(vec![
+        select_skill(WALK_SKILL),
+        // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+        // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+        scroll_list("skill-list"),
+        Step::ExpectState(Box::new(expect_walk_skill_selected)),
+        click("详情头编辑按钮", id("skill-edit-walk-skill")),
+        Step::ExpectState(Box::new(expect_existing_edit_draft)),
+        Step::Snapshot("edit-existing-source"),
+        click(
+            "编辑态视图分段 → Markdown 预览",
+            segment("skill-edit-seg", 1),
+        ),
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            assert_eq!(skills_state(studio, cx).view, SkillView::MarkdownPreview);
+        })),
+        Step::Snapshot("edit-existing-markdown-preview"),
+    ]);
+    scenario("edit-existing-skill", steps)
 }
 
 fn install_toast_scenario() -> Scenario {
     let expected_agents = std::rc::Rc::new(std::cell::RefCell::new(None));
-    scenario(
-        "install-report",
-        vec![
-            preset_walk_skill(),
+    let mut steps = vec![preset_walk_skill()];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend(vec![
             select_skill(WALK_SKILL),
-            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
-            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            settle_dialog_stable("详情头装配到所选技能", "skill-install-walk-skill"),
             scroll_list("skill-list"),
             click("技能安装按钮", id("skill-install-walk-skill")),
             Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
@@ -152,8 +153,8 @@ fn install_toast_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("install-report"),
-        ],
-    )
+    ]);
+    scenario("install-report", steps)
 }
 
 fn skills_save_toast_scenario() -> Scenario {
@@ -162,8 +163,6 @@ fn skills_save_toast_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
-            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
-            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
             scroll_list("skill-list"),
             click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
@@ -438,29 +437,29 @@ fn expect_tree_expanded(studio: &Studio, _: &Window, cx: &App) {
 }
 
 fn file_tree_nav_scenario() -> Scenario {
-    scenario(
-        "skills-file-tree-nav",
-        vec![
-            write_refs_note(),
-            preset_walk_skill(),
-            select_skill(WALK_SKILL),
-            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
-            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
-            scroll_list("skill-list"),
-            click("详情头编辑按钮", id("skill-edit-walk-skill")),
-            Step::ExpectState(Box::new(expect_existing_edit_draft)),
-            Step::ExpectState(Box::new(expect_tree_default_expanded)),
-            click("文件树子文件行", id("file-tree-refs/notes.md")),
-            Step::ExpectState(Box::new(expect_tree_click_selects_file)),
-            Step::Keystrokes { text: "down" },
-            Step::ExpectState(Box::new(expect_tree_selection_moved)),
-            click("文件树目录行", id("file-tree-refs")),
-            Step::ExpectState(Box::new(expect_tree_collapsed)),
-            Step::Keystrokes { text: "right" },
-            Step::ExpectState(Box::new(expect_tree_expanded)),
-            Step::Snapshot("file-tree-nav"),
-        ],
-    )
+    // 夹具预置在导航前——页面快照读面不观察导航后的盘外写入
+    // （同 edit-existing-skill 范式）。
+    let mut steps = vec![write_refs_note(), preset_walk_skill()];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend(vec![
+        select_skill(WALK_SKILL),
+        // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+        // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+        scroll_list("skill-list"),
+        click("详情头编辑按钮", id("skill-edit-walk-skill")),
+        Step::ExpectState(Box::new(expect_existing_edit_draft)),
+        Step::ExpectState(Box::new(expect_tree_default_expanded)),
+        click("文件树子文件行", id("file-tree-refs/notes.md")),
+        Step::ExpectState(Box::new(expect_tree_click_selects_file)),
+        Step::Keystrokes { text: "down" },
+        Step::ExpectState(Box::new(expect_tree_selection_moved)),
+        click("文件树目录行", id("file-tree-refs")),
+        Step::ExpectState(Box::new(expect_tree_collapsed)),
+        Step::Keystrokes { text: "right" },
+        Step::ExpectState(Box::new(expect_tree_expanded)),
+        Step::Snapshot("file-tree-nav"),
+    ]);
+    scenario("skills-file-tree-nav", steps)
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
@@ -468,12 +467,13 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         PageId::Skills,
         vec![
             edit_new_skill_scenario(),
-            edit_existing_skill_scenario(),
-            file_tree_nav_scenario(),
             install_toast_scenario(),
             skill_head_status_bounds_scenario(),
             skills_save_toast_scenario(),
             skills_toggle_toast_scenario(),
         ],
     )
+    .into_iter()
+    .chain([edit_existing_skill_scenario(), file_tree_nav_scenario()])
+    .collect()
 }
