@@ -1,8 +1,5 @@
-//! 公网导入真机取证（G3-01/02）：真实公网地址端到端导入——技能 Git 子目录、
-//! 技能 Git 仓库根、专家公网压缩包链接各一例。
-//! 全部 `ignored: true`——仅 FORGE_VISUAL_ONLY 点名时执行；导入走
-//! ImportRequest::system 生产路径真实 clone / 下载，场景超时经
-//! FORGE_VISUAL_SETTLE_SECS 放宽以容纳公网 clone。
+//! 真实公网地址端到端导入走查场景；`ignored: true` 仅在 `FORGE_VISUAL_ONLY`
+//! 点名时执行，需通过 `FORGE_VISUAL_SETTLE_SECS` 放宽超时以容纳公网 clone。
 
 use super::support::{capability_home, click, click_sidebar, page_text, scenario, scroll_list};
 use forge_ui::pages::PageId;

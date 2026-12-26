@@ -11,6 +11,12 @@
 - **工作区 HEAD 恒挂在分支上，禁止游离 HEAD 下提交**：对比历史用 `git show` / `git diff`，不直接 `git checkout <提交>`。
 - **禁止 agent 擅自将分支合并到 `main`**：将功能分支或 worktree 分支合入 `main` 前，须列出 commit 清单、diffstat 与回归证据，经用户明示批准后才可执行合并。
 
+<a id="scope-backfill"></a>
+## 超清单回填 scope
+
+- 任务实现因依赖或测试联动需要修改初始 `scope` 清单外的文件时，**禁止越界静默改码或顺手夹带提交**。
+- 须按断点续跑约定以 `result=blocked` 上报（已过门禁的清单内改动先按任务键提交、写 `resume.md`、说明超清单文件与联动原因），由主会话扩大任务 `scope`（`update_task`）或派生修复卡后，再重新执行并提交。
+
 <a id="protected"></a>
 ## 受保护文件
 
