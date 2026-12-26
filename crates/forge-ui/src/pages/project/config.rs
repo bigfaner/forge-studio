@@ -1,4 +1,4 @@
-//! 右栏默认态：项目配置五卡 L4（ui-usage §1.3）。产物目录经 `forge_dirs` 注册表解析；
+//! 右栏默认态：项目配置五卡。产物目录经 `forge_dirs` 注册表解析；
 //! MCP / Hook 条目经 `forge_agents::views` 单源取得（注册态与安装态由 views 判定），
 //! 专家 / 技能条目为宿主目录枚举 + `catalog::description` frontmatter 读面。
 //! 宿主按项目目录下宿主根目录存在性识别，只支持三宿主。只读装配，视图函数零 `Result`。
@@ -31,7 +31,7 @@ use crate::theme::{KPI_HOVER_SURFACE, head_surface};
 const FORGE_TREE_KEY: &str = "forge.home";
 const WORKSPACE_TREE_KEY: &str = "workspace.forge";
 
-/// 树二子行的注册表键与自解释名称（ui-usage §1.2 文案定稿）；行标签只取
+/// 树二子行的注册表键与自解释名称；行标签只取
 /// 自解释名称，完整路径进 tooltip（行内不显示路径列）。
 const WORKSPACE_TREE_KEYS: &[(&str, &str)] = &[
     ("project.docs_dir", "文档"),
@@ -134,7 +134,7 @@ pub struct DirRow {
     pub dir: PathBuf,
 }
 
-/// 产物目录树：表头行 + 固定相对段子行（ui-usage §1.1 两棵树形态）。
+/// 产物目录树：表头行 + 固定相对段子行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirTree {
     pub key: &'static str,

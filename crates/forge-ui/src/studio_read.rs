@@ -529,9 +529,8 @@ fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> std::path::Path
     doc_root_of(Path::new(&forge_dir))
 }
 
-/// 提交详情读取装配缝（studio-commit-detail ui-usage §2）：项目行 forge_dir 父目录
-/// （工作区根）+ worktree_dir（台账列）+ SystemRunner。行缺席/读失败 → 空根 +
-/// 无台账列，交由读面 typed 错误收敛（不猜测回退）。
+/// 提交详情读取装配缝：项目行 `forge_dir` 父目录（工作区根）+ `worktree_dir` + `SystemRunner`。
+/// 行缺席或读失败时返回空根与无台账列，交由读面 typed 错误收敛。
 #[must_use]
 pub fn commit_read_deps(project_key: &str) -> CommitReadDeps {
     commit_read_deps_in(&crate::catalog::forge_home(), project_key)

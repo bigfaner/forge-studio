@@ -1,4 +1,4 @@
-//! 概览页 L5（ui-usage §1 / architecture §3–§4）：三栏装配（224 / 1fr / 310）、
+//! 概览页：三栏装配（224 / 1fr / 310）、
 //! 中画布区块顺序与显示条件、KPI 五格、响应式 <1120；`OverviewEvent` 一次定全，
 //! 后续区块卡只发不增。读面装配全部经 `overview_data`，本文件不直接调内核。
 
@@ -68,7 +68,7 @@ use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::text::TextViewState;
 
-/// 窄屏断点（ui-usage §2）：主区宽低于该值收右栏、左树与 KPI 布局。
+/// 窄屏断点：主区宽低于该值收右栏、左树与 KPI 布局。
 const NARROW_BREAKPOINT: f32 = 1120.;
 const RAIL_NARROW_WIDTH: f32 = 200.;
 const INSPECTOR_WIDTH: f32 = 310.;
@@ -87,7 +87,7 @@ impl Render for InspectorResizeGhost {
 /// 进行中列表每页行数（AC：列表分页每页 10）。
 const ACTIVE_PAGE_SIZE: u64 = 10;
 
-/// 进行中四分段（ui-usage §1.2 ③）：工人 / 尝试 / 时间线 / 审计，默认工人。
+/// 进行中四分段：工人 / 尝试 / 时间线 / 审计，默认工人。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ActiveTab {
     #[default]
@@ -126,7 +126,7 @@ pub enum OverviewBlock {
     Active,
 }
 
-/// 概览页事件词汇表（architecture §3）：区块回调一律上抛本枚举，页面统一分派。
+/// 概览页事件词汇表：区块回调一律上抛本枚举，页面统一分派。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverviewEvent {
     OpenSpec {
@@ -196,7 +196,7 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
     }
 }
 
-/// 待裁决行阶段 pill 文案（ui-design §3.3 四行名）。
+/// 待裁决行阶段 pill 文案。
 #[must_use]
 fn phase_label(phase: &str) -> &str {
     match phase {
@@ -450,7 +450,7 @@ impl DecisionWriteJob {
     }
 }
 
-/// 区块首装载标记：区分「装载中」（骨架）与「确实为空」（空态）——ui-shape §0.5
+/// 区块首装载标记：区分「装载中」（骨架）与「确实为空」（空态）。
 /// 空态只在确实没数据时出场。置位随各 reload 收敛（成功或失败都算装载完成）。
 #[expect(
     clippy::struct_excessive_bools,
@@ -490,7 +490,7 @@ pub struct OverviewPage {
     kpi_failure: Option<LoadFailure>,
     /// 各区块首装载标记：装载中出骨架，不落空态。
     loaded: BlockLoaded,
-    /// 待裁决行缓存（api-usage §2.2 一次聚合）。
+    /// 待裁决行缓存。
     decisions: Vec<DecisionItem>,
     decisions_failure: Option<LoadFailure>,
     first_roadmap: Option<String>,
@@ -563,7 +563,7 @@ impl std::fmt::Debug for OverviewPage {
 
 impl OverviewPage {
     /// KPI 读面装配：`overview_summary` 一次调用 + 复用挂载期树结果派生首条
-    /// Roadmap（api-usage §8：project_tree 每次挂载恰 1 次，不重复调用）。
+    /// Roadmap：复用挂载期树结果，不重复调用 `project_tree`。
     pub fn reload_overview(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
@@ -620,7 +620,7 @@ impl OverviewPage {
         cx.notify();
     }
 
-    /// 提交详情弹窗实体（走查断言 §8 状态机）。
+    /// 提交详情弹窗实体。
     #[must_use]
     pub fn commit_dialog_entity(&self) -> Option<Entity<CommitDetailDialogState>> {
         self.commit_host.state()
@@ -719,7 +719,7 @@ impl OverviewPage {
         }
     }
 
-    /// 工人分段装配：`active_workers` 一次调用（api-usage §2.3），UI 层分页。
+    /// 工人分段装配：`active_workers` 一次调用，UI 层分页。
     pub fn reload_workers(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
@@ -744,7 +744,7 @@ impl OverviewPage {
         .detach();
     }
 
-    /// 尝试分段装配：`list_attempts` 一次一页（api-usage §2.5）。
+    /// 尝试分段装配：`list_attempts` 一次一页。
     pub fn reload_attempts(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
@@ -772,7 +772,7 @@ impl OverviewPage {
         .detach();
     }
 
-    /// 时间线分段装配：三源归并一页（api-usage §2.6）。
+    /// 时间线分段装配：三源归并一页。
     pub fn reload_timeline(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = self.timeline_source.clone();
@@ -799,7 +799,7 @@ impl OverviewPage {
         .detach();
     }
 
-    /// 审计分段装配：两源一页（api-usage §2.6）。
+    /// 审计分段装配：两源一页。
     pub fn reload_audit(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = self.timeline_source.clone();
@@ -825,7 +825,7 @@ impl OverviewPage {
         .detach();
     }
 
-    /// 规格进度卡装配：`spec_cards` 一次一页（api-usage §2.4，读模型排序与分页）。
+    /// 规格进度卡装配：`spec_cards` 一次一页，读模型排序与分页。
     pub fn reload_specs(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
@@ -853,7 +853,7 @@ impl OverviewPage {
         .detach();
     }
 
-    /// 待修复 Bug 卡装配：`list_bugs(status=open) limit 3` 经装配缝一次调用（api-usage §2.7）。
+    /// 待修复 Bug 卡装配：`list_bugs(status=open) limit 3`。
     pub fn reload_bugs(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = self.bug_source.clone();
@@ -977,7 +977,7 @@ impl OverviewPage {
         }
     }
 
-    /// 待裁决读面装配：`pending_decisions` 一次聚合（api-usage §2.2）。
+    /// 待裁决读面装配：`pending_decisions` 一次聚合。
     pub fn reload_decisions(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.decisions_source);
@@ -1212,8 +1212,7 @@ impl OverviewPage {
         });
     }
 
-    /// 宿主条目 → 详情弹窗（ui-usage §1.3：wide 800 两列元信息 + pill「宿主 · 类别」
-    /// +「说明」markdown 正文，无 footer）。
+    /// 宿主条目 → 详情弹窗。
     fn open_host_item_dialog(&self, item_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.config.as_ref() else {
             return;
@@ -1649,8 +1648,7 @@ fn amber_dot_head(count: u64) -> AnyElement {
         .into_any_element()
 }
 
-/// 待裁决卡体（ui-usage §1.2 ②）：行 = 阶段 pill + 标题 + 参考文件 chip + 动作组。
-/// 内核读面无描述字段（studio-read-faces api-usage §2.2 六字段），描述行待读面补字段后接。
+/// 待裁决卡体：行 = 阶段 pill + 标题 + 参考文件 chip + 动作组。
 fn decisions_card(
     cx: &App,
     page: &WeakEntity<OverviewPage>,
@@ -1830,7 +1828,7 @@ fn decision_action_button(
         .into_any_element()
 }
 
-/// 进行中卡（ui-usage §1.2 ③）：卡头「进行中」+ 右侧四分段；正文 ListCap + Pager。
+/// 进行中卡：卡头「进行中」+ 右侧四分段；正文 ListCap + Pager。
 /// 分段标签带动态计数（n / 槽位、尝试 n），故直接组 gpui-kit TabBar 而不走
 /// `widgets::segmented`（其入参只收静态文案）。
 fn active_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
@@ -2091,7 +2089,7 @@ fn worker_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) 
         return vec![widgets::loading_skeleton("ov-workers-skeleton", 3)];
     }
     if state.workers.is_empty() {
-        // 空态（ui-usage 空态表「进行中」）：现状句 + 去路线图挑一个规格；
+        // 空态：现状句 + 去路线图挑一个规格；
         // 项目还没有路线图时无去向，只写现状句。
         let action = state.first_roadmap.clone().map(|slug| {
             let page = page.clone();
@@ -2283,7 +2281,7 @@ fn audit_actor(cx: &App, row_id: &str, actor: Option<&str>) -> AnyElement {
         .into_any_element()
 }
 
-/// 规格进度卡（ui-usage §1.2 ④）：卡头「规格进度」(筛选时 · 里程碑名) + 「N 份」；
+/// 规格进度卡：卡头「规格进度」(筛选时 · 里程碑名) + 「N 份」；
 /// 行 = slug + 标题 / 出身 · 任务 · 欠账 / 迷你进度条 + AC + 状态 pill（可点弹流转）。
 fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
     let milestone_name = state
@@ -2319,7 +2317,7 @@ fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) ->
     } else if !state.loaded.specs {
         vec![widgets::loading_skeleton("ov-specs-skeleton", 3)]
     } else if state.spec_cards.is_empty() {
-        // 空态（ui-usage 空态表「规格列表」）：现状句 + 创建入口（去路线图）；
+        // 空态：现状句 + 创建入口（去路线图）；
         // 项目还没有路线图时无去向，只写现状句。
         let action = state.first_roadmap.clone().map(|slug| {
             let page = page.clone();
@@ -2451,7 +2449,7 @@ fn mini_bar(cx: &App, slug: &str, met: u64, total: u64) -> AnyElement {
     .into_any_element()
 }
 
-/// 待修复 Bug 卡（ui-usage §1.2 ⑤）：open 前 3 条 + 「全部 (N) ›」→ Bug 台账；
+/// 待修复 Bug 卡：open 前 3 条 + 「全部 (N) ›」→ Bug 台账；
 /// 行点击发 `OpenBug`（弹窗宿主在 studio-project-ledger，落地前不响应）。
 fn bug_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
     let head = h_flex()
@@ -2480,7 +2478,7 @@ fn bug_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> 
     } else if !state.loaded.bugs {
         vec![widgets::loading_skeleton("ov-bugs-skeleton", 3)]
     } else if state.bug_rows.is_empty() {
-        // 空态（ui-usage 空态表机械判据：至少一个可点入口）：现状句 + 去 Bug 台账看全部记录。
+        // 空态：现状句 + 去 Bug 台账看全部记录。
         let page = page.clone();
         let action = widgets::next_step_button("ov-bug-to-ledger", "去 Bug 台账")
             .on_click(move |_, window, cx: &mut App| {
@@ -2725,7 +2723,7 @@ impl Render for OverviewPage {
         let border = theme.border;
         let canvas = v_flex()
             .id("overview-canvas")
-            // 画布自填行高并内部纵向滚动（ui-usage §1.2）：行父容器 items_center，
+            // 画布自填行高并内部纵向滚动：行父容器 items_center，
             // 不 self_stretch 时画布按内容高居中，超高内容会同时溢出顶栏与状态栏。
             .self_stretch()
             // 程序化锚点滚动需自有 ScrollHandle（gpui-kit Scrollable 不外借句柄），

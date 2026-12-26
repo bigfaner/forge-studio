@@ -266,7 +266,7 @@ pub fn emit_host_hint(
         .any(|(_, hint)| lines.iter().any(|(_, line)| line == *hint))
 }
 
-/// toast 文案输入（ui-usage §5 文案表的全部取数面）。
+/// toast 文案输入。
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -289,7 +289,7 @@ pub struct ToastCopy<'a> {
     pub switch_hint: bool,
 }
 
-/// toast 文案拼装纯函数（ui-usage §5 文案表逐字；技能 / 专家 / 集成页共用）。
+/// toast 文案拼装纯函数（技能 / 专家 / 集成页共用）。
 #[must_use]
 pub fn toast_copy(copy: &ToastCopy) -> String {
     let project = copy.project_name.unwrap_or_default();
@@ -1148,8 +1148,7 @@ pub mod import {
         })
     }
 
-    /// 错误码 → 可读文案（ui-usage §6 表 + design.md §4 frontmatter 行），
-    /// 逐类完备：`ImportError` 每个变体在此有唯一出口。
+    /// 错误码 → 可读文案，`ImportError` 每个变体在此有唯一出口。
     #[must_use]
     pub fn error_message(error: &ImportError, attempted_name: Option<&str>) -> String {
         let name = attempted_name.unwrap_or("来源派生名");
