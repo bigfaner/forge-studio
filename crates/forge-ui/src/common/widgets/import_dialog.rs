@@ -59,7 +59,8 @@ pub struct ImportPreviewView {
     pub shape_label: &'static str,
 }
 
-pub type PreviewAdapter = Arc<dyn Fn(&ImportSpec) -> Result<ImportPreviewView, String> + 'static>;
+pub type PreviewAdapter =
+    Arc<dyn Fn(&ImportSpec) -> Result<ImportPreviewView, String> + Send + Sync + 'static>;
 type NameCheckAdapter = Arc<dyn Fn(&str) -> Result<bool, String> + 'static>;
 
 #[derive(Clone)]
@@ -107,10 +108,7 @@ pub fn path_prompt_options(page: ImportPage, directory_mode: bool) -> PathPrompt
 
 #[must_use]
 pub fn name_is_legal(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    forge_agents::validate_name(name).is_ok()
 }
 
 #[must_use]
@@ -166,6 +164,7 @@ pub struct ImportDialogState {
     check_name: NameCheckAdapter,
     last_preview_name: Option<String>,
     pending_name_sync: Option<String>,
+    preview_seq: u64,
     focus_seeded: bool,
 }
 
@@ -234,6 +233,7 @@ impl ImportDialogState {
                 check_name: options.check_name,
                 last_preview_name: None,
                 pending_name_sync: None,
+                preview_seq: 0,
                 focus_seeded: false,
             };
             state.seed_focus(window, cx);
@@ -286,8 +286,12 @@ impl ImportDialogState {
             .map(|view| view.name.clone())
     }
 
-    fn refresh_preview(&mut self, adapter: &PreviewAdapter, cx: &mut Context<Self>) {
-        self.preview = self.current_spec(cx).map(|spec| adapter(&spec));
+    fn apply_preview_result(
+        &mut self,
+        preview: Option<Result<ImportPreviewView, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview = preview;
         let next_name = self
             .preview
             .as_ref()
@@ -298,6 +302,26 @@ impl ImportDialogState {
             self.last_preview_name = next_name;
         }
         cx.notify();
+    }
+
+    fn refresh_preview(&mut self, adapter: &PreviewAdapter, cx: &mut Context<Self>) {
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        let seq = self.preview_seq;
+        let Some(spec) = self.current_spec(cx) else {
+            self.apply_preview_result(None, cx);
+            return;
+        };
+        let adapter = Arc::clone(adapter);
+        cx.spawn(async move |state, cx| {
+            let result = cx.background_spawn(async move { adapter(&spec) }).await;
+            let _ = state.update(cx, |state, cx| {
+                if state.preview_seq != seq {
+                    return;
+                }
+                state.apply_preview_result(Some(result), cx);
+            });
+        })
+        .detach();
     }
 
     fn sync_target_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {

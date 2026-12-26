@@ -178,19 +178,16 @@ pub fn validate_rel_path(input: &str) -> Result<PathBuf, RelPathError> {
         return Err(RelPathError::Empty);
     }
     let path = PathBuf::from(trimmed);
+    if forge_agents::validate_rel_path(&path).is_ok() {
+        return Ok(path);
+    }
     if trimmed.contains(':') {
         return Err(RelPathError::DriveLetter);
     }
     if path.has_root() {
         return Err(RelPathError::Absolute);
     }
-    if path
-        .components()
-        .any(|component| component == std::path::Component::ParentDir)
-    {
-        return Err(RelPathError::ParentDir);
-    }
-    Ok(path)
+    Err(RelPathError::ParentDir)
 }
 
 #[must_use]
@@ -654,6 +651,9 @@ fn badge_mini_state(status: EntryStatus) -> widgets::MiniBadgeState {
     }
 }
 
+type SourceFilesMap = BTreeMap<PathBuf, String>;
+type SkillSourceCache = BTreeMap<String, Result<SourceFilesMap, String>>;
+
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
@@ -677,6 +677,7 @@ pub struct SkillsPage {
     project_root: Option<PathBuf>,
     /// 两级扫描快照（装配期后台 Task 算好，render 与事件只读内存）。
     scan: catalog::TwoLevelSnapshot,
+    source_cache: SkillSourceCache,
     /// 种子选中项：快照就绪后再应用到状态（后台装配时条目尚未在场）。
     pending_selection: Option<String>,
     /// 装配种子是否已应用（首个快照重建状态；此后写径回流不重置用户状态）。
@@ -846,6 +847,7 @@ pub fn build<W: 'static>(
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
             scan: catalog::TwoLevelSnapshot::Loading,
+            source_cache: BTreeMap::new(),
             pending_selection: seed.selection.clone(),
             scan_seeded: false,
             list_scroll: ScrollHandle::default(),
@@ -1017,21 +1019,73 @@ impl SkillsPage {
         &self.state
     }
 
+    fn cached_source_files(&self, entry: &Entry) -> Result<BTreeMap<PathBuf, String>, String> {
+        match entry.origin {
+            catalog::Origin::Builtin => {
+                let mut files = BTreeMap::new();
+                files.insert(
+                    PathBuf::from("SKILL.md"),
+                    skill_source(&entry.name).unwrap_or("").to_string(),
+                );
+                Ok(files)
+            }
+            catalog::Origin::Custom => self
+                .source_cache
+                .get(&entry.name)
+                .cloned()
+                .unwrap_or_else(|| Err("技能正本尚未加载".to_string())),
+        }
+    }
+
+    fn render_source_error(
+        head: AnyElement,
+        error: &str,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        let theme = cx.theme();
+        let on_retry = cx.listener(|page, _, _, cx| page.reload_scan(cx));
+        let detail = v_flex().flex_1().min_h_0().min_w_0().child(head).child(
+            h_flex()
+                .id("skill-source-error")
+                .test_support()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_4()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("读取技能正本失败：{error}")),
+                )
+                .child(
+                    Button::new("skill-source-retry")
+                        .small()
+                        .label("重试")
+                        .on_click(on_retry),
+                ),
+        );
+        (
+            Self::with_panel_tracking(detail, cx).into_any_element(),
+            None,
+        )
+    }
+
     /// 装配期与写径回流的统一读入口：单 kind 两级扫描进后台 Task，
     /// 完成后回填内存快照；render 与事件处理器只读快照，零读盘。
     fn reload_scan(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
         cx.spawn(async move |page, cx| {
-            let scan = cx
-                .background_spawn(async move {
-                    catalog::scan_two_level(CapabilityKind::Skill, project_root.as_deref())
-                })
+            let (scan, sources) = cx
+                .background_spawn(async move { scan_skills_with_sources(project_root.as_deref()) })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
                     Ok(entries) => catalog::TwoLevelSnapshot::Ready(entries),
                     Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
                 };
+                page.source_cache = sources;
                 page.apply_pending_selection();
                 cx.notify();
             });
@@ -1043,16 +1097,15 @@ impl SkillsPage {
     fn reload_scan_holding_busy(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
         cx.spawn(async move |page, cx| {
-            let scan = cx
-                .background_spawn(async move {
-                    catalog::scan_two_level(CapabilityKind::Skill, project_root.as_deref())
-                })
+            let (scan, sources) = cx
+                .background_spawn(async move { scan_skills_with_sources(project_root.as_deref()) })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
                     Ok(entries) => catalog::TwoLevelSnapshot::Ready(entries),
                     Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
                 };
+                page.source_cache = sources;
                 page.apply_pending_selection();
                 page.apply_pending_scroll();
                 page.state = page
@@ -2259,9 +2312,12 @@ impl SkillsPage {
         let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
             return Vec::new();
         };
-        let canonical = view_source_files(entry, &catalog::forge_home())
-            .ok()
-            .and_then(|files| files.get(Path::new("SKILL.md")).cloned())
+        let Ok(files) = self.cached_source_files(entry) else {
+            return Vec::new();
+        };
+        let canonical = files
+            .get(Path::new("SKILL.md"))
+            .cloned()
             .unwrap_or_default();
         let project_installed = self
             .project_statuses(name)
@@ -2727,16 +2783,9 @@ impl SkillsPage {
             Some(open_delete),
             open_install,
         );
-        let files = match view_source_files(&entry, &catalog::forge_home()) {
+        let files = match self.cached_source_files(&entry) {
             Ok(files) => files,
-            Err(error) => {
-                let mut files = BTreeMap::new();
-                files.insert(
-                    PathBuf::from("SKILL.md"),
-                    format!("读取技能正本失败：{error}"),
-                );
-                files
-            }
+            Err(error) => return Self::render_source_error(head, &error, cx),
         };
         let nodes = tree_nodes(&files);
         let active = if files.contains_key(&self.state.view_file) {
@@ -2827,12 +2876,25 @@ impl SkillsPage {
     }
 }
 
+fn scan_skills_with_sources(
+    project_root: Option<&Path>,
+) -> (Result<catalog::TwoLevelEntries, String>, SkillSourceCache) {
+    let scan = catalog::scan_two_level(CapabilityKind::Skill, project_root);
+    let home = catalog::forge_home();
+    let mut sources = BTreeMap::new();
+    if let Ok(entries) = &scan {
+        for entry in entries.user.iter().chain(entries.project.iter().flatten()) {
+            if entry.origin == catalog::Origin::Custom && !sources.contains_key(&entry.name) {
+                sources.insert(entry.name.clone(), view_source_files(entry, &home));
+            }
+        }
+    }
+    (scan, sources)
+}
+
 #[must_use]
 pub fn valid_draft_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    forge_agents::validate_name(name).is_ok()
 }
 
 // User 作用域从不读 project_root（scope_dirs 取 home_root，备份仅 Project 作用域建）；

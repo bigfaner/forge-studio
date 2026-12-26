@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -373,6 +373,7 @@ pub struct ExpertsPage {
     project_root: Option<PathBuf>,
     /// 两级扫描快照（装配期后台 Task 算好，render 与事件只读内存）。
     scan: catalog::TwoLevelSnapshot,
+    source_cache: BTreeMap<String, Result<String, String>>,
     /// 种子选中项：快照就绪后再应用到状态（后台装配时条目尚未在场）。
     pending_selection: Option<String>,
     /// 装配种子是否已应用（首个快照重建状态；此后写径回流不重置用户状态）。
@@ -519,6 +520,7 @@ pub fn build<W: 'static>(
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
             scan: catalog::TwoLevelSnapshot::Loading,
+            source_cache: BTreeMap::new(),
             pending_selection: seed.selection.clone(),
             scan_seeded: false,
             list_scroll: ScrollHandle::default(),
@@ -543,14 +545,6 @@ fn expert_source(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(expert, _)| *expert == name)
         .map(|(_, source)| *source)
-}
-
-#[must_use]
-fn expert_render_source(name: &str, builtin: bool) -> String {
-    if builtin {
-        return expert_source(name).unwrap_or("").to_string();
-    }
-    capabilities::read_expert(&catalog::forge_home(), name).unwrap_or_default()
 }
 
 fn expert_agent_render_parts(
@@ -671,21 +665,66 @@ impl ExpertsPage {
         &self.state
     }
 
+    fn cached_source_text(&self, entry: &Entry) -> Result<String, String> {
+        match entry.origin {
+            catalog::Origin::Builtin => Ok(expert_source(&entry.name).unwrap_or("").to_string()),
+            catalog::Origin::Custom => self
+                .source_cache
+                .get(&entry.name)
+                .cloned()
+                .unwrap_or_else(|| Err("专家正本尚未加载".to_string())),
+        }
+    }
+
+    fn render_source_error(
+        head: AnyElement,
+        error: &str,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        let theme = cx.theme();
+        let on_retry = cx.listener(|page, _, _, cx| page.reload_scan(cx));
+        let detail = v_flex().flex_1().min_h_0().min_w_0().child(head).child(
+            h_flex()
+                .id("expert-source-error")
+                .test_support()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_4()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("读取专家正本失败：{error}")),
+                )
+                .child(
+                    Button::new("expert-source-retry")
+                        .small()
+                        .label("重试")
+                        .on_click(on_retry),
+                ),
+        );
+        (
+            Self::with_panel_tracking(detail, cx).into_any_element(),
+            None,
+        )
+    }
+
     /// 装配期与写径回流的统一读入口：单 kind 两级扫描进后台 Task，
     /// 完成后回填内存快照；render 与事件处理器只读快照，零读盘。
     fn reload_scan(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
         cx.spawn(async move |page, cx| {
-            let scan = cx
-                .background_spawn(async move {
-                    catalog::scan_two_level(CapabilityKind::Expert, project_root.as_deref())
-                })
+            let (scan, sources) = cx
+                .background_spawn(async move { scan_experts_with_sources(project_root.as_deref()) })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
                     Ok(entries) => catalog::TwoLevelSnapshot::Ready(entries),
                     Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
                 };
+                page.source_cache = sources;
                 page.apply_pending_selection();
                 cx.notify();
             });
@@ -697,16 +736,15 @@ impl ExpertsPage {
     fn reload_scan_holding_busy(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
         cx.spawn(async move |page, cx| {
-            let scan = cx
-                .background_spawn(async move {
-                    catalog::scan_two_level(CapabilityKind::Expert, project_root.as_deref())
-                })
+            let (scan, sources) = cx
+                .background_spawn(async move { scan_experts_with_sources(project_root.as_deref()) })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
                     Ok(entries) => catalog::TwoLevelSnapshot::Ready(entries),
                     Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
                 };
+                page.source_cache = sources;
                 page.apply_pending_selection();
                 page.apply_pending_scroll();
                 page.state = page
@@ -1839,8 +1877,9 @@ impl ExpertsPage {
         let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
             return Vec::new();
         };
-        let builtin = entry.origin == catalog::Origin::Builtin;
-        let canonical = expert_render_source(name, builtin);
+        let Ok(canonical) = self.cached_source_text(entry) else {
+            return Vec::new();
+        };
         let project_installed = self
             .project_statuses(name)
             .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
@@ -1975,7 +2014,7 @@ impl ExpertsPage {
         let view = self.state.view;
         let busy = self.state.busy;
         let save_error = self.state.save_error.clone();
-        let name_valid = !draft.is_new || catalog::valid_draft_name(&draft.name);
+        let name_valid = !draft.is_new || forge_agents::validate_name(&draft.name).is_ok();
         let name_error =
             (draft.is_new && !name_valid).then(|| "名称只能用小写字母、数字与连字符".to_string());
         let toolbar = h_flex()
@@ -2116,7 +2155,6 @@ impl ExpertsPage {
         else {
             return (empty(), None);
         };
-        let builtin = entry.origin == catalog::Origin::Builtin;
         let busy = self.state.busy;
         let page = cx.entity().downgrade();
         let page_edit = page.clone();
@@ -2163,7 +2201,10 @@ impl ExpertsPage {
         let preview_agent_ix = self.state.preview_agent_ix;
         let plain_entries: Vec<Entry> = entries.iter().map(|(entry, _)| entry.clone()).collect();
         let toolbar = self.render_toolbar(view, cx);
-        let source = expert_render_source(&name, builtin);
+        let source = match self.cached_source_text(&entry) {
+            Ok(text) => text,
+            Err(error) => return Self::render_source_error(head, &error, cx),
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut panel = None;
         match view {
@@ -2238,6 +2279,27 @@ impl ExpertsPage {
             panel,
         )
     }
+}
+
+fn scan_experts_with_sources(
+    project_root: Option<&Path>,
+) -> (
+    Result<catalog::TwoLevelEntries, String>,
+    BTreeMap<String, Result<String, String>>,
+) {
+    let scan = catalog::scan_two_level(CapabilityKind::Expert, project_root);
+    let home = catalog::forge_home();
+    let mut sources = BTreeMap::new();
+    if let Ok(entries) = &scan {
+        for entry in entries.user.iter().chain(entries.project.iter().flatten()) {
+            if entry.origin == catalog::Origin::Custom && !sources.contains_key(&entry.name) {
+                let text = capabilities::read_expert(&home, &entry.name)
+                    .map_err(|error| error.to_string());
+                sources.insert(entry.name.clone(), text);
+            }
+        }
+    }
+    (scan, sources)
 }
 
 // User 作用域从不读 project_root（scope_dirs 取 home_root，备份仅 Project 作用域建）；

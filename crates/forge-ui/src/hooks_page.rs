@@ -146,8 +146,9 @@ fn installed_from_status(status: EntryStatus, read: &Result<bool, String>) -> Re
     }
 }
 
-/// 两级 hook 入口合并为当前口径显示的那份：逐入口经 `catalog::merge_status`
-/// 合并；项目级未装而用户级已装的入口记入「用户级」徽标键并按已装计数。
+/// 两级 hook 入口合并为当前口径显示的那份：按 `(event_name, matcher)` 键配对
+/// 后逐入口经 `catalog::merge_status` 合并；项目级未装而用户级已装的入口记入
+/// 「用户级」徽标键并按已装计数。
 #[must_use]
 pub fn merged_entries(
     input: MergeInput,
@@ -157,9 +158,10 @@ pub fn merged_entries(
     let mut user_only_keys = Vec::new();
     let entries = user
         .iter()
-        .enumerate()
-        .map(|(ix, user_entry)| {
-            let project_entry = project.and_then(|entries| entries.get(ix));
+        .map(|user_entry| {
+            let key = hook_key(user_entry);
+            let project_entry =
+                project.and_then(|entries| entries.iter().find(|entry| hook_key(entry) == key));
             let merged = catalog::merge_status(
                 input,
                 catalog::hook_entry_status(&user_entry.installed),
@@ -451,18 +453,20 @@ impl HooksPage {
         let user_root = catalog::user_root();
         let project_root = self.project_root.clone();
         cx.spawn(async move |page, cx| {
-            let views = cx
+            let (views, located) = cx
                 .background_spawn(async move {
                     let user = hook_views_for(forge_agents::Scope::User, &user_root);
                     let project = project_root
                         .as_deref()
                         .map(|root| hook_views_for(forge_agents::Scope::Project, root));
-                    (user, project)
+                    let located = catalog::forge_exe_located();
+                    ((user, project), located)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 let input = catalog::merge_input(page.view_scope);
                 page.hook_views = Some(views.clone());
+                page.exe_located.refresh(|| located);
                 page.state = HooksState::initial(hooks_agents(input, &views.0, views.1.as_deref()));
                 page.sync_hook_select(window, cx);
                 cx.notify();
@@ -535,8 +539,7 @@ impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<HooksPage> {
     let state = HooksState::initial(Vec::new());
-    let mut exe_located = ExeLocatedCache::default();
-    exe_located.refresh(catalog::forge_exe_located);
+    let exe_located = ExeLocatedCache::default();
     cx.new(|cx| {
         let hook_select = cx.new(|cx| {
             SelectState::new(
@@ -1703,5 +1706,23 @@ mod tests {
             (PillVariant::Green, "已安装", None),
             "用户级入口按已装计数，Agent 行徽标保持已安装"
         );
+    }
+
+    #[test]
+    fn merged_entries_pairs_by_event_name_and_matcher_regardless_of_order() {
+        let user = vec![
+            entry_view(HookEntry::PreToolUse, "PreToolUse", Some("Bash"), Ok(false)),
+            entry_view(HookEntry::Stop, "Stop", None, Ok(false)),
+        ];
+        let project = vec![
+            entry_view(HookEntry::Stop, "Stop", None, Ok(true)),
+            entry_view(HookEntry::PreToolUse, "PreToolUse", Some("Bash"), Ok(false)),
+        ];
+        let (merged, user_only) = merged_entries(MergeInput::Effective, &user, Some(&project));
+        assert_eq!(user_only, []);
+        assert_eq!(merged[0].event_name, "PreToolUse");
+        assert_eq!(merged[0].installed, Ok(false));
+        assert_eq!(merged[1].event_name, "Stop");
+        assert_eq!(merged[1].installed, Ok(true));
     }
 }
