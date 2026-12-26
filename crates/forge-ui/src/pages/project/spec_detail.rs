@@ -44,6 +44,8 @@ use crate::common::widgets::{
     kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block, segmented, tier_chip,
     wire_task_card_rows,
 };
+#[cfg(test)]
+use crate::common::widgets::HistoryLine;
 use crate::common::widgets::{
     TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
 };
