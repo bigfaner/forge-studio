@@ -909,26 +909,6 @@ pub(super) fn expand_standalone_zone(converge: &'static str) -> Vec<Step> {
     ]
 }
 
-/// 点三段开关第 `index` 段：外层 div 与 TabBar 同名 "scope-bar" 致 `within`
-/// 歧义，改经 find_all(Integer) 按路径筛段锚、取 bounds 中心点击。
-pub(super) fn click_scope_segment(describe: &'static str, index: usize) -> Step {
-    Step::Act {
-        describe,
-        action: Box::new(move |_, window, cx| {
-            let tab = window
-                .find_all(ElementId::Integer(index as u64))
-                .into_iter()
-                .find(|el| {
-                    el.path()
-                        .iter()
-                        .any(|id| id.to_string().contains("scope-bar"))
-                })
-                .unwrap_or_else(|| panic!("三段开关第 {index} 段应在场"));
-            click_at(window, &Anchor::At(tab.bounds().center()), cx);
-        }),
-    }
-}
-
 pub(super) fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
     let mut steps = expand_standalone_zone(spec_row);
     steps.push(settle_when(
