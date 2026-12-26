@@ -29,7 +29,7 @@ use gpui_kit::{
 use crate::catalog;
 use crate::common::crumbs::{self, CrumbNode};
 use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
-use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset};
+use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset, segmented};
 use crate::common::wire::{
     RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey,
 };
@@ -675,7 +675,7 @@ impl Studio {
     }
 
     /// 切页统一出口：所有改 `current` 的入口都经此落笔， park 同页 seed。
-    /// Root cause: open_page 等入口只改 current 不 park seed，能力页首访
+    /// Root cause: open_page 等入口只改 current 不 park seed，Agent 页首访
     /// 经 view() 以 `PageSeed::default()` 挂载，页面与壳状态分叉。
     fn goto_page(&mut self, page: PageId, nav: Option<NavTarget>, selection: Option<String>) {
         self.current = page;
@@ -953,12 +953,17 @@ impl Studio {
             }))
     }
 
-    /// 回跳：栈截到目标深度并重放 seed（项目 = 清栈回首页）。
+    /// 回跳：栈截到目标深度并重放 seed（项目 = 清栈回首页；Agent = 回集成总览）。
     pub fn jump_back(&mut self, depth: usize, cx: &mut Context<Self>) {
         self.tree_sync = TreeSync::Pending;
         if depth == 0 || depth > self.nav_stack.len() {
             self.nav_stack.clear();
-            self.goto_page(PAGES[0].meta.id, None, None);
+            let root = if is_agent_page(self.current) {
+                PageId::Integration
+            } else {
+                PAGES[0].meta.id
+            };
+            self.goto_page(root, None, None);
             cx.notify();
             return;
         }
@@ -1440,9 +1445,13 @@ fn nav_level(target: &NavTarget) -> Option<u8> {
         NavTarget::Roadmap { .. } => Some(2),
         NavTarget::Milestone { .. } => Some(3),
         NavTarget::SpecDetail { .. } => Some(4),
-        NavTarget::Overview | NavTarget::Ledger | NavTarget::Selection(_) | NavTarget::Settings => {
-            None
-        }
+        NavTarget::Overview
+        | NavTarget::Ledger
+        | NavTarget::Selection(_)
+        | NavTarget::Settings
+        | NavTarget::AgentIntegration { .. }
+        | NavTarget::AgentHooks { .. }
+        | NavTarget::AgentMcp { .. } => None,
     }
 }
 
@@ -1466,32 +1475,57 @@ fn push_nav(stack: &mut Vec<NavTarget>, target: NavTarget) {
     }
 }
 
-/// 顶级导航页（主导航组与系统页）的面包屑：只显页名，不残留上一页路径。
-fn top_nav_label(current: PageId) -> Option<&'static str> {
+const AGENT_SEGMENTS: [(PageId, &str); 5] = [
+    (PageId::Integration, "集成总览"),
+    (PageId::Skills, "技能"),
+    (PageId::Experts, "专家"),
+    (PageId::Mcp, "MCP"),
+    (PageId::Hooks, "Hooks"),
+];
+
+fn is_agent_page(page: PageId) -> bool {
+    AGENT_SEGMENTS.iter().any(|(id, _)| *id == page)
+}
+
+fn top_nav_entry(current: PageId) -> Option<(PageGroup, &'static str)> {
     PAGES
         .iter()
         .find(|entry| entry.meta.id == current)
         .filter(|entry| entry.meta.group != PageGroup::Project)
-        .map(|entry| entry.meta.label)
+        .map(|entry| (entry.meta.group, entry.meta.label))
 }
 
-/// 导航栈 → 面包屑节点序列：首项恒「概览」（项目内页）；主导航页只显页名；
-/// Overview / Selection 不入序列；里程碑级标签取页面回填（缺省回落 id）。
 #[must_use]
 pub fn crumb_nodes(
     stack: &[NavTarget],
     current: PageId,
     milestone_label: impl Fn(&str) -> Option<String>,
 ) -> Vec<CrumbNode> {
-    if let Some(label) = top_nav_label(current) {
-        return vec![CrumbNode::TopNav {
-            label: label.to_owned(),
-        }];
+    if let Some((group, label)) = top_nav_entry(current) {
+        return match group {
+            PageGroup::Main => vec![
+                CrumbNode::TopNav {
+                    label: group.label().to_owned(),
+                },
+                CrumbNode::TopNav {
+                    label: label.to_owned(),
+                },
+            ],
+            PageGroup::System => vec![CrumbNode::TopNav {
+                label: label.to_owned(),
+            }],
+            PageGroup::Project => unreachable!("filtered out above"),
+        };
     }
     let mut nodes = vec![CrumbNode::Overview];
     for target in stack {
         match target {
-            NavTarget::Overview | NavTarget::Selection(_) | NavTarget::Settings => {}
+            NavTarget::Overview
+            | NavTarget::Selection(_)
+            | NavTarget::Settings
+            | NavTarget::AgentIntegration { .. }
+            | NavTarget::AgentHooks { .. }
+            | NavTarget::AgentMcp { .. } => {}
             NavTarget::Roadmap { slug } => nodes.push(CrumbNode::Roadmap { slug: slug.clone() }),
             NavTarget::Milestone { id, .. } => {
                 let label = milestone_label(id).unwrap_or_else(|| id.clone());
@@ -1566,12 +1600,20 @@ mod shell_crumbs_tests {
     }
 
     #[test]
-    fn main_group_current_shows_page_name_only() {
+    fn agent_group_shows_agent_and_segment_crumbs() {
         let stack = vec![NavTarget::Ledger];
         assert_eq!(
             labels_with(&stack, PageId::Hooks, no_labels),
-            vec!["Hooks".to_owned()],
-            "主导航页面包屑只显页名，不回溯「概览」与上一页路径"
+            vec!["Agent".to_owned(), "Hooks".to_owned()],
+            "Agent 域面包屑应显示 Agent › {{分段}}"
+        );
+        assert_eq!(
+            labels_with(&stack, PageId::Integration, no_labels),
+            vec!["Agent".to_owned(), "集成总览".to_owned()]
+        );
+        assert_eq!(
+            labels_with(&stack, PageId::Settings, no_labels),
+            vec!["设置".to_owned()]
         );
     }
 
@@ -1862,6 +1904,43 @@ fn tree_key_for_state(
     }
 }
 
+impl Studio {
+    fn render_agent_subnav(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let selected = AGENT_SEGMENTS
+            .iter()
+            .position(|(id, _)| *id == self.current)?;
+        let theme = cx.theme();
+        let studio = cx.entity().downgrade();
+        let labels: Vec<&'static str> = AGENT_SEGMENTS.iter().map(|(_, label)| *label).collect();
+        Some(
+            h_flex()
+                .id("agent-subnav-bar")
+                .test_support()
+                .px(px(16.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .items_center()
+                .child(segmented(
+                    "agent-subnav",
+                    &labels,
+                    selected,
+                    move |index, _, cx| {
+                        let Some(&(page, _)) = AGENT_SEGMENTS.get(*index) else {
+                            return;
+                        };
+                        let _ = studio.update(cx, |studio, cx| {
+                            studio.open_page(page);
+                            cx.notify();
+                        });
+                    },
+                ))
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.tree_sync == TreeSync::Pending {
@@ -1869,6 +1948,7 @@ impl Render for Studio {
         }
         let theme = cx.theme().clone();
         let current = self.current;
+        let agent_subnav = self.render_agent_subnav(cx);
         let view = self.view(current, window, cx);
         let top_bar = self.render_top_bar(cx);
         let status_bar = self.render_status_bar(cx);
@@ -1914,6 +1994,7 @@ impl Render for Studio {
                             .min_h_0()
                             .relative()
                             .child(resizer)
+                            .when_some(agent_subnav, gpui_kit::ParentElement::child)
                             .child(view),
                     ),
             )
@@ -3041,20 +3122,18 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn switch_project_in_capability_domain_stays_on_current_page(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn switch_project_in_agent_domain_stays_on_current_page(cx: &mut gpui_kit::TestAppContext) {
         let calls = Arc::new(AtomicU64::new(0));
         let (window, studio) = open_studio(cx, counting_loader(&calls));
         cx.run_until_parked();
-        let capability_pages = [
+        let agent_pages = [
+            PageId::Integration,
             PageId::Skills,
             PageId::Experts,
-            PageId::Integration,
             PageId::Mcp,
             PageId::Hooks,
         ];
-        for (ix, page) in capability_pages.into_iter().enumerate() {
+        for (ix, page) in agent_pages.into_iter().enumerate() {
             let next_project = if ix % 2 == 0 { "proj-b" } else { "proj-a" };
             studio.update(cx, |studio, cx| {
                 studio.open_page(page);
@@ -3062,17 +3141,75 @@ mod tests {
                 assert_eq!(
                     studio.current_page(),
                     page,
-                    "能力域页面 {page:?} 切项目应留在当前页"
+                    "Agent 域页面 {page:?} 切项目应留在当前页"
                 );
                 let (seeded_page, seed) = studio
                     .pending_seed
                     .as_ref()
-                    .expect("切项目后应为当前能力页准备刷新上下文的 seed");
+                    .expect("切项目后应为当前 Agent 页准备刷新上下文的 seed");
                 assert_eq!(*seeded_page, page);
                 assert_eq!(seed.project_key.as_deref(), Some(next_project));
             });
             cx.run_until_parked();
             let _ = window;
         }
+    }
+
+    #[gpui_kit::test]
+    fn agent_sidebar_collapses_to_one_entry_and_subnav_switches_segments(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let agent_btn = window
+                .try_find(ElementId::from("nav-btn-10"))
+                .expect("Agent 侧栏入口应在场");
+            assert!(agent_btn.bounds().size.width > px(0.));
+            assert!(window.try_find(ElementId::from("nav-btn-20")).is_none());
+            assert!(window.try_find(ElementId::from("nav-btn-30")).is_none());
+            assert!(window.try_find(ElementId::from("nav-btn-40")).is_none());
+            assert!(window.try_find(ElementId::from("nav-btn-50")).is_none());
+            window.click(ElementId::from("nav-btn-10"), cx);
+            window.render_frame(cx);
+        })
+        .expect("点击 Agent 侧栏入口");
+        cx.run_until_parked();
+
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Integration);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let subnav_bar = window
+                .try_find(ElementId::from("agent-subnav-bar"))
+                .expect("Agent 页应显示五段切换栏");
+            assert!(subnav_bar.bounds().size.width > px(0.));
+        })
+        .expect("Agent 页应显示五段切换");
+
+        studio.update(cx, |studio, cx| {
+            studio.navigate(
+                NavTarget::AgentIntegration {
+                    highlight: Some("my-skill".to_owned()),
+                },
+                None,
+            );
+            assert_eq!(studio.current_page(), PageId::Integration);
+            let (page, seed) = studio.pending_seed.as_ref().expect("应携带高亮 seed");
+            assert_eq!(*page, PageId::Integration);
+            assert_eq!(
+                seed.nav,
+                Some(NavTarget::AgentIntegration {
+                    highlight: Some("my-skill".to_owned())
+                })
+            );
+            studio.open_page(PageId::Skills);
+            studio.jump_back(0, cx);
+            assert_eq!(studio.current_page(), PageId::Integration);
+        });
     }
 }

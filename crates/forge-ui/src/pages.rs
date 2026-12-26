@@ -57,7 +57,7 @@ impl PageGroup {
     pub fn label(self) -> &'static str {
         match self {
             Self::Project => "项目管理",
-            Self::Main => "主导航",
+            Self::Main => "Agent",
             Self::System => "系统",
         }
     }
@@ -88,6 +88,9 @@ pub enum NavTarget {
     Ledger,
     Settings,
     Selection(SelectionKind),
+    AgentIntegration { highlight: Option<String> },
+    AgentHooks { expand: Option<String> },
+    AgentMcp { expand: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +205,9 @@ pub fn page_of_nav(target: &NavTarget) -> PageId {
             Some(page) => page,
             None => unreachable!("selection kind is registered"),
         },
+        NavTarget::AgentIntegration { .. } => PageId::Integration,
+        NavTarget::AgentHooks { .. } => PageId::Hooks,
+        NavTarget::AgentMcp { .. } => PageId::Mcp,
     }
 }
 
@@ -259,14 +265,14 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
         },
         PageEntry {
             meta: PageMeta {
-                id: PageId::Experts,
+                id: PageId::Integration,
                 order: 10,
-                label: "专家团",
-                icon: NavIcon::Experts,
+                label: "集成总览",
+                icon: NavIcon::Integrations,
                 group: PageGroup::Main,
-                selection: Some(SelectionKind::Expert),
+                selection: None,
             },
-            build: |window, cx, seed| mount(experts_page::build, window, cx, seed),
+            build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
         },
         PageEntry {
             meta: PageMeta {
@@ -281,14 +287,14 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
         },
         PageEntry {
             meta: PageMeta {
-                id: PageId::Hooks,
+                id: PageId::Experts,
                 order: 30,
-                label: "Hooks",
-                icon: NavIcon::Hooks,
+                label: "专家",
+                icon: NavIcon::Experts,
                 group: PageGroup::Main,
-                selection: None,
+                selection: Some(SelectionKind::Expert),
             },
-            build: |window, cx, seed| mount(hooks_page::build, window, cx, seed),
+            build: |window, cx, seed| mount(experts_page::build, window, cx, seed),
         },
         PageEntry {
             meta: PageMeta {
@@ -303,14 +309,14 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
         },
         PageEntry {
             meta: PageMeta {
-                id: PageId::Integration,
+                id: PageId::Hooks,
                 order: 50,
-                label: "Agent 集成",
-                icon: NavIcon::Integrations,
+                label: "Hooks",
+                icon: NavIcon::Hooks,
                 group: PageGroup::Main,
                 selection: None,
             },
-            build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
+            build: |window, cx, seed| mount(hooks_page::build, window, cx, seed),
         },
         PageEntry {
             meta: PageMeta {
@@ -333,28 +339,29 @@ pub struct PageGrouping {
 }
 
 impl PageGrouping {
-    /// 侧栏入口序列：项目组收敛为组首一枚入口，主导航组逐页独立。
     #[must_use]
     pub fn sidebar_entries(&self) -> &[&'static PageEntry] {
         match self.group {
-            PageGroup::Project => &self.pages[..1],
-            PageGroup::Main | PageGroup::System => &self.pages,
+            PageGroup::Project | PageGroup::Main => &self.pages[..1],
+            PageGroup::System => &self.pages,
         }
     }
 
     #[must_use]
     pub fn entry_label(&self, entry: &PageEntry) -> &'static str {
         match self.group {
-            PageGroup::Project => self.group.label(),
-            PageGroup::Main | PageGroup::System => entry.meta.label,
+            PageGroup::Project | PageGroup::Main => self.group.label(),
+            PageGroup::System => entry.meta.label,
         }
     }
 
     #[must_use]
     pub fn highlights(&self, entry: &PageEntry, current: PageId) -> bool {
         match self.group {
-            PageGroup::Project => self.pages.iter().any(|page| page.meta.id == current),
-            PageGroup::Main | PageGroup::System => entry.meta.id == current,
+            PageGroup::Project | PageGroup::Main => {
+                self.pages.iter().any(|page| page.meta.id == current)
+            }
+            PageGroup::System => entry.meta.id == current,
         }
     }
 }
@@ -435,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn main_group_holds_five_top_level_pages() {
+    fn main_group_holds_five_agent_subpages() {
         let main: Vec<PageId> = PAGES
             .iter()
             .filter(|entry| entry.meta.group == PageGroup::Main)
@@ -444,36 +451,31 @@ mod tests {
         assert_eq!(
             main,
             vec![
-                PageId::Experts,
+                PageId::Integration,
                 PageId::Skills,
-                PageId::Hooks,
+                PageId::Experts,
                 PageId::Mcp,
-                PageId::Integration
+                PageId::Hooks
             ]
         );
     }
 
     #[test]
-    fn main_group_sidebar_entries_match_ui_usage_order() {
+    fn main_group_sidebar_collapses_to_single_agent_entry() {
         let main = grouped_pages()
             .into_iter()
             .find(|group| group.group == PageGroup::Main)
-            .expect("主导航组注册");
-        let ids: Vec<PageId> = main
-            .sidebar_entries()
-            .iter()
-            .map(|entry| entry.meta.id)
-            .collect();
-        assert_eq!(
-            ids,
-            vec![
-                PageId::Experts,
-                PageId::Skills,
-                PageId::Hooks,
-                PageId::Mcp,
-                PageId::Integration
-            ]
-        );
+            .expect("Agent 组注册");
+        let entries = main.sidebar_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].meta.id, PageId::Integration);
+        assert_eq!(main.entry_label(entries[0]), "Agent");
+        assert!(main.highlights(entries[0], PageId::Integration));
+        assert!(main.highlights(entries[0], PageId::Skills));
+        assert!(main.highlights(entries[0], PageId::Experts));
+        assert!(main.highlights(entries[0], PageId::Mcp));
+        assert!(main.highlights(entries[0], PageId::Hooks));
+        assert!(!main.highlights(entries[0], PageId::Overview));
     }
 
     #[test]
@@ -493,25 +495,13 @@ mod tests {
     }
 
     #[test]
-    fn main_group_highlights_only_the_current_entry() {
-        let main = grouped_pages()
-            .into_iter()
-            .find(|group| group.group == PageGroup::Main)
-            .expect("主导航组注册");
-        let entries = main.sidebar_entries();
-        assert!(main.highlights(entries[0], PageId::Experts));
-        assert!(!main.highlights(entries[0], PageId::Skills));
-        assert_eq!(main.entry_label(entries[0]), "专家团");
-    }
-
-    #[test]
     fn grouped_pages_orders_groups_by_their_first_entry() {
         let groups = grouped_pages();
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].group, PageGroup::Project);
         assert_eq!(groups[0].pages[0].meta.id, PageId::Overview);
         assert_eq!(groups[1].group, PageGroup::Main);
-        assert_eq!(groups[1].pages[0].meta.id, PageId::Experts);
+        assert_eq!(groups[1].pages[0].meta.id, PageId::Integration);
     }
 
     #[test]
@@ -554,6 +544,15 @@ mod tests {
             NavTarget::Settings,
             NavTarget::Selection(SelectionKind::Skill),
             NavTarget::Selection(SelectionKind::Expert),
+            NavTarget::AgentIntegration {
+                highlight: Some("my-skill".into()),
+            },
+            NavTarget::AgentHooks {
+                expand: Some("PreToolUse".into()),
+            },
+            NavTarget::AgentMcp {
+                expand: Some("user".into()),
+            },
         ];
         for target in &targets {
             let page = page_of_nav(target);
@@ -593,6 +592,18 @@ mod tests {
         assert_eq!(
             page_of_nav(&NavTarget::Selection(SelectionKind::Expert)),
             PageId::Experts
+        );
+        assert_eq!(
+            page_of_nav(&NavTarget::AgentIntegration { highlight: None }),
+            PageId::Integration
+        );
+        assert_eq!(
+            page_of_nav(&NavTarget::AgentHooks { expand: None }),
+            PageId::Hooks
+        );
+        assert_eq!(
+            page_of_nav(&NavTarget::AgentMcp { expand: None }),
+            PageId::Mcp
         );
     }
 

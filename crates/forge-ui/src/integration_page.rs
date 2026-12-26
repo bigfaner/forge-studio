@@ -306,6 +306,7 @@ pub fn agent_cards(root: &Path) -> Vec<AgentCard> {
 
 struct IntegrationDelegate {
     rows: Vec<IntegrationRow>,
+    highlighted_entry: Option<String>,
     project_name: Option<String>,
     has_project: bool,
     entry_width: Pixels,
@@ -415,6 +416,25 @@ impl TableDelegate for IntegrationDelegate {
 
     fn rows_count(&self, _: &App) -> usize {
         self.rows.len()
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let highlighted = self
+            .rows
+            .get(row_ix)
+            .zip(self.highlighted_entry.as_deref())
+            .is_some_and(|(row, name)| row.name == name);
+        let row = div().id(("row", row_ix));
+        if highlighted {
+            row.bg(cx.theme().list_active)
+        } else {
+            row
+        }
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
@@ -575,6 +595,7 @@ pub struct IntegrationPage {
     all_rows: Vec<IntegrationRow>,
     custom_error: Option<String>,
     status_filter: StatusFilter,
+    highlighted_entry: Option<String>,
     search_input: Entity<InputState>,
     search_query: String,
     table: Entity<TableState<IntegrationDelegate>>,
@@ -632,6 +653,13 @@ pub fn build(
     let all_rows = snapshot.rows;
     let custom_error = snapshot.custom_error;
     let initial_rows = catalog::filter_integration_rows(&all_rows, StatusFilter::All, "");
+    let highlight = match seed.nav.as_ref() {
+        Some(NavTarget::AgentIntegration { highlight }) => highlight.clone(),
+        _ => None,
+    };
+    let highlight_row_ix = highlight
+        .as_deref()
+        .and_then(|name| initial_rows.iter().position(|row| row.name == name));
     let studio = cx.entity().downgrade();
     cx.new(|cx| {
         let projects = seed.projects.clone();
@@ -653,6 +681,7 @@ pub fn build(
         let page = cx.entity();
         let delegate = IntegrationDelegate {
             rows: initial_rows,
+            highlighted_entry: highlight.clone(),
             project_name: seed.project_name.clone(),
             has_project: seed.project_root.is_some(),
             entry_width: px(ENTRY_DEFAULT_WIDTH),
@@ -660,6 +689,12 @@ pub fn build(
             page: page.downgrade(),
         };
         let table = cx.new(|cx| TableState::new(delegate, window, cx));
+        if let Some(row_ix) = highlight_row_ix {
+            table.update(cx, |table, cx| {
+                table.set_selected_row(row_ix, cx);
+                table.scroll_to_row(row_ix, cx);
+            });
+        }
         IntegrationPage {
             state,
             forge_home,
@@ -672,6 +707,7 @@ pub fn build(
             all_rows,
             custom_error,
             status_filter: StatusFilter::All,
+            highlighted_entry: highlight,
             search_input,
             search_query: String::new(),
             table,
@@ -776,12 +812,20 @@ impl IntegrationPage {
         );
         let project_name = self.project_name.clone();
         let has_project = self.project_root.is_some();
+        let highlighted = self.highlighted_entry.clone();
+        let highlight_ix = highlighted
+            .as_deref()
+            .and_then(|name| filtered.iter().position(|row| row.name == name));
         self.table.update(cx, |table, cx| {
             let d = table.delegate_mut();
             d.rows = filtered;
+            d.highlighted_entry = highlighted;
             d.project_name = project_name;
             d.has_project = has_project;
             table.refresh(cx);
+            if let Some(row_ix) = highlight_ix {
+                table.set_selected_row(row_ix, cx);
+            }
         });
     }
 
@@ -1690,7 +1734,7 @@ impl Render for IntegrationPage {
             .bg(theme.background)
             .child(widgets::page_header(
                 cx,
-                "Agent 集成",
+                "集成总览",
                 "查看各 Agent 实际安装了什么",
                 div().into_any_element(),
             ))
@@ -2250,6 +2294,7 @@ mod tests {
                 let page_weak = cx.entity().downgrade();
                 let delegate = IntegrationDelegate {
                     rows: rows.clone(),
+                    highlighted_entry: None,
                     project_name: None,
                     has_project: false,
                     entry_width: px(ENTRY_DEFAULT_WIDTH),
@@ -2269,6 +2314,7 @@ mod tests {
                     all_rows: rows,
                     custom_error: None,
                     status_filter: StatusFilter::All,
+                    highlighted_entry: None,
                     search_input,
                     search_query: String::new(),
                     table,
@@ -2738,5 +2784,58 @@ mod tests {
             );
         })
         .expect("verify expert adopted without sync");
+    }
+
+    #[gpui_kit::test]
+    fn seed_nav_highlight_selects_and_highlights_matching_row(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let seed = PageSeed {
+            nav: Some(NavTarget::AgentIntegration {
+                highlight: Some("forge".to_owned()),
+            }),
+            ..PageSeed::default()
+        };
+        let studio_holder: std::cell::RefCell<Option<Entity<Studio>>> =
+            std::cell::RefCell::new(None);
+        let window = cx.add_window(|window, cx| {
+            let studio = cx.new(|cx| {
+                Studio::with_counts_loader(
+                    std::sync::Arc::new(|_, _| crate::studio_read::ShellCountsLoad {
+                        counts: Default::default(),
+                        projects: Default::default(),
+                    }),
+                    cx,
+                )
+            });
+            *studio_holder.borrow_mut() = Some(studio.clone());
+            gpui_kit::component::Root::new(studio, window, cx)
+        });
+        let studio = studio_holder.borrow().clone().expect("studio");
+        let page_entity = cx
+            .update_window(window.into(), |_, window, cx| {
+                studio.update(cx, |_, cx| build(window, cx, &seed))
+            })
+            .expect("build integration page");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let page = page_entity.read(cx);
+            assert_eq!(page.highlighted_entry.as_deref(), Some("forge"));
+            let table = page.table.read(cx);
+            assert_eq!(table.delegate().highlighted_entry.as_deref(), Some("forge"));
+            let expected_ix = table
+                .delegate()
+                .rows
+                .iter()
+                .position(|r| r.name == "forge")
+                .expect("forge row should exist");
+            assert_eq!(table.selected_row(), Some(expected_ix));
+        })
+        .expect("verify highlight row");
     }
 }

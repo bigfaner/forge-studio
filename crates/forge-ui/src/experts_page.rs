@@ -23,7 +23,7 @@ use gpui_kit::{
 
 use crate::catalog::{self, Entry};
 use crate::common::widgets;
-use crate::pages::{NavEvent, PageSeed};
+use crate::pages::{NavEvent, NavTarget, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {
@@ -1095,15 +1095,19 @@ impl ExpertsPage {
                             window.close_dialog(cx);
                             page.import_dialog = None;
                         }
-                        window.push_notification(
-                            Notification::success(format!("已导入专家 {}", imported.name)),
+                        let imported_name = imported.name.clone();
+                        push_install_toast(
+                            cx.entity().downgrade(),
+                            format!("已导入专家 {imported_name}"),
+                            imported_name.clone(),
+                            window,
                             cx,
                         );
                         page.state = page.state.clone().apply(
-                            ExpertsEvent::Select(Some(imported.name.clone())),
+                            ExpertsEvent::Select(Some(imported_name.clone())),
                             &page.scan_entries(),
                         );
-                        page.pending_scroll_to = Some(imported.name);
+                        page.pending_scroll_to = Some(imported_name);
                         page.reload_scan_holding_busy(cx);
                     }
                     Err(error) => {
@@ -1137,9 +1141,15 @@ impl ExpertsPage {
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 match outcome {
-                    WriteOutcome::Saved { .. } => {
+                    WriteOutcome::Saved { name } => {
                         page.state = page.state.clone().apply(ExpertsEvent::Save, &[]);
-                        window.push_notification(Notification::success(saved_message()), cx);
+                        push_install_toast(
+                            cx.entity().downgrade(),
+                            saved_message(),
+                            name,
+                            window,
+                            cx,
+                        );
                         page.reload_scan(cx);
                     }
                     WriteOutcome::SaveFailed { name: _, reason } => {
@@ -1669,6 +1679,38 @@ fn delete_target_row(
                 .child(reason),
         )
         .into_any_element()
+}
+
+fn push_install_toast(
+    page: gpui_kit::WeakEntity<ExpertsPage>,
+    message: impl Into<SharedString>,
+    target_name: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.push_notification(
+        Notification::success(message)
+            .action(move |_, _, cx| {
+                let page = page.clone();
+                let target_name = target_name.clone();
+                let notification = cx.entity();
+                Button::new("toast-goto-install")
+                    .label("去安装 →")
+                    .on_click(move |_, window, cx| {
+                        let _ = page.update(cx, |_, cx| {
+                            cx.emit(NavEvent {
+                                target: NavTarget::AgentIntegration {
+                                    highlight: Some(target_name.clone()),
+                                },
+                                selection: None,
+                            });
+                        });
+                        notification.update(cx, |n, cx| n.dismiss(window, cx));
+                    })
+            })
+            .autohide(true),
+        cx,
+    );
 }
 
 fn perform_write(job: &WriteJob, home: &Path) -> WriteOutcome {
