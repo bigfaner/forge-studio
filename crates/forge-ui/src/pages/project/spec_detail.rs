@@ -528,30 +528,54 @@ impl SpecDetailPage {
                 else {
                     return;
                 };
-                match write.transition_spec(&project_key, &slug, to, note) {
-                    Ok(()) => {
-                        window.push_notification(
-                            Notification::success(format!("已流转 {slug} → {}", to.label())),
-                            cx,
-                        );
-                        page.update(cx, |page: &mut SpecDetailPage, cx| {
-                            cx.emit(ShellStatus::SpecDetailCard { slug: slug.clone() });
-                            page.reload(cx);
-                        })
-                        .ok();
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("状态流转失败：{failure}")),
-                        cx,
-                    ),
-                }
+                let write = Arc::clone(&write);
+                let project_key = project_key.clone();
+                let task_slug = slug.clone();
+                let toast_slug = slug.clone();
+                let note = note.to_owned();
+                let page = page.clone();
                 window.close_dialog(cx);
+                let task = cx.background_spawn(async move {
+                    write.transition_spec(&project_key, &task_slug, to, &note)
+                });
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = page.update_in(cx, |page: &mut SpecDetailPage, window, cx| {
+                            page.settle_spec_status_transition(result, &toast_slug, to, window, cx);
+                        });
+                    })
+                    .detach();
             }),
         );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
         });
+    }
+
+    fn settle_spec_status_transition(
+        &mut self,
+        result: Result<(), WriteFailure>,
+        slug: &str,
+        to: SpecStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                window.push_notification(
+                    Notification::success(format!("已流转 {slug} → {}", to.label())),
+                    cx,
+                );
+                cx.emit(ShellStatus::SpecDetailCard {
+                    slug: slug.to_owned(),
+                });
+                self.reload(cx);
+            }
+            Err(failure) => window
+                .push_notification(Notification::error(format!("状态流转失败：{failure}")), cx),
+        }
     }
 }
 
