@@ -861,6 +861,29 @@ impl ExpertsPage {
         self.begin_edit(ExpertDraft::new_draft(""), window, cx);
     }
 
+    fn begin_existing(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let source = match capabilities::read_expert(&catalog::forge_home(), name) {
+            Ok(source) => source,
+            Err(error) => {
+                window.push_notification(
+                    Notification::error(format!("读取专家正本失败：{error}")),
+                    cx,
+                );
+                cx.notify();
+                return;
+            }
+        };
+        self.begin_edit(
+            ExpertDraft {
+                name: name.to_string(),
+                source,
+                is_new: false,
+            },
+            window,
+            cx,
+        );
+    }
+
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         self.state = self
             .state
@@ -1960,18 +1983,7 @@ impl ExpertsPage {
         let open_edit: std::rc::Rc<widgets::DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
                 let _ = page_edit.upgrade().map(|page| {
-                    page.update(cx, |page, cx| {
-                        let source = expert_render_source(&entry.name, false);
-                        page.begin_edit(
-                            ExpertDraft {
-                                name: entry.name.clone(),
-                                source,
-                                is_new: false,
-                            },
-                            window,
-                            cx,
-                        );
-                    });
+                    page.update(cx, |page, cx| page.begin_existing(&entry.name, window, cx));
                 });
             });
         let page_delete = page.clone();
@@ -2898,8 +2910,9 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 6] = [
+    const ROUTING_TESTS: [&str; 7] = [
         "experts_page::tests::detail_head_edit_callback_routes_to_page_edit",
+        "experts_page::tests::detail_head_edit_aborts_when_source_unreadable",
         "experts_page::tests::install_pick_row_callback_routes_to_page_pick",
         "experts_page::tests::entry_toggle_callback_routes_to_page_toggle",
         "experts_page::tests::agent_render_block_maps_page_view_into_render",
@@ -2973,18 +2986,7 @@ mod tests {
         let page = page.clone();
         std::rc::Rc::new(move |entry: &Entry, window, cx| {
             let _ = page.upgrade().map(|page| {
-                page.update(cx, |page, cx| {
-                    let source = expert_render_source(&entry.name, false);
-                    page.begin_edit(
-                        ExpertDraft {
-                            name: entry.name.clone(),
-                            source,
-                            is_new: false,
-                        },
-                        window,
-                        cx,
-                    );
-                });
+                page.update(cx, |page, cx| page.begin_existing(&entry.name, window, cx));
             });
         })
     }
@@ -3027,6 +3029,10 @@ mod tests {
             return;
         }
         let _home = temp_forge_home();
+        let home = catalog::forge_home();
+        capabilities::create_expert(&home, "route-expert").expect("新建专家正本");
+        let source = "---\nname: route-expert\ndescription: 路由\n---\n\n正文";
+        capabilities::save_expert(&home, "route-expert", source).expect("写入专家正本");
         let entry = Entry {
             name: "route-expert".to_string(),
             description: "路由".to_string(),
@@ -3045,6 +3051,30 @@ mod tests {
             .expect("点击编辑按钮应进入编辑态");
         assert!(!edit.is_new);
         assert_eq!(edit.name, "route-expert");
+        assert_eq!(edit.source, source);
+    }
+
+    #[gpui_kit::test]
+    fn detail_head_edit_aborts_when_source_unreadable(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let entry = Entry {
+            name: "missing-expert".to_string(),
+            description: "盘上无正本".to_string(),
+            origin: catalog::Origin::Custom,
+            enabled: true,
+            canonical: None,
+            statuses: Vec::new(),
+        };
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| HeadProbe {
+            page: page.clone(),
+            entry: entry.clone(),
+        });
+        click_in_window(window, SharedString::from("expert-edit-missing-expert"), cx);
+        let editing = page.read_with(cx, |page, _| page.state.edit.clone());
+        assert!(editing.is_none(), "正本读取失败不应进入编辑态");
     }
 
     struct PickProbe {
