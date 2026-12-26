@@ -1,0 +1,62 @@
+id: forge-ui-detail-title-no-id
+valid:
+  - |
+    fn build(index: usize, word: &str, text: &str) -> DetailDialogData {
+        DetailDialogData {
+            title: format!("产品 AC #{index}").into(),
+            badge: Some(word.into()),
+            desc: Some(text.into()),
+        }
+    }
+  - |
+    fn build(ai: usize, spec_title: &str) -> DetailDialogData {
+        DetailDialogData {
+            title: format!("Spec AC #{} · {}", ai + 1, spec_title).into(),
+            badge: None,
+            desc: None,
+        }
+    }
+  - |
+    fn build(summary: String, id: String) -> DetailDialogData {
+        DetailDialogData {
+            title: summary.into(),
+            copy_value: Some(id.into()),
+            headline: Some("Bug 63e78230".into()),
+        }
+    }
+  - |
+    fn build(row: &Row) -> DetailDialogData {
+        DetailDialogData {
+            title: row.title.clone().into(),
+            copy_value: Some(row.id.clone().into()),
+        }
+    }
+invalid:
+  - |
+    fn build(ac: &AcNode) -> DetailDialogData {
+        DetailDialogData {
+            title: ac.id.clone().into(),
+            badge: None,
+        }
+    }
+  - |
+    fn build(module: &ModuleAc) -> DetailDialogData {
+        DetailDialogData {
+            title: module.id.clone().into(),
+            badge: None,
+        }
+    }
+  - |
+    fn build(ac: &AcNode, spec: &SpecNode) -> DetailDialogData {
+        DetailDialogData {
+            title: format!("{} · {}", ac.id, spec.title).into(),
+            badge: None,
+        }
+    }
+  - |
+    fn build(ac: &AcNode) -> crate::common::dialogs::DetailDialogData {
+        crate::common::dialogs::DetailDialogData {
+            title: ac.id.clone().into(),
+            badge: None,
+        }
+    }

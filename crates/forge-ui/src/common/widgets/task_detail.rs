@@ -130,8 +130,7 @@ impl std::fmt::Debug for TaskDialogLinks {
 // ---------------------------------------------------------------------------
 
 /// 元信息键名（渲染与单测共源；ui-usage §4 顺序，无 task_type）。
-pub const META_LABELS: [&str; 11] = [
-    "任务标识",
+pub const META_LABELS: [&str; 10] = [
     "所属 Spec",
     "专家",
     "交付档位",
@@ -170,43 +169,36 @@ pub fn meta_rows(card: &TaskDetailCard) -> Vec<(&'static str, MetaValue)> {
     vec![
         (
             META_LABELS[0],
-            MetaValue::Text(SharedString::from(format!(
-                "{}#{}",
-                card.query.container_slug, task.local_id
-            ))),
-        ),
-        (
-            META_LABELS[1],
             MetaValue::Text(card.query.container_slug.clone().into()),
         ),
-        (META_LABELS[2], dash_of(task.expert.as_deref())),
-        (META_LABELS[3], MetaValue::Tiers(card.detail.tiers.clone())),
-        (META_LABELS[4], dash_of(task.priority.as_deref())),
+        (META_LABELS[1], dash_of(task.expert.as_deref())),
+        (META_LABELS[2], MetaValue::Tiers(card.detail.tiers.clone())),
+        (META_LABELS[3], dash_of(task.priority.as_deref())),
         (
-            META_LABELS[5],
+            META_LABELS[4],
             MetaValue::Text(card.detail.complexity.clone().into()),
         ),
-        (META_LABELS[6], fix.unwrap_or_else(|| dash_of(None))),
+        (META_LABELS[5], fix.unwrap_or_else(|| dash_of(None))),
         (
-            META_LABELS[7],
+            META_LABELS[6],
             MetaValue::Text(card.query.sessions.as_ref().map_or_else(
                 || "—".into(),
                 |sessions| SharedString::from(format!("{} 个", sessions.len())),
             )),
         ),
         (
-            META_LABELS[8],
+            META_LABELS[7],
             MetaValue::Text(card.detail.card.actual_duration_ms.map_or_else(
                 || "—".into(),
                 |ms| SharedString::from(format!("{} 分钟", (ms + 30_000) / 60_000)),
             )),
         ),
         (
-            META_LABELS[9],
+            META_LABELS[8],
             MetaValue::Text(crate::common::labels::time_label(&task.created_at).into()),
         ),
         (
-            META_LABELS[10],
+            META_LABELS[9],
             MetaValue::Text(crate::common::labels::time_label(&task.updated_at).into()),
         ),
     ]
@@ -1113,11 +1105,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn meta_labels_list_eleven_chinese_fields_without_task_type() {
+    fn meta_labels_list_ten_chinese_fields_without_task_type_or_dup_id() {
         assert_eq!(
             META_LABELS,
             [
-                "任务标识",
                 "所属 Spec",
                 "专家",
                 "交付档位",
@@ -1129,7 +1120,7 @@ mod tests {
                 "创建时间",
                 "更新时间",
             ],
-            "元信息两列十一行，task_type 不显示"
+            "元信息两列十行，task_type 不显示且不与 headline 重复任务标识"
         );
         assert_eq!(meta_rows_label_count(), META_LABELS.len());
     }

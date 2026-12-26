@@ -3443,16 +3443,14 @@ fn task_dialog_scenario() -> Scenario {
             );
             let title_text = text_under(window, "task-dlg-title");
             assert_eq!(title_text, "九段齐全任务", "标题行应以任务标题领头");
-            // 创建时间 / 更新时间走时间词表：本地短格式（YYYY-MM-DD HH:MM），无 ISO T/Z。
-            for ix in [9u8, 10] {
+            for ix in [8u8, 9] {
                 let shown = text_under(window, &format!("task-dlg-value-{ix}"));
                 assert!(
                     !shown.contains('T') && !shown.contains('Z'),
                     "元信息时间行 {ix} 应为本地短格式，实际「{shown}」"
                 );
             }
-            // 元信息两列十一行：键 0 与键 1 同行（两列），键 2 换行。
-            for ix in 0..11u8 {
+            for ix in 0..10u8 {
                 let key = window
                     .try_find(eid_dyn(format!("task-dlg-key-{ix}")))
                     .unwrap_or_else(|| panic!("元信息键 {ix} 应在场"));

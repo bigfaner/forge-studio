@@ -1,0 +1,46 @@
+id: forge-ui-detail-title-no-id
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "DetailDialogData.title 禁止直接包含 .id 字段：标题应使用可读名称或序号（如「产品 AC #1」「模块 AC #1」「Spec AC #1 · <标题>」），短 ID 放在 headline / copy_value 位"
+note: |
+  修复：移除 title 中的 .id 访问，改用人类可读标题或序号；如需保留标识与复制能力，
+  将短 ID 放入 DetailDialogData.headline，完整 ID 放入 DetailDialogData.copy_value。
+rule:
+  all:
+    - kind: field_initializer
+    - has:
+        field: field
+        kind: field_identifier
+        regex: "^title$"
+    - inside:
+        stopBy: neighbor
+        kind: field_initializer_list
+        inside:
+          stopBy: neighbor
+          kind: struct_expression
+          has:
+            field: name
+            regex: "(^|::)DetailDialogData$"
+    - any:
+        - has:
+            stopBy: end
+            kind: field_expression
+            has:
+              field: field
+              kind: field_identifier
+              regex: "^id$"
+        - has:
+            stopBy: end
+            kind: macro_invocation
+            has:
+              kind: token_tree
+              regex: '\.id\b'
+  not:
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        stopBy: neighbor
+        regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'

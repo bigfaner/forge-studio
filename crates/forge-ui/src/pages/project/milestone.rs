@@ -889,7 +889,7 @@ fn roadmap_ac_row(
         status: None,
         copy_value: None,
         sections: Vec::new(),
-        title: ac.id.clone().into(),
+        title: format!("产品 AC #{index}").into(),
         badge: Some(word.into()),
         desc: Some(ac.text.clone().into()),
         kind: DetailDialogKind::Stacked,
