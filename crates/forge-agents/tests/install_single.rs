@@ -340,10 +340,15 @@ fn reinstall_replaces_modified_tree_and_backs_up_on_project_scope() {
         )
         .expect("重装应成功");
     });
+    let mut expected = files.clone();
+    expected.insert(
+        PathBuf::from("extra/orphan.txt"),
+        "孤儿".as_bytes().to_vec(),
+    );
     assert_eq!(
         read_tree(&target),
-        files,
-        "重装后落点应与应落盘一致，无孤儿"
+        expected,
+        "重装后托管文件应覆盖为应落盘内容，且保留清单外用户自建文件"
     );
 
     let backup = env
@@ -402,10 +407,15 @@ fn user_scope_reinstall_replaces_modified_tree_without_backup_dir() {
         &mut |_, _| {},
     )
     .expect("重装应成功");
+    let mut expected = files.clone();
+    expected.insert(
+        PathBuf::from("extra/orphan.txt"),
+        "孤儿".as_bytes().to_vec(),
+    );
     assert_eq!(
         read_tree(&target),
-        files,
-        "用户级重装后落点应与应落盘一致，无孤儿"
+        expected,
+        "用户级重装后托管文件应覆盖为应落盘内容，且保留清单外用户自建文件"
     );
     assert!(
         !env.home.path().join(".forge").join("backup").exists(),

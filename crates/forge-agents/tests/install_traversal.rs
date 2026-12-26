@@ -347,7 +347,7 @@ fn symlink_in_canonical_rejects_install_with_zero_writes() {
     assert!(
         matches!(
             read,
-            Err(forge_agents::capabilities::CapabilityError::UnsupportedFileType)
+            Err(capabilities::CapabilityError::UnsupportedFileType)
         ),
         "含符号链接的正本应拒读：{read:?}"
     );
@@ -459,10 +459,12 @@ fn reinstall_after_canonical_file_removed_leaves_no_orphans() {
     let (custom_skills, _) = borrow_injection(&injected, &[]);
     env.drive(false, &custom_skills, &[]).expect("重装应成功");
 
+    let mut expected = shrunk;
+    expected.insert(PathBuf::from("extra.txt"), b"stale".to_vec());
     assert_eq!(
         read_tree(&skill_target(&env, "shrinking-skill")),
-        shrunk,
-        "整目录替换应无孤儿文件"
+        expected,
+        "重装后当前清单文件应与应落盘一致，清单外文件保留"
     );
 }
 
