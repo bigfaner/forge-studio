@@ -17,13 +17,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 
-use crate::catalog::{self, Entry, MergeInput, MergedStatus};
+use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
+use crate::catalog::{self, Entry};
 use crate::common::widgets::{self, TreeState};
-use crate::pages::{NavEvent, NavTarget, PageSeed};
+use crate::pages::{NavEvent, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillView {
@@ -89,7 +90,7 @@ impl EditDraft {
     #[must_use]
     pub fn new_draft(name: &str) -> Self {
         let mut files = BTreeMap::new();
-        files.insert(PathBuf::from("SKILL.md"), draft_template(name));
+        files.insert(PathBuf::from("SKILL.md"), catalog::draft_template(name));
         Self {
             name: name.to_string(),
             files,
@@ -107,34 +108,6 @@ impl EditDraft {
             active: PathBuf::from("SKILL.md"),
         }
     }
-}
-
-#[must_use]
-pub fn draft_template(name: &str) -> String {
-    format!("---\nname: {name}\ndescription: \n---\n\n")
-}
-
-#[must_use]
-pub fn with_frontmatter_name(source: &str, name: &str) -> String {
-    let Some(rest) = source.strip_prefix("---\n") else {
-        return source.to_string();
-    };
-    let Some(closing) = rest.find("\n---") else {
-        return source.to_string();
-    };
-    let front = &rest[..closing];
-    let rewritten: String = front
-        .lines()
-        .map(|line| {
-            if line.trim_start().starts_with("name:") {
-                format!("name: {name}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("---\n{rewritten}{}", &rest[closing..])
 }
 
 #[must_use]
@@ -197,27 +170,6 @@ pub fn new_path_error_message(error: RelPathError) -> String {
 
 fn editing_entry_matches(edit: Option<&EditDraft>, name: &str) -> bool {
     edit.is_some_and(|editing| editing.name == *name)
-}
-
-#[derive(Clone, Debug)]
-pub enum WriteJob {
-    Save {
-        name: String,
-        files: BTreeMap<PathBuf, Vec<u8>>,
-        is_new: bool,
-    },
-    SetEnabled {
-        name: String,
-        enabled: bool,
-    },
-}
-
-#[derive(Debug)]
-pub enum WriteOutcome {
-    Saved { name: String },
-    SaveFailed { name: String, reason: String },
-    Toggled { name: String, enabled: bool },
-    ToggleFailed { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,8 +286,8 @@ impl SkillsState {
                     let source = edit
                         .files
                         .entry(PathBuf::from("SKILL.md"))
-                        .or_insert_with(|| draft_template(&name));
-                    *source = with_frontmatter_name(source, &name);
+                        .or_insert_with(|| catalog::draft_template(&name));
+                    *source = catalog::with_frontmatter_name(source, &name);
                 }
             }
             SkillsEvent::SetDraftSource(source) => {
@@ -419,80 +371,7 @@ pub fn tree_nodes<V>(files: &BTreeMap<PathBuf, V>) -> Vec<widgets::FileNode> {
         .collect()
 }
 
-// common/ 只依赖 gpui-kit，内核状态的映射收敛在页面侧共享辅助层（experts/hooks 复用此 impl）。
-impl From<EntryStatus> for widgets::EntryStatus {
-    fn from(status: EntryStatus) -> Self {
-        match status {
-            EntryStatus::Installed => Self::Installed,
-            EntryStatus::Missing => Self::Missing,
-            EntryStatus::Stale => Self::Stale,
-            EntryStatus::PendingUninstall => Self::PendingUninstall,
-            EntryStatus::Foreign => Self::Foreign,
-            EntryStatus::Unknown => Self::Unknown,
-        }
-    }
-}
-
-#[must_use]
-pub fn effective_view_root(
-    project_root: Option<&Path>,
-    project_installed: bool,
-    user_root: &Path,
-) -> (forge_agents::Scope, PathBuf) {
-    if project_installed && let Some(root) = project_root {
-        return (forge_agents::Scope::Project, root.to_path_buf());
-    }
-    (forge_agents::Scope::User, user_root.to_path_buf())
-}
-
-/// 单条目逐 Agent 的合并状态（UserBadge 保留原样供徽标渲染）。
-#[must_use]
-pub fn merged_statuses(
-    entry: &Entry,
-    project: Option<&Entry>,
-    input: MergeInput,
-) -> Vec<MergedStatus> {
-    entry
-        .statuses
-        .iter()
-        .enumerate()
-        .map(|(ix, &user_status)| {
-            catalog::merge_status(
-                input,
-                user_status,
-                project
-                    .and_then(|project| project.statuses.get(ix))
-                    .copied(),
-            )
-        })
-        .collect()
-}
-
-/// 两级扫描按条目名对齐合并为当前口径条目；「用户级」徽标位按已装计数。
-#[must_use]
-pub fn merged_entries(input: MergeInput, user: &[Entry], project: Option<&[Entry]>) -> Vec<Entry> {
-    user.iter()
-        .map(|entry| {
-            let project_entry = project.and_then(|entries| {
-                entries
-                    .iter()
-                    .find(|candidate| candidate.name == entry.name)
-            });
-            let mut merged = entry.clone();
-            merged.statuses = merged_statuses(entry, project_entry, input)
-                .into_iter()
-                .map(|status| match status {
-                    MergedStatus::Level(status) => status,
-                    MergedStatus::UserBadge => EntryStatus::Installed,
-                })
-                .collect();
-            merged
-        })
-        .collect()
-}
-
-type SourceFilesMap = BTreeMap<PathBuf, String>;
-type SkillSourceCache = BTreeMap<String, Result<SourceFilesMap, String>>;
+type SkillSourceCache = capability_ops::SkillSourceCache;
 
 pub struct SkillsPage {
     state: SkillsState,
@@ -855,13 +734,18 @@ impl SkillsPage {
         )
     }
 
-    /// 装配期与写径回流的统一读入口：单 kind 两级扫描进后台 Task，
-    /// 完成后回填内存快照；render 与事件处理器只读快照，零读盘。
     fn reload_scan(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
+        let env = CapabilityEnv::from_system();
         cx.spawn(async move |page, cx| {
             let (scan, sources) = cx
-                .background_spawn(async move { scan_skills_with_sources(project_root.as_deref()) })
+                .background_spawn(async move {
+                    capability_ops::scan_skills_with_sources(
+                        &env,
+                        project_root.as_deref(),
+                        view_source_files,
+                    )
+                })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
@@ -876,12 +760,18 @@ impl SkillsPage {
         .detach();
     }
 
-    /// 写径完成后的失效重读：busy 保持到重扫落地才清（导入完成 ≠ 列表含新条目）。
     fn reload_scan_holding_busy(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
+        let env = CapabilityEnv::from_system();
         cx.spawn(async move |page, cx| {
             let (scan, sources) = cx
-                .background_spawn(async move { scan_skills_with_sources(project_root.as_deref()) })
+                .background_spawn(async move {
+                    capability_ops::scan_skills_with_sources(
+                        &env,
+                        project_root.as_deref(),
+                        view_source_files,
+                    )
+                })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
@@ -1122,7 +1012,7 @@ impl SkillsPage {
             .map(|(path, text)| (path.clone(), text.clone().into_bytes()))
             .collect();
         Self::spawn_write(
-            WriteJob::Save {
+            WriteJob::SaveSkill {
                 name: edit.name,
                 files,
                 is_new: edit.is_new,
@@ -1167,6 +1057,7 @@ impl SkillsPage {
     fn toggle_enabled(name: &str, enabled: bool, _window: &mut Window, cx: &mut Context<Self>) {
         Self::spawn_write(
             WriteJob::SetEnabled {
+                kind: CapabilityKind::Skill,
                 name: name.to_string(),
                 enabled,
             },
@@ -1185,20 +1076,17 @@ impl SkillsPage {
         self.state.delete_scan = None;
         self.state.delete_failures = Vec::new();
         cx.notify();
-        // 级联落点扫描进后台 Task，完成后回 UI 线程开对话框（读走后台 Task 纪律）。
-        let home = catalog::forge_home();
-        let user_root = catalog::user_root();
+        let env = CapabilityEnv::from_system();
         let projects = self.projects.clone();
         let name = name.to_string();
         cx.spawn(async move |page, cx| {
             let pick = name.clone();
             let scan = cx
                 .background_spawn(async move {
-                    catalog::scan_delete_targets(
+                    capability_ops::scan_delete_targets(
+                        &env,
                         CapabilityKind::Skill,
                         &name,
-                        &home,
-                        &user_root,
                         &projects,
                     )
                 })
@@ -1215,10 +1103,6 @@ impl SkillsPage {
         .detach();
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "删除对话框的分组落点行、失败标记与确认动作一体成形，拆分会散落上下文"
-    )]
     fn show_delete_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.state.delete_pick.clone() else {
             return;
@@ -1226,145 +1110,27 @@ impl SkillsPage {
         let Some(scan) = self.state.delete_scan.clone() else {
             return;
         };
-        let failures = self.state.delete_failures.clone();
-        let total: usize = scan.groups.iter().map(|group| group.targets.len()).sum();
-        let label = if total > 0 {
-            format!("删除并卸载 ({total})")
-        } else {
-            "删除".to_string()
-        };
         let user_root = catalog::user_root();
-        let agents = catalog::agent_display_names();
-        let border = cx.theme().border;
-        let mono = cx.theme().mono_font_family.clone();
-        let muted = cx.theme().muted_foreground;
+        let spec = capability_ops::build_delete_dialog_spec(
+            CapabilityKind::Skill,
+            "skill",
+            &name,
+            "将删除正本（技能为整目录树）。",
+            &scan,
+            &self.state.delete_failures,
+            &user_root,
+        );
         let page = cx.entity().downgrade();
-        let on_confirm = {
+        let on_confirm: widgets::DialogCallback = {
             let page = page.clone();
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            std::rc::Rc::new(move |_, cx| {
                 page.update(cx, SkillsPage::confirm_delete).ok();
-            }
+            })
         };
-        window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let mut rows: Vec<AnyElement> = Vec::new();
-            for group in &scan.groups {
-                rows.push(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(group.label.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(muted)
-                                .child(format!("{} 条", group.targets.len())),
-                        )
-                        .into_any_element(),
-                );
-                for target in &group.targets {
-                    let path = catalog::install_target_path(
-                        CapabilityKind::Skill,
-                        target.agent_ix,
-                        target.scope,
-                        target
-                            .project
-                            .as_ref()
-                            .map_or(user_root.as_path(), |project| project.root.as_path()),
-                    );
-                    let failed = failures
-                        .iter()
-                        .find(|failure| &failure.target == target)
-                        .map(|failure| failure.reason.clone());
-                    rows.push(delete_target_row(
-                        cx,
-                        agents[target.agent_ix],
-                        &group.label,
-                        &path,
-                        failed,
-                        border,
-                        mono.clone(),
-                    ));
-                }
-                let group_failures = scan
-                    .failures
-                    .iter()
-                    .filter(|failure| failure.project_key == group.project_key)
-                    .enumerate()
-                    .map(|(failure_ix, failure)| {
-                        let id = match &group.project_key {
-                            Some(key) => format!("skill-delete-scan-fail-{key}-{failure_ix}"),
-                            None => format!("skill-delete-scan-fail-user-{failure_ix}"),
-                        };
-                        div()
-                            .id(SharedString::from(id))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .child(format!("扫描失败：{}", failure.reason))
-                            .into_any_element()
-                    });
-                rows.extend(group_failures);
-            }
-            dialog
-                .w(px(560.))
-                .title(format!("删除「{name}」"))
-                .child(
-                    v_flex()
-                        .p_4()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .child("将删除正本（技能为整目录树）。"),
-                        )
-                        .when(!scan.groups.is_empty(), |block| {
-                            block
-                                .child(
-                                    div().text_size(px(12.)).child(
-                                        "将从以下 Agent 级联卸载（只卸技能/专家资产，不动 MCP、hooks、托管块）：",
-                                    ),
-                                )
-                                .children(rows)
-                        })
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(muted)
-                                .child(
-                                    "删除后正本与各 Agent 落点一并移除，不可撤销；落点删除前不做备份。",
-                                ),
-                        ),
-                )
-                .footer(widgets::dialog_footer_buttons(
-                    "skill-delete-cancel",
-                    "skill-delete-confirm",
-                    label.clone(),
-                    Button::danger,
-                    on_confirm.clone(),
-                ))
-                .on_ok({
-                    let page = page.clone();
-                    move |_, _, cx| {
-                        page.update(cx, SkillsPage::confirm_delete).ok();
-                        true
-                    }
-                })
-                .on_cancel({
-                    let page = page.clone();
-                    move |_, _, cx| {
-                        page.update(cx, SkillsPage::cancel_delete).ok();
-                        true
-                    }
-                })
+        let on_cancel: widgets::DialogCallback = std::rc::Rc::new(move |_, cx| {
+            page.update(cx, SkillsPage::cancel_delete).ok();
         });
+        widgets::open_delete_cascade_dialog(window, cx, spec, on_confirm, on_cancel);
     }
 
     fn cancel_delete(&mut self, cx: &mut Context<Self>) {
@@ -1381,13 +1147,12 @@ impl SkillsPage {
         };
         self.state = self.state.clone().apply(SkillsEvent::SetBusy(true), &[]);
         cx.notify();
-        let home = catalog::forge_home();
-        let user_root = catalog::user_root();
+        let env = CapabilityEnv::from_system();
         let toast_name = name.clone();
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    catalog::delete_cascade(&home, CapabilityKind::Skill, &name, &user_root, &scan)
+                    capability_ops::delete_cascade(&env, CapabilityKind::Skill, &name, &scan)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
@@ -1501,7 +1266,7 @@ impl SkillsPage {
                             page.import_dialog = None;
                         }
                         let imported_name = imported.name.clone();
-                        push_install_toast(
+                        capability_ops::push_install_toast(
                             cx.entity().downgrade(),
                             format!("已导入技能 {imported_name}"),
                             imported_name.clone(),
@@ -1539,16 +1304,16 @@ impl SkillsPage {
     }
 
     fn spawn_write(job: WriteJob, cx: &mut Context<Self>) {
-        let home = catalog::forge_home();
+        let env = CapabilityEnv::from_system();
         cx.spawn(async move |page, cx| {
             let outcome = cx
-                .background_spawn(async move { perform_write(&job, &home) })
+                .background_spawn(async move { capability_ops::perform_write_in(&env, &job) })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 match outcome {
                     WriteOutcome::Saved { name } => {
                         page.state = page.state.clone().apply(SkillsEvent::Save, &[]);
-                        push_install_toast(
+                        capability_ops::push_install_toast(
                             cx.entity().downgrade(),
                             saved_message(),
                             name,
@@ -1644,7 +1409,7 @@ impl SkillsPage {
             .project_statuses(name)
             .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
             .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = effective_view_root(
+        let (scope, view_root) = capability_ops::effective_view_root(
             self.project_root.as_deref(),
             project_installed,
             &catalog::user_root(),
@@ -1759,26 +1524,17 @@ impl SkillsPage {
                 let name_for_select = name.clone();
                 let builtin = entry.origin == catalog::Origin::Builtin;
                 let page_toggle = cx.entity();
-                let enabled = entry.enabled;
-                let toggle = (!builtin).then(|| {
-                    let name = name.clone();
-                    widgets::entry_toggle(
-                        SharedString::from(format!("skill-toggle-{name}")),
-                        enabled,
-                        toggle_enabled_action(page_toggle, name),
-                    )
-                });
-                let active = selected.as_deref() == Some(name.as_str());
-                widgets::entry_card(
+                let toggle = (!builtin).then(|| toggle_enabled_action(page_toggle, name.clone()));
+                widgets::capability_entry_card(
                     cx,
-                    widgets::EntryCard {
+                    widgets::CapabilityEntryItem {
                         index: ix,
-                        active,
+                        active: selected.as_deref() == Some(name.as_str()),
                         name: &name,
                         description: &entry.description,
                         builtin,
-                        badges: div().into_any_element(),
-                        toggle,
+                        enabled: entry.enabled,
+                        toggle_id: SharedString::from(format!("skill-toggle-{name}")),
                     },
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
@@ -1787,20 +1543,11 @@ impl SkillsPage {
                         );
                         cx.notify();
                     }),
+                    toggle,
                 )
-                .into_any_element()
             })
             .collect();
-        div()
-            .id("skill-list")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-            .track_scroll(&self.list_scroll)
-            .vertical_scrollbar(&self.list_scroll)
-            .py(px(6.))
-            .children(cards)
-            .into_any_element()
+        widgets::capability_list_container("skill-list", &self.list_scroll, cards)
     }
 
     fn with_panel_tracking(container: Div, cx: &mut Context<Self>) -> Div {
@@ -1854,7 +1601,7 @@ impl SkillsPage {
         let source = draft.files.get(&draft.active).map_or("", String::as_str);
         let busy = self.state.busy;
         let save_error = self.state.save_error.clone();
-        let name_valid = !draft.is_new || valid_draft_name(&draft.name);
+        let name_valid = !draft.is_new || catalog::valid_draft_name(&draft.name);
         let name_error =
             (draft.is_new && !name_valid).then(|| "名称只能用小写字母、数字与连字符".to_string());
         let tree_input = Input::new(&self.tree_input).small().w_full();
@@ -2093,7 +1840,7 @@ impl SkillsPage {
             .project_statuses(&name)
             .and_then(|statuses| statuses.get(preview_agent_ix).copied())
             .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = effective_view_root(
+        let (scope, view_root) = capability_ops::effective_view_root(
             self.project_root.as_deref(),
             project_installed,
             &catalog::user_root(),
@@ -2169,163 +1916,8 @@ impl SkillsPage {
     }
 }
 
-fn scan_skills_with_sources(
-    project_root: Option<&Path>,
-) -> (Result<catalog::TwoLevelEntries, String>, SkillSourceCache) {
-    let scan = catalog::scan_two_level(CapabilityKind::Skill, project_root);
-    let home = catalog::forge_home();
-    let mut sources = BTreeMap::new();
-    if let Ok(entries) = &scan {
-        for entry in entries.user.iter().chain(entries.project.iter().flatten()) {
-            if entry.origin == catalog::Origin::Custom && !sources.contains_key(&entry.name) {
-                sources.insert(entry.name.clone(), view_source_files(entry, &home));
-            }
-        }
-    }
-    (scan, sources)
-}
-
-#[must_use]
-pub fn valid_draft_name(name: &str) -> bool {
-    forge_agents::validate_name(name).is_ok()
-}
-
-/// 删除对话框的单条落点行：失败行列 Agent 名 + 层级/项目 + 原因（原因行内
-/// 换行不出框），琥珀标记独立成 pill；未失败行仍列落点路径。
-#[must_use]
-fn delete_target_row(
-    cx: &App,
-    agent: &'static str,
-    scope_label: &str,
-    path: &Path,
-    failed: Option<String>,
-    border: gpui_kit::Hsla,
-    mono: SharedString,
-) -> AnyElement {
-    let row = h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap_2()
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(border)
-        .child(widgets::pill(cx, widgets::PillVariant::Default, agent));
-    let Some(reason) = failed else {
-        return row
-            .child(
-                div()
-                    .min_w_0()
-                    .font_family(mono)
-                    .text_size(px(11.5))
-                    .text_ellipsis()
-                    .child(path.display().to_string()),
-            )
-            .into_any_element();
-    };
-    row.items_start()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(cx.theme().muted_foreground)
-                .child(scope_label.to_string()),
-        )
-        .child(widgets::pill(cx, widgets::PillVariant::Amber, "卸载失败"))
-        .child(
-            div()
-                .id(SharedString::from(reason.clone()))
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.5))
-                .child(reason),
-        )
-        .into_any_element()
-}
-
-fn push_install_toast(
-    page: gpui_kit::WeakEntity<SkillsPage>,
-    message: impl Into<SharedString>,
-    target_name: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.push_notification(
-        Notification::success(message)
-            .action(move |_, _, cx| {
-                let page = page.clone();
-                let target_name = target_name.clone();
-                let notification = cx.entity();
-                Button::new("toast-goto-install")
-                    .label("去安装 →")
-                    .on_click(move |_, window, cx| {
-                        let _ = page.update(cx, |_, cx| {
-                            cx.emit(NavEvent {
-                                target: NavTarget::AgentIntegration {
-                                    highlight: Some(target_name.clone()),
-                                },
-                                selection: None,
-                            });
-                        });
-                        notification.update(cx, |n, cx| n.dismiss(window, cx));
-                    })
-            })
-            .autohide(true),
-        cx,
-    );
-}
-
-fn perform_write(job: &WriteJob, home: &Path) -> WriteOutcome {
-    match job {
-        WriteJob::Save {
-            name,
-            files,
-            is_new,
-        } => perform_save(home, name, files, *is_new),
-        WriteJob::SetEnabled { name, enabled } => perform_set_enabled(home, name, *enabled),
-    }
-}
-
-fn perform_save(
-    home: &Path,
-    name: &str,
-    files: &BTreeMap<PathBuf, Vec<u8>>,
-    is_new: bool,
-) -> WriteOutcome {
-    let outcome = (|| {
-        if is_new {
-            capabilities::create_skill(home, name)?;
-        }
-        capabilities::save_skill(home, name, files)
-    })();
-    match outcome {
-        Ok(()) => WriteOutcome::Saved {
-            name: name.to_owned(),
-        },
-        Err(error) => WriteOutcome::SaveFailed {
-            name: name.to_owned(),
-            reason: error.to_string(),
-        },
-    }
-}
-
-fn perform_set_enabled(home: &Path, name: &str, enabled: bool) -> WriteOutcome {
-    match capabilities::set_enabled(home, CapabilityKind::Skill, name, enabled) {
-        Ok(()) => WriteOutcome::Toggled {
-            name: name.to_owned(),
-            enabled,
-        },
-        Err(error) => WriteOutcome::ToggleFailed {
-            reason: error.to_string(),
-        },
-    }
-}
-
 impl Render for SkillsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let entries = self.scan_entries();
         let count = format!("{} 项", self.state.visible(&entries).len());
         let busy = self.state.busy;
@@ -2333,59 +1925,25 @@ impl Render for SkillsPage {
         let list = self.render_list(&entries, cx);
         let (detail, panel) = self.render_detail(&entries, window, cx);
         let search = widgets::search_input(&self.search, 170., "skills-search-input");
-        let header = widgets::page_header(
-            cx,
-            "技能",
-            &count,
-            h_flex()
-                .gap_2()
-                .child(search.into_any_element())
-                .child(
-                    Button::new("skill-import")
-                        .small()
-                        .label("导入")
-                        .disabled(busy || editing)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.open_import(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("skill-new")
-                        .small()
-                        .primary()
-                        .label("＋ 新建技能")
-                        .disabled(busy || editing)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.begin_new(window, cx);
-                        })),
-                )
-                .into_any_element(),
+        let banner = self.scan_failed_banner(cx);
+        let actions = widgets::capability_header_actions(
+            widgets::CapabilityHeaderActionsSpec {
+                import_id: "skill-import",
+                new_id: "skill-new",
+                new_label: "＋ 新建技能",
+                busy,
+                editing,
+            },
+            search.into_any_element(),
+            cx.listener(|page, _, window, cx| {
+                page.open_import(window, cx);
+            }),
+            cx.listener(|page, _, window, cx| {
+                page.begin_new(window, cx);
+            }),
         );
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .bg(theme.background)
-            .child(header)
-            .children(self.scan_failed_banner(cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        h_resizable("skills-split")
-                            .child(
-                                resizable_panel()
-                                    .size(px(340.))
-                                    .flex_none()
-                                    .self_stretch()
-                                    .child(list),
-                            )
-                            .child(resizable_panel().self_stretch().child(detail)),
-                    )
-                    .children(panel),
-            )
+        let header = widgets::page_header(cx, "技能", &count, actions);
+        widgets::capability_split_shell(cx, "skills-split", header, banner, list, detail, panel)
     }
 }
 
@@ -2867,10 +2425,10 @@ mod tests {
 
     #[test]
     fn valid_draft_name_enforces_slug_rule() {
-        assert!(valid_draft_name("my-skill-2"));
-        assert!(!valid_draft_name(""));
-        assert!(!valid_draft_name("My-Skill"));
-        assert!(!valid_draft_name("有中文"));
+        assert!(catalog::valid_draft_name("my-skill-2"));
+        assert!(!catalog::valid_draft_name(""));
+        assert!(!catalog::valid_draft_name("My-Skill"));
+        assert!(!catalog::valid_draft_name("有中文"));
     }
 
     #[test]
@@ -2962,7 +2520,7 @@ mod tests {
         user.statuses = vec![EntryStatus::Installed, EntryStatus::Missing];
         let mut project = custom_entry(0);
         project.statuses = vec![EntryStatus::Missing, EntryStatus::Installed];
-        let merged = merged_entries(input, &[user], Some(&[project]));
+        let merged = catalog::merged_entries(input, &[user], Some(&[project]));
         assert_eq!(
             merged[0].statuses,
             vec![EntryStatus::Installed, EntryStatus::Installed],
@@ -2976,11 +2534,11 @@ mod tests {
         user.statuses = vec![EntryStatus::Installed];
         let mut project = custom_entry(0);
         project.statuses = vec![EntryStatus::Missing];
-        let statuses = merged_statuses(&user, Some(&project), MergeInput::ProjectLevel);
+        let statuses = catalog::merged_statuses(&user, Some(&project), MergeInput::ProjectLevel);
         assert_eq!(statuses, vec![MergedStatus::UserBadge]);
-        let statuses = merged_statuses(&user, Some(&project), MergeInput::Effective);
+        let statuses = catalog::merged_statuses(&user, Some(&project), MergeInput::Effective);
         assert_eq!(statuses, vec![MergedStatus::Level(EntryStatus::Installed)]);
-        let statuses = merged_statuses(&user, None, MergeInput::ProjectLevel);
+        let statuses = catalog::merged_statuses(&user, None, MergeInput::ProjectLevel);
         assert_eq!(
             statuses,
             vec![MergedStatus::UserBadge],
@@ -2988,9 +2546,9 @@ mod tests {
         );
         let mut absent = custom_entry(0);
         absent.statuses = vec![EntryStatus::Missing];
-        let statuses = merged_statuses(&absent, None, MergeInput::ProjectLevel);
+        let statuses = catalog::merged_statuses(&absent, None, MergeInput::ProjectLevel);
         assert_eq!(statuses, vec![MergedStatus::Level(EntryStatus::Missing)]);
-        let merged = merged_entries(MergeInput::ProjectLevel, &[user], Some(&[project]));
+        let merged = catalog::merged_entries(MergeInput::ProjectLevel, &[user], Some(&[project]));
         assert_eq!(
             merged[0].statuses,
             vec![EntryStatus::Installed],
@@ -3003,15 +2561,15 @@ mod tests {
         let user_root = Path::new("C:/users/u");
         let project_root = Some(Path::new("Z:/proj"));
         assert_eq!(
-            effective_view_root(project_root, true, user_root),
+            capability_ops::effective_view_root(project_root, true, user_root),
             (forge_agents::Scope::Project, PathBuf::from("Z:/proj"))
         );
         assert_eq!(
-            effective_view_root(project_root, false, user_root),
+            capability_ops::effective_view_root(project_root, false, user_root),
             (forge_agents::Scope::User, PathBuf::from("C:/users/u"))
         );
         assert_eq!(
-            effective_view_root(None, true, user_root),
+            capability_ops::effective_view_root(None, true, user_root),
             (forge_agents::Scope::User, PathBuf::from("C:/users/u")),
             "无项目时一律用户根"
         );
@@ -3027,8 +2585,10 @@ mod tests {
             EntryStatus::Foreign,
             EntryStatus::Unknown,
         ];
-        let mapped: Vec<widgets::EntryStatus> =
-            kernel.iter().map(|&status| status.into()).collect();
+        let mapped: Vec<widgets::EntryStatus> = kernel
+            .iter()
+            .map(|&status| catalog::entry_status(status))
+            .collect();
         assert_eq!(
             mapped,
             vec![
@@ -3052,11 +2612,11 @@ mod tests {
     #[test]
     fn with_frontmatter_name_rewrites_only_the_name_line() {
         assert_eq!(
-            with_frontmatter_name("---\nname: old\ndescription: 说明\n---\n\n正文", "new"),
+            catalog::with_frontmatter_name("---\nname: old\ndescription: 说明\n---\n\n正文", "new"),
             "---\nname: new\ndescription: 说明\n---\n\n正文"
         );
         assert_eq!(
-            with_frontmatter_name("# 无 frontmatter", "new"),
+            catalog::with_frontmatter_name("# 无 frontmatter", "new"),
             "# 无 frontmatter"
         );
     }

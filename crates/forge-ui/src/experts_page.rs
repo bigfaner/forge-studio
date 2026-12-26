@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use forge_agents::capabilities::{self, CapabilityKind, EntryStatus};
-use forge_agents::{AGENTS, EXPERTS, Scope, ViewStatus};
+use forge_agents::{AGENTS, EXPERTS, ViewStatus};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{
@@ -15,15 +14,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Render, ScrollHandle, SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
+use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
 use crate::catalog::{self, Entry};
 use crate::common::widgets;
-use crate::pages::{NavEvent, NavTarget, PageSeed};
+use crate::pages::{NavEvent, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {
@@ -92,27 +91,6 @@ impl ExpertDraft {
 
 fn editing_entry_matches(edit: Option<&ExpertDraft>, name: &str) -> bool {
     edit.is_some_and(|editing| editing.name == *name)
-}
-
-#[derive(Clone, Debug)]
-pub enum WriteJob {
-    Save {
-        name: String,
-        source: String,
-        is_new: bool,
-    },
-    SetEnabled {
-        name: String,
-        enabled: bool,
-    },
-}
-
-#[derive(Debug)]
-pub enum WriteOutcome {
-    Saved { name: String },
-    SaveFailed { name: String, reason: String },
-    Toggled { name: String, enabled: bool },
-    ToggleFailed { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -248,18 +226,6 @@ impl ExpertsState {
                 .any(|entry| entry.name.as_str() == selected)
         })
     }
-}
-
-#[must_use]
-pub fn effective_view_root(
-    project_root: Option<&Path>,
-    project_installed: bool,
-    user_root: &Path,
-) -> (Scope, PathBuf) {
-    if project_installed && let Some(root) = project_root {
-        return (Scope::Project, root.to_path_buf());
-    }
-    (Scope::User, user_root.to_path_buf())
 }
 
 pub struct ExpertsPage {
@@ -528,13 +494,14 @@ impl ExpertsPage {
         )
     }
 
-    /// 装配期与写径回流的统一读入口：单 kind 两级扫描进后台 Task，
-    /// 完成后回填内存快照；render 与事件处理器只读快照，零读盘。
     fn reload_scan(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
+        let env = CapabilityEnv::from_system();
         cx.spawn(async move |page, cx| {
             let (scan, sources) = cx
-                .background_spawn(async move { scan_experts_with_sources(project_root.as_deref()) })
+                .background_spawn(async move {
+                    capability_ops::scan_experts_with_sources(&env, project_root.as_deref())
+                })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
@@ -549,12 +516,14 @@ impl ExpertsPage {
         .detach();
     }
 
-    /// 写径完成后的失效重读：busy 保持到重扫落地才清（导入完成 ≠ 列表含新条目）。
     fn reload_scan_holding_busy(&mut self, cx: &mut Context<Self>) {
         let project_root = self.project_root.clone();
+        let env = CapabilityEnv::from_system();
         cx.spawn(async move |page, cx| {
             let (scan, sources) = cx
-                .background_spawn(async move { scan_experts_with_sources(project_root.as_deref()) })
+                .background_spawn(async move {
+                    capability_ops::scan_experts_with_sources(&env, project_root.as_deref())
+                })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.scan = match scan {
@@ -754,7 +723,7 @@ impl ExpertsPage {
             return;
         };
         Self::spawn_write(
-            WriteJob::Save {
+            WriteJob::SaveExpert {
                 name: edit.name,
                 source: edit.source,
                 is_new: edit.is_new,
@@ -766,6 +735,7 @@ impl ExpertsPage {
     fn toggle_enabled(name: &str, enabled: bool, _window: &mut Window, cx: &mut Context<Self>) {
         Self::spawn_write(
             WriteJob::SetEnabled {
+                kind: CapabilityKind::Expert,
                 name: name.to_string(),
                 enabled,
             },
@@ -784,20 +754,17 @@ impl ExpertsPage {
         self.state.delete_scan = None;
         self.state.delete_failures = Vec::new();
         cx.notify();
-        // 级联落点扫描进后台 Task，完成后回 UI 线程开对话框（读走后台 Task 纪律）。
-        let home = catalog::forge_home();
-        let user_root = catalog::user_root();
+        let env = CapabilityEnv::from_system();
         let projects = self.projects.clone();
         let name = name.to_string();
         cx.spawn(async move |page, cx| {
             let pick = name.clone();
             let scan = cx
                 .background_spawn(async move {
-                    catalog::scan_delete_targets(
+                    capability_ops::scan_delete_targets(
+                        &env,
                         CapabilityKind::Expert,
                         &name,
-                        &home,
-                        &user_root,
                         &projects,
                     )
                 })
@@ -814,10 +781,6 @@ impl ExpertsPage {
         .detach();
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "删除对话框的分组落点行、失败标记与确认动作一体成形，拆分会散落上下文"
-    )]
     fn show_delete_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.state.delete_pick.clone() else {
             return;
@@ -825,141 +788,27 @@ impl ExpertsPage {
         let Some(scan) = self.state.delete_scan.clone() else {
             return;
         };
-        let failures = self.state.delete_failures.clone();
-        let total: usize = scan.groups.iter().map(|group| group.targets.len()).sum();
-        let label = if total > 0 {
-            format!("删除并卸载 ({total})")
-        } else {
-            "删除".to_string()
-        };
         let user_root = catalog::user_root();
-        let agents = catalog::agent_display_names();
-        let border = cx.theme().border;
-        let mono = cx.theme().mono_font_family.clone();
-        let muted = cx.theme().muted_foreground;
+        let spec = capability_ops::build_delete_dialog_spec(
+            CapabilityKind::Expert,
+            "expert",
+            &name,
+            "将删除正本（单文件专家）。",
+            &scan,
+            &self.state.delete_failures,
+            &user_root,
+        );
         let page = cx.entity().downgrade();
-        let on_confirm = {
+        let on_confirm: widgets::DialogCallback = {
             let page = page.clone();
-            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            std::rc::Rc::new(move |_, cx| {
                 page.update(cx, ExpertsPage::confirm_delete).ok();
-            }
+            })
         };
-        window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let mut rows: Vec<AnyElement> = Vec::new();
-            for group in &scan.groups {
-                rows.push(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(group.label.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(muted)
-                                .child(format!("{} 条", group.targets.len())),
-                        )
-                        .into_any_element(),
-                );
-                for target in &group.targets {
-                    let path = catalog::install_target_path(
-                        CapabilityKind::Expert,
-                        target.agent_ix,
-                        target.scope,
-                        target
-                            .project
-                            .as_ref()
-                            .map_or(user_root.as_path(), |project| project.root.as_path()),
-                    );
-                    let failed = failures
-                        .iter()
-                        .find(|failure| &failure.target == target)
-                        .map(|failure| failure.reason.clone());
-                    rows.push(delete_target_row(
-                        cx,
-                        agents[target.agent_ix],
-                        &group.label,
-                        &path,
-                        failed,
-                        border,
-                        mono.clone(),
-                    ));
-                }
-                let group_failures = scan
-                    .failures
-                    .iter()
-                    .filter(|failure| failure.project_key == group.project_key)
-                    .enumerate()
-                    .map(|(failure_ix, failure)| {
-                        let id = match &group.project_key {
-                            Some(key) => format!("expert-delete-scan-fail-{key}-{failure_ix}"),
-                            None => format!("expert-delete-scan-fail-user-{failure_ix}"),
-                        };
-                        div()
-                            .id(SharedString::from(id))
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .child(format!("扫描失败：{}", failure.reason))
-                            .into_any_element()
-                    });
-                rows.extend(group_failures);
-            }
-            dialog
-                .w(px(560.))
-                .title(format!("删除「{name}」"))
-                .child(
-                    v_flex()
-                        .p_4()
-                        .gap_2()
-                        .child(div().text_size(px(12.)).child("将删除正本（单文件专家）。"))
-                        .when(!scan.groups.is_empty(), |block| {
-                            block
-                                .child(
-                                    div().text_size(px(12.)).child(
-                                        "将从以下 Agent 级联卸载（只卸技能/专家资产，不动 MCP、hooks、托管块）：",
-                                    ),
-                                )
-                                .children(rows)
-                        })
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(muted)
-                                .child(
-                                    "删除后正本与各 Agent 落点一并移除，不可撤销；落点删除前不做备份。",
-                                ),
-                        ),
-                )
-                .footer(widgets::dialog_footer_buttons(
-                    "expert-delete-cancel",
-                    "expert-delete-confirm",
-                    label.clone(),
-                    Button::danger,
-                    on_confirm.clone(),
-                ))
-                .on_ok({
-                    let page = page.clone();
-                    move |_, _, cx| {
-                        page.update(cx, ExpertsPage::confirm_delete).ok();
-                        true
-                    }
-                })
-                .on_cancel({
-                    let page = page.clone();
-                    move |_, _, cx| {
-                        page.update(cx, ExpertsPage::cancel_delete).ok();
-                        true
-                    }
-                })
+        let on_cancel: widgets::DialogCallback = std::rc::Rc::new(move |_, cx| {
+            page.update(cx, ExpertsPage::cancel_delete).ok();
         });
+        widgets::open_delete_cascade_dialog(window, cx, spec, on_confirm, on_cancel);
     }
 
     fn cancel_delete(&mut self, cx: &mut Context<Self>) {
@@ -976,13 +825,12 @@ impl ExpertsPage {
         };
         self.state = self.state.clone().apply(ExpertsEvent::SetBusy(true), &[]);
         cx.notify();
-        let home = catalog::forge_home();
-        let user_root = catalog::user_root();
+        let env = CapabilityEnv::from_system();
         let toast_name = name.clone();
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    catalog::delete_cascade(&home, CapabilityKind::Expert, &name, &user_root, &scan)
+                    capability_ops::delete_cascade(&env, CapabilityKind::Expert, &name, &scan)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
@@ -1096,7 +944,7 @@ impl ExpertsPage {
                             page.import_dialog = None;
                         }
                         let imported_name = imported.name.clone();
-                        push_install_toast(
+                        capability_ops::push_install_toast(
                             cx.entity().downgrade(),
                             format!("已导入专家 {imported_name}"),
                             imported_name.clone(),
@@ -1134,16 +982,16 @@ impl ExpertsPage {
     }
 
     fn spawn_write(job: WriteJob, cx: &mut Context<Self>) {
-        let home = catalog::forge_home();
+        let env = CapabilityEnv::from_system();
         cx.spawn(async move |page, cx| {
             let outcome = cx
-                .background_spawn(async move { perform_write(&job, &home) })
+                .background_spawn(async move { capability_ops::perform_write_in(&env, &job) })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 match outcome {
                     WriteOutcome::Saved { name } => {
                         page.state = page.state.clone().apply(ExpertsEvent::Save, &[]);
-                        push_install_toast(
+                        capability_ops::push_install_toast(
                             cx.entity().downgrade(),
                             saved_message(),
                             name,
@@ -1235,7 +1083,7 @@ impl ExpertsPage {
             .project_statuses(name)
             .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
             .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = effective_view_root(
+        let (scope, view_root) = capability_ops::effective_view_root(
             self.project_root.as_deref(),
             project_installed,
             &catalog::user_root(),
@@ -1277,26 +1125,17 @@ impl ExpertsPage {
                 let name_for_select = name.clone();
                 let builtin = entry.origin == catalog::Origin::Builtin;
                 let page_toggle = cx.entity();
-                let enabled = entry.enabled;
-                let toggle = (!builtin).then(|| {
-                    let name = name.clone();
-                    widgets::entry_toggle(
-                        SharedString::from(format!("expert-toggle-{name}")),
-                        enabled,
-                        toggle_enabled_action(page_toggle, name),
-                    )
-                });
-                let active = selected.as_deref() == Some(name.as_str());
-                widgets::entry_card(
+                let toggle = (!builtin).then(|| toggle_enabled_action(page_toggle, name.clone()));
+                widgets::capability_entry_card(
                     cx,
-                    widgets::EntryCard {
+                    widgets::CapabilityEntryItem {
                         index: ix,
-                        active,
+                        active: selected.as_deref() == Some(name.as_str()),
                         name: &name,
                         description: &entry.description,
                         builtin,
-                        badges: div().into_any_element(),
-                        toggle,
+                        enabled: entry.enabled,
+                        toggle_id: SharedString::from(format!("expert-toggle-{name}")),
                     },
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
@@ -1305,20 +1144,11 @@ impl ExpertsPage {
                         );
                         cx.notify();
                     }),
+                    toggle,
                 )
-                .into_any_element()
             })
             .collect();
-        div()
-            .id("expert-list")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-            .track_scroll(&self.list_scroll)
-            .vertical_scrollbar(&self.list_scroll)
-            .py(px(6.))
-            .children(cards)
-            .into_any_element()
+        widgets::capability_list_container("expert-list", &self.list_scroll, cards)
     }
 
     fn with_panel_tracking(container: Div, cx: &mut Context<Self>) -> Div {
@@ -1541,7 +1371,7 @@ impl ExpertsPage {
                     .project_statuses(&name)
                     .and_then(|statuses| statuses.get(preview_agent_ix).copied())
                     .is_some_and(|status| catalog::level_installed(&status));
-                let (scope, view_root) = effective_view_root(
+                let (scope, view_root) = capability_ops::effective_view_root(
                     self.project_root.as_deref(),
                     project_installed,
                     &catalog::user_root(),
@@ -1605,158 +1435,8 @@ impl ExpertsPage {
     }
 }
 
-fn scan_experts_with_sources(
-    project_root: Option<&Path>,
-) -> (
-    Result<catalog::TwoLevelEntries, String>,
-    BTreeMap<String, Result<String, String>>,
-) {
-    let scan = catalog::scan_two_level(CapabilityKind::Expert, project_root);
-    let home = catalog::forge_home();
-    let mut sources = BTreeMap::new();
-    if let Ok(entries) = &scan {
-        for entry in entries.user.iter().chain(entries.project.iter().flatten()) {
-            if entry.origin == catalog::Origin::Custom && !sources.contains_key(&entry.name) {
-                let text = capabilities::read_expert(&home, &entry.name)
-                    .map_err(|error| error.to_string());
-                sources.insert(entry.name.clone(), text);
-            }
-        }
-    }
-    (scan, sources)
-}
-
-/// 删除对话框的单条落点行：失败行列 Agent 名 + 层级/项目 + 原因（原因行内
-/// 换行不出框），琥珀标记独立成 pill；未失败行仍列落点路径。
-#[must_use]
-fn delete_target_row(
-    cx: &App,
-    agent: &'static str,
-    scope_label: &str,
-    path: &Path,
-    failed: Option<String>,
-    border: gpui_kit::Hsla,
-    mono: SharedString,
-) -> AnyElement {
-    let row = h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap_2()
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(border)
-        .child(widgets::pill(cx, widgets::PillVariant::Default, agent));
-    let Some(reason) = failed else {
-        return row
-            .child(
-                div()
-                    .min_w_0()
-                    .font_family(mono)
-                    .text_size(px(11.5))
-                    .text_ellipsis()
-                    .child(path.display().to_string()),
-            )
-            .into_any_element();
-    };
-    row.items_start()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(cx.theme().muted_foreground)
-                .child(scope_label.to_string()),
-        )
-        .child(widgets::pill(cx, widgets::PillVariant::Amber, "卸载失败"))
-        .child(
-            div()
-                .id(SharedString::from(reason.clone()))
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(11.5))
-                .child(reason),
-        )
-        .into_any_element()
-}
-
-fn push_install_toast(
-    page: gpui_kit::WeakEntity<ExpertsPage>,
-    message: impl Into<SharedString>,
-    target_name: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.push_notification(
-        Notification::success(message)
-            .action(move |_, _, cx| {
-                let page = page.clone();
-                let target_name = target_name.clone();
-                let notification = cx.entity();
-                Button::new("toast-goto-install")
-                    .label("去安装 →")
-                    .on_click(move |_, window, cx| {
-                        let _ = page.update(cx, |_, cx| {
-                            cx.emit(NavEvent {
-                                target: NavTarget::AgentIntegration {
-                                    highlight: Some(target_name.clone()),
-                                },
-                                selection: None,
-                            });
-                        });
-                        notification.update(cx, |n, cx| n.dismiss(window, cx));
-                    })
-            })
-            .autohide(true),
-        cx,
-    );
-}
-
-fn perform_write(job: &WriteJob, home: &Path) -> WriteOutcome {
-    match job {
-        WriteJob::Save {
-            name,
-            source,
-            is_new,
-        } => perform_save(home, name, source, *is_new),
-        WriteJob::SetEnabled { name, enabled } => perform_set_enabled(home, name, *enabled),
-    }
-}
-
-fn perform_save(home: &Path, name: &str, source: &str, is_new: bool) -> WriteOutcome {
-    let outcome = (|| {
-        if is_new {
-            capabilities::create_expert(home, name)?;
-        }
-        capabilities::save_expert(home, name, source)
-    })();
-    match outcome {
-        Ok(()) => WriteOutcome::Saved {
-            name: name.to_owned(),
-        },
-        Err(error) => WriteOutcome::SaveFailed {
-            name: name.to_owned(),
-            reason: error.to_string(),
-        },
-    }
-}
-
-fn perform_set_enabled(home: &Path, name: &str, enabled: bool) -> WriteOutcome {
-    match capabilities::set_enabled(home, CapabilityKind::Expert, name, enabled) {
-        Ok(()) => WriteOutcome::Toggled {
-            name: name.to_owned(),
-            enabled,
-        },
-        Err(error) => WriteOutcome::ToggleFailed {
-            reason: error.to_string(),
-        },
-    }
-}
-
 impl Render for ExpertsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let entries = self.scan_entries();
         let count = format!("{} 位", self.state.visible(&entries).len());
         let busy = self.state.busy;
@@ -1764,60 +1444,34 @@ impl Render for ExpertsPage {
         let list = self.render_list(&entries, cx);
         let (detail, panel) = self.render_detail(&entries, window, cx);
         let search = widgets::search_input(&self.search, 160., "experts-search-input");
-        let header = widgets::page_header(
-            cx,
-            "专家团",
-            &count,
-            h_flex()
-                .gap_2()
-                .child(search.into_any_element())
-                .child(
-                    Button::new("expert-import")
-                        .small()
-                        .label("导入")
-                        .disabled(busy || editing)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.open_import(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("expert-new")
-                        .small()
-                        .primary()
-                        .label("＋ 新建专家")
-                        .disabled(busy || editing)
-                        .on_click(cx.listener(|page, _, window, cx| {
-                            page.begin_new(window, cx);
-                        })),
-                )
-                .into_any_element(),
+        let banner = self.scan_failed_banner(cx);
+        let actions = widgets::capability_header_actions(
+            widgets::CapabilityHeaderActionsSpec {
+                import_id: "expert-import",
+                new_id: "expert-new",
+                new_label: "＋ 新建专家",
+                busy,
+                editing,
+            },
+            search.into_any_element(),
+            cx.listener(|page, _, window, cx| {
+                page.open_import(window, cx);
+            }),
+            cx.listener(|page, _, window, cx| {
+                page.begin_new(window, cx);
+            }),
         );
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .bg(theme.background)
-            .child(header)
-            .children(self.scan_failed_banner(cx))
-            .child(
-                div().relative().flex_1().min_h_0().child(
-                    h_resizable("experts-split")
-                        .child(
-                            resizable_panel()
-                                .size(px(340.))
-                                .flex_none()
-                                .self_stretch()
-                                .child(list),
-                        )
-                        .child(resizable_panel().self_stretch().child(detail)),
-                ),
-            )
-            .children(panel)
+        let header = widgets::page_header(cx, "专家团", &count, actions);
+        widgets::capability_split_shell(cx, "experts-split", header, banner, list, detail, panel)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use forge_agents::Scope;
+
     use super::*;
     use crate::catalog::{MergeInput, MergedStatus};
     use crate::pages::{NavTarget, SelectionKind};
@@ -2171,15 +1825,15 @@ mod tests {
         let user_root = Path::new("C:/users/u");
         let project_root = Some(Path::new("Z:/proj"));
         assert_eq!(
-            effective_view_root(project_root, true, user_root),
+            capability_ops::effective_view_root(project_root, true, user_root),
             (Scope::Project, PathBuf::from("Z:/proj"))
         );
         assert_eq!(
-            effective_view_root(project_root, false, user_root),
+            capability_ops::effective_view_root(project_root, false, user_root),
             (Scope::User, PathBuf::from("C:/users/u"))
         );
         assert_eq!(
-            effective_view_root(None, true, user_root),
+            capability_ops::effective_view_root(None, true, user_root),
             (Scope::User, PathBuf::from("C:/users/u")),
             "无项目时一律用户根"
         );

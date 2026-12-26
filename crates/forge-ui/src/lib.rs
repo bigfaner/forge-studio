@@ -1,3 +1,4 @@
+pub mod capability_ops;
 pub mod catalog;
 pub mod common;
 pub mod diagrams;
