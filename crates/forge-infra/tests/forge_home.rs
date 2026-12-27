@@ -1,17 +1,22 @@
-//! forge 根四级发现契约测试：假探针按级命中驱动。
+//! forge 根四级发现与 Forge CLI 五级定位契约测试：假探针按级命中驱动。
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use forge_infra::forge_home::{FoundLevel, discover_forge_home};
+use forge_infra::forge_home::{
+    ForgeCliLevel, FoundLevel, discover_forge_home, forge_cli_path, forge_cli_sibling,
+    locate_forge_cli,
+};
 use forge_infra::ports::EnvProbe;
 
 struct FakeProbe {
     vars: BTreeMap<&'static str, String>,
     existing: Vec<PathBuf>,
     home: PathBuf,
+    probed: Mutex<Vec<PathBuf>>,
 }
 
 impl FakeProbe {
@@ -20,6 +25,7 @@ impl FakeProbe {
             vars: BTreeMap::from([("USERPROFILE", home.to_string_lossy().into_owned())]),
             existing: Vec::new(),
             home: home.to_path_buf(),
+            probed: Mutex::new(Vec::new()),
         }
     }
 
@@ -31,6 +37,25 @@ impl FakeProbe {
         self.existing
             .push(root.join("db").join("forge").join("forge.db"));
     }
+
+    fn clear_var(&mut self, name: &'static str) {
+        self.vars.remove(name);
+    }
+
+    fn mark_existing(&mut self, path: &Path) {
+        self.existing.push(path.to_path_buf());
+    }
+
+    fn forget(&mut self, path: &Path) {
+        self.existing.retain(|existing| existing != path);
+    }
+
+    fn probed_paths(&self) -> Vec<PathBuf> {
+        match self.probed.lock() {
+            Ok(log) => log.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
 }
 
 impl EnvProbe for FakeProbe {
@@ -39,6 +64,9 @@ impl EnvProbe for FakeProbe {
     }
 
     fn path_exists(&self, path: &Path) -> bool {
+        if let Ok(mut log) = self.probed.lock() {
+            log.push(path.to_path_buf());
+        }
         self.existing.iter().any(|p| p == path)
     }
 
@@ -218,4 +246,254 @@ fn linux_xdg_config_hits_appdata_level() -> Result<(), Box<dyn Error>> {
     assert_eq!(result.level, FoundLevel::AppData);
     assert!(!result.created);
     Ok(())
+}
+
+fn forge_file_name() -> String {
+    format!("forge{}", std::env::consts::EXE_SUFFIX)
+}
+
+struct CliCandidates {
+    explicit: PathBuf,
+    env: PathBuf,
+    forge_home: PathBuf,
+    root_bin: PathBuf,
+    studio_dir: PathBuf,
+    studio_sibling: PathBuf,
+    path_dir: PathBuf,
+    path_hit: PathBuf,
+}
+
+fn place_forge_in(probe: &mut FakeProbe, dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let file = forge_cli_sibling(dir);
+    fs::write(&file, b"forge")?;
+    probe.mark_existing(&file);
+    Ok(file)
+}
+
+fn all_levels(probe: &mut FakeProbe, home: &Path) -> Result<CliCandidates, Box<dyn Error>> {
+    let forge_home = home.join("forge-root");
+    let studio_dir = home.join("studio");
+    let path_dir = home.join("path-bin");
+    let candidates = CliCandidates {
+        explicit: place_forge_in(probe, &home.join("explicit"))?,
+        env: place_forge_in(probe, &home.join("env"))?,
+        root_bin: place_forge_in(probe, &forge_home.join("bin"))?,
+        forge_home,
+        studio_sibling: place_forge_in(probe, &studio_dir)?,
+        studio_dir,
+        path_hit: place_forge_in(probe, &path_dir)?,
+        path_dir,
+    };
+    probe.set_var("FORGE_CLI_PATH", &candidates.env.to_string_lossy());
+    probe.set_var("PATH", &candidates.path_dir.to_string_lossy());
+    Ok(candidates)
+}
+
+fn assert_never_probed(probe: &FakeProbe, skipped: &[&Path]) {
+    let probed = probe.probed_paths();
+    for path in skipped {
+        assert!(
+            !probed.iter().any(|probed| probed.as_path() == *path),
+            "前一级已命中后不得再探测 {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn explicit_hits_first_and_stops_probing_lower_levels() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    let found = locate_forge_cli(
+        Some(&c.explicit),
+        &c.forge_home,
+        &probe,
+        Some(&c.studio_dir),
+    )
+    .expect("explicit 候选存在时应命中");
+    assert_eq!(found.path, c.explicit);
+    assert_eq!(found.level, ForgeCliLevel::Explicit);
+    assert_never_probed(
+        &probe,
+        &[&c.env, &c.root_bin, &c.studio_sibling, &c.path_hit],
+    );
+    Ok(())
+}
+
+#[test]
+fn env_forge_cli_path_hits_when_no_explicit() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("FORGE_CLI_PATH 候选存在时应命中");
+    assert_eq!(found.path, c.env);
+    assert_eq!(found.level, ForgeCliLevel::EnvForgeCliPath);
+    assert_never_probed(
+        &probe,
+        &[&c.explicit, &c.root_bin, &c.studio_sibling, &c.path_hit],
+    );
+    Ok(())
+}
+
+#[test]
+fn forge_root_bin_hits_when_no_user_candidates() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.clear_var("FORGE_CLI_PATH");
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("forge 根 bin 候选存在时应命中");
+    assert_eq!(found.path, forge_cli_path(&c.forge_home));
+    assert_eq!(found.level, ForgeCliLevel::ForgeRootBin);
+    assert_never_probed(&probe, &[&c.studio_sibling, &c.path_hit]);
+    Ok(())
+}
+
+#[test]
+fn studio_dir_hits_when_root_bin_absent() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.clear_var("FORGE_CLI_PATH");
+    fs::remove_file(&c.root_bin)?;
+    probe.forget(&c.root_bin);
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("Studio 同目录候选存在时应命中");
+    assert_eq!(found.path, forge_cli_sibling(&c.studio_dir));
+    assert_eq!(found.level, ForgeCliLevel::StudioDir);
+    assert_never_probed(&probe, &[&c.path_hit]);
+    Ok(())
+}
+
+#[test]
+fn process_path_hits_last() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.clear_var("FORGE_CLI_PATH");
+    fs::remove_file(&c.root_bin)?;
+    probe.forget(&c.root_bin);
+    let found =
+        locate_forge_cli(None, &c.forge_home, &probe, None).expect("PATH 上有 forge 时应命中");
+    assert_eq!(found.path, forge_cli_sibling(&c.path_dir));
+    assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+    Ok(())
+}
+
+#[test]
+fn no_candidate_returns_none() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let probe = FakeProbe::with_home(tmp.path());
+    let forge_home = tmp.path().join("forge-root");
+    let studio_dir = tmp.path().join("studio");
+    let found = locate_forge_cli(None, &forge_home, &probe, Some(&studio_dir));
+    assert!(found.is_none(), "五级皆未命中时应返回 None");
+    assert_eq!(
+        probe.probed_paths(),
+        vec![forge_cli_path(&forge_home), forge_cli_sibling(&studio_dir)],
+        "未命中时应已探过 forge 根 bin 与 Studio 同目录两级"
+    );
+    Ok(())
+}
+
+#[test]
+fn relative_explicit_returns_none_without_fallback() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    let found = locate_forge_cli(
+        Some(Path::new("forge")),
+        &c.forge_home,
+        &probe,
+        Some(&c.studio_dir),
+    );
+    assert!(found.is_none(), "非绝对 explicit 应判无效并返回 None");
+    assert!(
+        probe.probed_paths().is_empty(),
+        "explicit 无效时不落级，不得探测任何候选"
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_explicit_returns_none_without_fallback() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    let missing = tmp.path().join("nowhere").join(forge_file_name());
+    let found = locate_forge_cli(Some(&missing), &c.forge_home, &probe, Some(&c.studio_dir));
+    assert!(found.is_none(), "不存在的 explicit 应判无效并返回 None");
+    assert_never_probed(
+        &probe,
+        &[&c.env, &c.root_bin, &c.studio_sibling, &c.path_hit],
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_env_forge_cli_path_returns_none_without_fallback() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.set_var("FORGE_CLI_PATH", "forge");
+    assert!(
+        locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir)).is_none(),
+        "相对 FORGE_CLI_PATH 应判无效并返回 None"
+    );
+    let missing = tmp.path().join("nowhere").join(forge_file_name());
+    probe.set_var("FORGE_CLI_PATH", &missing.to_string_lossy());
+    assert!(
+        locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir)).is_none(),
+        "不存在的 FORGE_CLI_PATH 应判无效并返回 None"
+    );
+    assert_never_probed(&probe, &[&c.root_bin, &c.studio_sibling, &c.path_hit]);
+    Ok(())
+}
+
+#[test]
+fn empty_env_forge_cli_path_falls_to_root_bin() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.set_var("FORGE_CLI_PATH", "   ");
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("空白 FORGE_CLI_PATH 视同未设，应落到 forge 根 bin");
+    assert_eq!(found.level, ForgeCliLevel::ForgeRootBin);
+    Ok(())
+}
+
+#[test]
+fn process_path_scans_entries_in_order() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let empty_dir = tmp.path().join("a-empty");
+    let first_hit_dir = tmp.path().join("b-hit");
+    let later_hit_dir = tmp.path().join("c-hit");
+    let first_hit = place_forge_in(&mut probe, &first_hit_dir)?;
+    let _later_hit = place_forge_in(&mut probe, &later_hit_dir)?;
+    let path_var = std::env::join_paths([empty_dir, first_hit_dir, later_hit_dir])?;
+    probe.set_var("PATH", &path_var.to_string_lossy());
+    let found = locate_forge_cli(None, &tmp.path().join("forge-root"), &probe, None)
+        .expect("PATH 上有 forge 时应命中");
+    assert_eq!(found.path, first_hit);
+    assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+    Ok(())
+}
+
+#[test]
+fn forge_cli_path_is_bin_under_forge_root() {
+    let root = Path::new("/forge-root");
+    assert_eq!(
+        forge_cli_path(root),
+        root.join("bin").join(forge_file_name())
+    );
+}
+
+#[test]
+fn forge_cli_sibling_sits_beside_studio_executable() {
+    let dir = Path::new("/studio/bin");
+    assert_eq!(forge_cli_sibling(dir), dir.join(forge_file_name()));
 }
