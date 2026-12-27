@@ -7,7 +7,7 @@
 
 pub(crate) mod args;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) use args::InstallArgs;
 use args::Scope;
@@ -25,7 +25,33 @@ pub(crate) fn run_with_reporter_at(
     now_utc: chrono::DateTime<chrono::Utc>,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
-    let exe = std::env::current_exe().map_err(InstallError::Io)?;
+    run_with_exe_source_at(
+        args,
+        home_root,
+        project_root,
+        runner,
+        claude_command,
+        now_utc,
+        std::env::current_exe,
+        emit,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "与 run_with_reporter_at 同形参，多出的 current_exe 供单测注入失败臂"
+)]
+fn run_with_exe_source_at(
+    args: &InstallArgs,
+    home_root: &Path,
+    project_root: &Path,
+    runner: &dyn CommandRunner,
+    claude_command: Option<&str>,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    current_exe: impl FnOnce() -> std::io::Result<PathBuf>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let exe = current_exe().map_err(InstallError::Io)?;
     let agent = forge_agents::Agent::from(args.agent);
     let listing = forge_agents::capabilities::list(home_root)
         .map_err(|e| InstallError::Io(std::io::Error::other(e.to_string())))?;
@@ -163,6 +189,33 @@ mod tests {
         assert!(
             matches!(result, Err(InstallError::Registry(_))),
             "claude 缺席应显式报错，不静默跳过"
+        );
+    }
+
+    #[test]
+    fn current_exe_failure_surfaces_as_io_without_fallback() {
+        let home = tempdir().expect("临时 HOME");
+        let project = tempdir().expect("临时项目");
+        let result = run_with_exe_source_at(
+            &args(Scope::Project, false),
+            home.path(),
+            project.path(),
+            &RefuseRunner,
+            None,
+            chrono::Utc::now(),
+            || Err(std::io::Error::other("current_exe 不可用")),
+            &mut |_, _| {},
+        );
+        assert!(
+            matches!(result, Err(InstallError::Io(_))),
+            "current_exe 失败须原样报 Io，不回退解析器"
+        );
+        assert!(
+            std::fs::read_dir(project.path())
+                .expect("读项目目录")
+                .next()
+                .is_none(),
+            "current_exe 失败后不得有任何落盘"
         );
     }
 }
