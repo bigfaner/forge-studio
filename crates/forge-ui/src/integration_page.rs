@@ -10,7 +10,7 @@ use forge_agents::install::{
 };
 use forge_agents::{
     AGENTS, Agent, AgentDefinition, CapabilityKind, CommandRunner, EXPERTS, EntryStatus, HookEntry,
-    SKILLS, Scope, builtin_status, capabilities,
+    SKILLS, Scope, capabilities,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
@@ -213,28 +213,6 @@ pub fn claude_command(path_entries: &[PathBuf]) -> Option<PathBuf> {
         .iter()
         .map(|dir| dir.join(&executable))
         .find(|candidate| candidate.is_file())
-}
-
-pub fn perform(
-    agent_ix: usize,
-    uninstall: bool,
-    scope: Scope,
-    project_root: &Path,
-    env: &InstallEnv,
-    exe: &Path,
-    claude_command: Option<&str>,
-) -> (Result<(), InstallError>, Vec<(bool, String)>) {
-    let mut request = InstallRequest::system(
-        scope,
-        &env.home_root,
-        project_root,
-        exe,
-        claude_command,
-        chrono::Utc::now(),
-        &forge_mcp::TOOL_NAMES,
-    );
-    request.uninstall = uninstall;
-    perform_request(agent_ix, &request, None)
 }
 
 fn perform_request(
@@ -909,18 +887,6 @@ pub fn agent_ix_of(display_name: &str) -> Option<usize> {
         .position(|agent| agent.definition().identity.display_name == display_name)
 }
 
-#[must_use]
-pub fn user_base_dir(definition: &AgentDefinition, root: &Path) -> PathBuf {
-    let skill_dir = Path::new(definition.install.user.skill_dir.0);
-    let top_dir = skill_dir
-        .components()
-        .next()
-        .map_or_else(PathBuf::new, |component| {
-            PathBuf::from(component.as_os_str())
-        });
-    root.join(top_dir)
-}
-
 fn agent_root_hint(definition: &AgentDefinition) -> String {
     let skill_dir = Path::new(definition.install.user.skill_dir.0);
     let top = skill_dir.components().next().map_or_else(String::new, |c| {
@@ -931,47 +897,6 @@ fn agent_root_hint(definition: &AgentDefinition) -> String {
     } else {
         format!("~/{top}")
     }
-}
-
-#[must_use]
-pub fn missing_count(agent: Agent, root: &Path) -> usize {
-    let skill_missing = SKILLS
-        .iter()
-        .filter(|(name, _)| {
-            builtin_status(agent, CapabilityKind::Skill, Scope::User, root, name)
-                != EntryStatus::Installed
-        })
-        .count();
-    let expert_missing = EXPERTS
-        .iter()
-        .filter(|(name, _)| {
-            builtin_status(agent, CapabilityKind::Expert, Scope::User, root, name)
-                != EntryStatus::Installed
-        })
-        .count();
-    skill_missing + expert_missing
-}
-
-#[derive(Clone, Debug)]
-pub struct AgentCard {
-    pub display_name: &'static str,
-    pub base_dir: PathBuf,
-    pub missing: usize,
-}
-
-#[must_use]
-pub fn agent_cards(root: &Path) -> Vec<AgentCard> {
-    AGENTS
-        .iter()
-        .map(|agent| {
-            let definition = agent.definition();
-            AgentCard {
-                display_name: definition.identity.display_name,
-                base_dir: user_base_dir(definition, root),
-                missing: missing_count(*agent, root),
-            }
-        })
-        .collect()
 }
 
 struct IntegrationDelegate {
@@ -3230,11 +3155,32 @@ impl Render for IntegrationPage {
 mod tests {
     use std::fs;
 
-    use forge_agents::EXPERTS;
     use tempfile::tempdir;
 
     use super::*;
     use crate::catalog::IntegrationOrigin;
+
+    fn perform(
+        agent_ix: usize,
+        uninstall: bool,
+        scope: Scope,
+        project_root: &Path,
+        env: &InstallEnv,
+        exe: &Path,
+        claude_command: Option<&str>,
+    ) -> (Result<(), InstallError>, Vec<(bool, String)>) {
+        let mut request = InstallRequest::system(
+            scope,
+            &env.home_root,
+            project_root,
+            exe,
+            claude_command,
+            chrono::Utc::now(),
+            &forge_mcp::TOOL_NAMES,
+        );
+        request.uninstall = uninstall;
+        perform_request(agent_ix, &request, None)
+    }
 
     fn registry_agent_ix() -> usize {
         AGENTS
@@ -3768,20 +3714,6 @@ mod tests {
     }
 
     #[test]
-    fn user_base_dir_takes_the_layout_top_directory() {
-        let dir = tempdir().expect("home tempdir");
-        let claude = AGENTS
-            .iter()
-            .map(|agent| agent.definition())
-            .find(|definition| definition.install.user.skill_dir.0.starts_with(".claude/"))
-            .expect("claude definition");
-        assert_eq!(
-            user_base_dir(claude, dir.path()),
-            dir.path().join(".claude")
-        );
-    }
-
-    #[test]
     fn nav_event_routes_managed_entries_only() {
         let skill = IntegrationRow {
             kind: IntegrationKind::Skill,
@@ -3886,20 +3818,6 @@ mod tests {
             );
         }
         assert!(agent_definition("不存在的 Agent").is_none());
-    }
-
-    #[test]
-    fn agent_cards_walk_agents_with_missing_counts() {
-        let dir = tempdir().expect("home tempdir");
-        let cards = agent_cards(dir.path());
-        assert_eq!(cards.len(), AGENTS.len());
-        for card in &cards {
-            assert_eq!(
-                card.missing,
-                SKILLS.len() + EXPERTS.len(),
-                "空目录下全部正本条目都未装"
-            );
-        }
     }
 
     fn seed_codex_user_externals(user_root: &Path) {
