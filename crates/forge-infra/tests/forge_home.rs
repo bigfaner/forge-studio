@@ -3,16 +3,19 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 
 use forge_infra::forge_home::settings::{self, FILE_NAME, StudioSettings};
 use forge_infra::forge_home::zshrc::{self, MARKER, ZshrcError};
 use forge_infra::forge_home::{
-    ForgeCliLevel, FoundLevel, PlacementState, discover_forge_home, forge_cli_path,
+    ForgeCliLevel, FoundLevel, PlaceErrorCode, PlacementState, discover_forge_home, forge_cli_path,
     forge_cli_sibling, locate_forge_cli, pathext_candidates, place_forge_cli, validate_explicit,
 };
 use forge_infra::ports::EnvProbe;
@@ -217,7 +220,7 @@ fn create_dir_failure_returns_error_with_reason() -> Result<(), Box<dyn Error>> 
     let error = discover_forge_home(&probe).expect_err("库目录建不出应带原因报错");
     assert_eq!(
         error.kind(),
-        std::io::ErrorKind::AlreadyExists,
+        io::ErrorKind::AlreadyExists,
         "失败原因应为建目录撞上占位文件，而非折叠成布尔：{error}"
     );
     Ok(())
@@ -699,6 +702,21 @@ fn place_missing_source_returns_none_without_creating_bin() -> Result<(), Box<dy
 }
 
 #[test]
+fn place_creates_bin_dir_when_missing() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = tmp.path().join("forge-root");
+    fs::create_dir_all(&forge_home)?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    let placement = place_forge_cli(&source, &forge_home)?.expect("source 存在时应落位");
+    assert_eq!(placement.state, PlacementState::Placed);
+    assert_eq!(placement.path, forge_cli_path(&forge_home));
+    assert!(forge_home.join("bin").is_dir(), "bin 缺席时应创建目录");
+    assert_eq!(fs::read(&placement.path)?, b"forge-v1");
+    assert!(!forge_home.join("db").exists(), "落位后根下不得建 db/");
+    Ok(())
+}
+
+#[test]
 fn place_copies_source_when_target_missing() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let forge_home = placement_forge_home(tmp.path())?;
@@ -713,6 +731,7 @@ fn place_copies_source_when_target_missing() -> Result<(), Box<dyn Error>> {
         vec![forge_file_name()],
         "落位后不留 .forge-*.tmp"
     );
+    assert!(!forge_home.join("db").exists(), "落位后根下不得建 db/");
     Ok(())
 }
 
@@ -768,6 +787,117 @@ fn place_preserves_executable_bit_from_source() -> Result<(), Box<dyn Error>> {
         .mode();
     assert_ne!(mode & 0o111, 0, "落位文件须保留可执行位");
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn place_reports_root_not_writable_when_bin_cannot_be_created() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = tmp.path().join("forge-root");
+    fs::create_dir_all(&forge_home)?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    let root_writable = deny_writes_to(&forge_home)?;
+    let result = place_forge_cli(&source, &forge_home);
+    fs::set_permissions(&forge_home, root_writable)?;
+    let err = result.expect_err("建不了 bin 目录应返回 RootNotWritable");
+    assert_eq!(err.code, PlaceErrorCode::RootNotWritable);
+    assert_eq!(err.code.as_str(), "root-not-writable");
+    assert_eq!(err.path, forge_home.join("bin"));
+    assert!(!forge_home.join("bin").exists(), "建目录失败后不得留下 bin");
+    assert!(!forge_home.join("db").exists(), "落位失败不得建 db/");
+    Ok(())
+}
+
+#[test]
+fn place_reports_source_read_when_source_is_not_a_readable_file() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = tmp.path().join("forge-root");
+    let source = tmp.path().join("studio").join(forge_file_name());
+    fs::create_dir_all(&source)?;
+    let err = place_forge_cli(&source, &forge_home).expect_err("source 读不了应返回 SourceRead");
+    assert_eq!(err.code, PlaceErrorCode::SourceRead);
+    assert_eq!(err.code.as_str(), "source-read");
+    assert_eq!(err.path, source);
+    assert!(
+        dir_entries(&forge_home.join("bin"))?.is_empty(),
+        "失败后 bin 不留 .forge-*.tmp"
+    );
+    assert!(!forge_home.join("db").exists(), "落位失败不得建 db/");
+    Ok(())
+}
+
+#[test]
+fn place_reports_digest_when_target_is_not_a_readable_file() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = placement_forge_home(tmp.path())?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    let target = forge_cli_path(&forge_home);
+    fs::create_dir_all(&target)?;
+    let err = place_forge_cli(&source, &forge_home).expect_err("目标读不了摘要应返回 Digest");
+    assert_eq!(err.code, PlaceErrorCode::Digest);
+    assert_eq!(err.code.as_str(), "digest");
+    assert_eq!(err.path, target);
+    assert!(target.is_dir(), "摘要读不了时不得替换目标");
+    assert_eq!(
+        dir_entries(&forge_home.join("bin"))?,
+        vec![forge_file_name()],
+        "失败后 bin 不留 .forge-*.tmp"
+    );
+    assert!(!forge_home.join("db").exists(), "落位失败不得建 db/");
+    Ok(())
+}
+
+#[test]
+fn place_reports_replace_and_keeps_target_when_swap_fails() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = placement_forge_home(tmp.path())?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    let target = forge_cli_path(&forge_home);
+    place_forge_cli(&source, &forge_home)?;
+    fs::write(&source, b"forge-v2")?;
+
+    #[cfg(unix)]
+    let bin_writable = deny_writes_to(&forge_home.join("bin"))?;
+    #[cfg(windows)]
+    let target_holder = hold_target_against_rename(&target)?;
+
+    let result = place_forge_cli(&source, &forge_home);
+
+    #[cfg(unix)]
+    fs::set_permissions(forge_home.join("bin"), bin_writable)?;
+    #[cfg(windows)]
+    drop(target_holder);
+
+    let err = result.expect_err("替换中途失败应返回 Replace");
+    assert_eq!(err.code, PlaceErrorCode::Replace);
+    assert_eq!(err.code.as_str(), "replace");
+    assert_eq!(err.path, target);
+    assert_eq!(fs::read(&target)?, b"forge-v1", "替换失败后目标保持原文件");
+    assert_eq!(
+        dir_entries(&forge_home.join("bin"))?,
+        vec![forge_file_name()],
+        "替换失败后不留 .forge-*.tmp"
+    );
+    assert!(!forge_home.join("db").exists(), "落位失败不得建 db/");
+    Ok(())
+}
+
+#[cfg(unix)]
+fn deny_writes_to(dir: &Path) -> Result<fs::Permissions, io::Error> {
+    let writable = fs::metadata(dir)?.permissions();
+    let mut readonly = writable.clone();
+    readonly.set_mode(0o555);
+    fs::set_permissions(dir, readonly)?;
+    Ok(writable)
+}
+
+#[cfg(windows)]
+fn hold_target_against_rename(target: &Path) -> Result<fs::File, io::Error> {
+    const FILE_SHARE_READ: u32 = 1;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(target)
 }
 
 fn dir_entries(dir: &Path) -> Result<Vec<String>, Box<dyn Error>> {

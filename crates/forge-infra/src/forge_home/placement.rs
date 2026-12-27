@@ -32,6 +32,7 @@ pub struct PlaceError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaceErrorCode {
+    RootNotWritable,
     SourceRead,
     Digest,
     Replace,
@@ -41,6 +42,7 @@ impl PlaceErrorCode {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::RootNotWritable => "root-not-writable",
             Self::SourceRead => "source-read",
             Self::Digest => "digest",
             Self::Replace => "replace",
@@ -53,6 +55,12 @@ pub fn place_forge_cli(source: &Path, forge_home: &Path) -> Result<Option<Placem
         return Ok(None);
     }
     let target = forge_cli_path(forge_home);
+    let bin_dir = target.parent().unwrap_or(forge_home);
+    fs::create_dir_all(bin_dir).map_err(|err| PlaceError {
+        code: PlaceErrorCode::RootNotWritable,
+        path: bin_dir.to_path_buf(),
+        source: err,
+    })?;
     let source_digest = digest_of(source).map_err(|err| PlaceError {
         code: PlaceErrorCode::SourceRead,
         path: source.to_path_buf(),
