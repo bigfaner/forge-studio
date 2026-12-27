@@ -399,7 +399,11 @@ fn claude_project_roundtrip() {
             .mcp_file
             .expect("claude 项目级应有 .mcp.json")
             .resolve(root),
-        &json!({ "command": exe_text, "args": ["mcp"] }),
+        &json!({
+            "command": exe_text,
+            "args": ["mcp"],
+            "env": { "FORGE_HOME": home.path().display().to_string() },
+        }),
     );
     assert_hooks_installed(agent, &layout.hooks_file.resolve(root), &exe);
     assert!(
@@ -486,7 +490,7 @@ fn antigravity_user_roundtrip() {
             .mcp_file
             .expect("agy 用户级应有 MCP JSON")
             .resolve(root),
-        &json!({ "command": exe_text, "args": ["mcp"], "tools": tools }),
+        &json!({ "command": exe_text, "args": ["mcp"], "env": { "FORGE_HOME": home.path().display().to_string() }, "tools": tools }),
     );
     assert_eq!(
         parse_json(
@@ -584,7 +588,7 @@ fn antigravity_project_roundtrip() {
             .mcp_file
             .expect("agy 项目级应有 MCP JSON")
             .resolve(root),
-        &json!({ "command": exe_text, "args": ["mcp"], "tools": tools }),
+        &json!({ "command": exe_text, "args": ["mcp"], "env": { "FORGE_HOME": home.path().display().to_string() }, "tools": tools }),
     );
     assert_hooks_installed(agent, &layout.hooks_file.resolve(root), &exe);
     assert!(
@@ -878,6 +882,7 @@ fn system_constructor_matches_literal_injection() {
     let home_literal = TempDir::new().expect("字面量侧临时 HOME");
     let project_system = TempDir::new().expect("system 侧临时项目");
     let project_literal = TempDir::new().expect("字面量侧临时项目");
+    let forge_home = TempDir::new().expect("两侧共用的 forge 根");
     let exe = home_system.path().join("bin").join("forge");
     let eager_tool_names: &[&str] = EAGER_TOOLS;
 
@@ -886,7 +891,7 @@ fn system_constructor_matches_literal_injection() {
         agent,
         &InstallRequest::system(
             scope,
-            home_system.path(),
+            forge_home.path(),
             home_system.path(),
             project_system.path(),
             &exe,
@@ -900,7 +905,7 @@ fn system_constructor_matches_literal_injection() {
         &InstallRequest {
             scope,
             uninstall: false,
-            forge_home: home_literal.path(),
+            forge_home: forge_home.path(),
             home_root: home_literal.path(),
             project_root: project_literal.path(),
             exe: &exe,

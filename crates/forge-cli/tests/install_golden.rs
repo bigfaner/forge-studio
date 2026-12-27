@@ -4,7 +4,8 @@
 //!
 //! exe 归一：对两侧字节流扫描 `target\release\forge.exe` 与 `target\debug\forge.exe`
 //! 尾缀（含反斜杠翻倍的 JSON 转义形态），命中后回溯到路径起点整段替换为 `<EXE>`，与检出位置无关；
-//! 实际产物内嵌测试进程 `current_exe` 绝对路径，按运行时推导的完整路径针替换。
+//! 实际产物内嵌测试进程 `current_exe` 绝对路径，按运行时推导的完整路径针替换；
+//! forge 根绝对路径（原始与 JSON 转义两种形态）同理整段替换为 `<FORGE_HOME>`。
 //!
 //! JSON 产物按键序无关的值比较：workspace 统一构建启用 serde_json preserve_order，
 //! 单独构建则不带，产物键序随构建所选包集合变化，硬编码任一键序都会在另一种调用方式下复发；
@@ -247,12 +248,25 @@ fn with_exe_placeholder(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-fn normalized_artifact(rel: &Path, bytes: &[u8]) -> Vec<u8> {
-    let mut normalized = with_exe_placeholder(bytes);
+fn with_forge_home_placeholder(bytes: &[u8], forge_home: &Path) -> Vec<u8> {
+    let raw = forge_home.to_string_lossy().into_owned();
+    let mut out = bytes.to_vec();
+    for needle in [raw.replace('\\', "\\\\"), raw] {
+        out = replace_tail_from_path_start(&out, needle.as_bytes(), b"<FORGE_HOME>");
+    }
+    out
+}
+
+#[cfg(test)]
+fn normalized_artifact(rel: &Path, bytes: &[u8], forge_home: &Path) -> Vec<u8> {
+    let mut normalized = with_forge_home_placeholder(&with_exe_placeholder(bytes), forge_home);
     if rel == Path::new(".codex").join("config.toml") {
         for line in normalized.split_mut(|b| *b == b'\n') {
             if line == b"command = '<EXE>'" {
                 line.copy_from_slice(br#"command = "<EXE>""#);
+            }
+            if line == b"FORGE_HOME = '<FORGE_HOME>'" {
+                line.copy_from_slice(br#"FORGE_HOME = "<FORGE_HOME>""#);
             }
         }
     }
@@ -262,24 +276,26 @@ fn normalized_artifact(rel: &Path, bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn codex_executable_quotes_normalize_only_the_complete_command_line() {
     let path = Path::new(".codex").join("config.toml");
-    let expected = b"command = \"<EXE>\"\nargs = [\"mcp\"]\n";
-    let literal = b"command = '<EXE>'\nargs = [\"mcp\"]\n";
-    assert_eq!(normalized_artifact(&path, literal), expected);
+    let forge_home = Path::new("/tmp/forge-home");
+    let expected = b"command = \"<EXE>\"\nargs = [\"mcp\"]\nFORGE_HOME = \"<FORGE_HOME>\"\n";
+    let literal = b"command = '<EXE>'\nargs = [\"mcp\"]\nFORGE_HOME = '/tmp/forge-home'\n";
+    assert_eq!(normalized_artifact(&path, literal, forge_home), expected);
     assert_eq!(
-        normalized_artifact(Path::new("other.toml"), literal),
-        literal
+        normalized_artifact(Path::new("other.toml"), literal, forge_home),
+        b"command = '<EXE>'\nargs = [\"mcp\"]\nFORGE_HOME = '<FORGE_HOME>'\n"
     );
     for changed in [
         b"command = 'other'\nargs = [\"mcp\"]\n".as_slice(),
         b"command = '<EXE>'\nargs = [\"mcp\"]\nextra = true\n",
         b"command = '<EXE>' # comment\nargs = [\"mcp\"]\n",
+        b"command = \"<EXE>\"\nargs = [\"mcp\"]\nFORGE_HOME = '<FORGE_HOME>' # comment\n",
     ] {
-        assert_ne!(normalized_artifact(&path, changed), expected);
+        assert_ne!(normalized_artifact(&path, changed, forge_home), expected);
     }
 }
 
 #[cfg(test)]
-fn compare_tree(golden_cell: &Path, actual_root: &Path, label: &str) {
+fn compare_tree(golden_cell: &Path, actual_root: &Path, forge_home: &Path, label: &str) {
     let (mut golden_files, mut actual_files) = (BTreeSet::new(), BTreeSet::new());
     walk(golden_cell, Path::new(""), &mut golden_files);
     walk(actual_root, Path::new(""), &mut actual_files);
@@ -291,8 +307,8 @@ fn compare_tree(golden_cell: &Path, actual_root: &Path, label: &str) {
         );
     }
     for rel in &golden_files {
-        let golden = normalized_artifact(rel, &must(fs::read(golden_cell.join(rel))));
-        let actual = normalized_artifact(rel, &must(fs::read(actual_root.join(rel))));
+        let golden = normalized_artifact(rel, &must(fs::read(golden_cell.join(rel))), forge_home);
+        let actual = normalized_artifact(rel, &must(fs::read(actual_root.join(rel))), forge_home);
         let golden_json = serde_json::from_slice::<serde_json::Value>(&golden).ok();
         let actual_json = serde_json::from_slice::<serde_json::Value>(&actual).ok();
         match (golden_json, actual_json) {
@@ -329,7 +345,12 @@ fn run_golden_cell(agent: Agent, scope: Scope) {
         Some("claude"),
     ));
     let cell = format!("{}-{}", agent.definition().identity.cli_name, scope);
-    compare_tree(&Path::new(GOLDEN_ROOT).join(&cell), home.path(), &cell);
+    compare_tree(
+        &Path::new(GOLDEN_ROOT).join(&cell),
+        home.path(),
+        home.path(),
+        &cell,
+    );
 }
 
 /// 可红反例：归一不得绑定采集时主检出的绝对路径——任意检出位置内嵌的
