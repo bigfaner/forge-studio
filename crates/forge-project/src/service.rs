@@ -56,6 +56,14 @@ pub struct RecordBugInput {
     pub container_slug: Option<String>,
 }
 
+/// 首次为尚未在 Studio 登记的目录记账时，同一事务内写入 `project_projects` 行所需的三项。
+#[derive(Debug, Clone)]
+pub struct ProjectRegistration {
+    pub title: String,
+    pub forge_dir: String,
+    pub worktree_dir: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct RecordBugResult {
     pub card: BugCard,
@@ -278,6 +286,26 @@ impl BugService {
         input: &RecordBugInput,
         session: &SessionContext,
     ) -> Result<RecordBugResult, ProjectError> {
+        self.record_bug_inner(input, None, session)
+    }
+
+    /// 同 `record_bug`；项目行不存在时按 `registration` 在同一事务内登记项目行，
+    /// 台账不必先在 Studio 里开过项目才能写。
+    pub fn record_bug_registering(
+        &self,
+        input: &RecordBugInput,
+        registration: &ProjectRegistration,
+        session: &SessionContext,
+    ) -> Result<RecordBugResult, ProjectError> {
+        self.record_bug_inner(input, Some(registration), session)
+    }
+
+    fn record_bug_inner(
+        &self,
+        input: &RecordBugInput,
+        registration: Option<&ProjectRegistration>,
+        session: &SessionContext,
+    ) -> Result<RecordBugResult, ProjectError> {
         validate_record_input(input)?;
         let recurrence_of = normalized_recurrence_ref(input.recurrence_of.as_deref())?;
         let reporter = self.resolve_reporter(session);
@@ -285,15 +313,13 @@ impl BugService {
         let now = self.now();
         let bug_id = Uuid::new_v4().to_string();
 
-        let outcome = record_in_tx(
-            &mut conn,
-            &bug_id,
-            input,
-            recurrence_of.as_deref(),
-            &reporter,
-            session.session_id.as_deref(),
-            &now,
-        );
+        let audit = RecordAudit {
+            recurrence_of: recurrence_of.as_deref(),
+            reporter: &reporter,
+            session_id: session.session_id.as_deref(),
+            now: &now,
+        };
+        let outcome = record_in_tx(&mut conn, &bug_id, input, registration, &audit);
         match outcome {
             Ok(()) => conn.execute_batch("COMMIT")?,
             Err(error) => {
@@ -582,40 +608,49 @@ fn normalized_recurrence_ref(raw: Option<&str>) -> Result<Option<String>, Projec
         })
 }
 
+/// 写入审计面：复发链、报告人、会话与时间戳，随记账事务一并落行。
+struct RecordAudit<'a> {
+    recurrence_of: Option<&'a str>,
+    reporter: &'a str,
+    session_id: Option<&'a str>,
+    now: &'a str,
+}
+
 fn record_in_tx(
     conn: &mut Connection,
     bug_id: &str,
     input: &RecordBugInput,
-    recurrence_of: Option<&str>,
-    reporter: &str,
-    session_id: Option<&str>,
-    now: &str,
+    registration: Option<&ProjectRegistration>,
+    audit: &RecordAudit<'_>,
 ) -> Result<(), ProjectError> {
     begin_immediate(conn)?;
-    record_in_open_transaction(
-        conn,
-        bug_id,
-        input,
-        recurrence_of,
-        reporter,
-        session_id,
-        now,
-    )
+    record_in_open_transaction(conn, bug_id, input, registration, audit)
 }
 
 fn record_in_open_transaction(
     conn: &Connection,
     bug_id: &str,
     input: &RecordBugInput,
-    recurrence_of: Option<&str>,
-    reporter: &str,
-    session_id: Option<&str>,
-    now: &str,
+    registration: Option<&ProjectRegistration>,
+    audit: &RecordAudit<'_>,
 ) -> Result<(), ProjectError> {
+    let RecordAudit {
+        recurrence_of,
+        reporter,
+        session_id,
+        now,
+    } = *audit;
     if !crate::repos::project_exists(conn, &input.project_key)? {
-        return Err(ProjectError::ProjectKeyMissing {
-            project_key: input.project_key.clone(),
-        });
+        match registration {
+            Some(registration) => {
+                crate::repos::ensure_project(conn, &input.project_key, registration, now)?;
+            }
+            None => {
+                return Err(ProjectError::ProjectKeyMissing {
+                    project_key: input.project_key.clone(),
+                });
+            }
+        }
     }
     if let Some(target) = recurrence_of {
         check_recurrence_target(conn, &input.project_key, target)?;

@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use forge_project::repos::{BugStatus, CloseKind};
 use forge_project::service::{
-    ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext, UpdateBugInput,
+    ListBugsInput, ProjectRegistration, RecordBugInput, ResolveBugInput, SessionContext,
+    UpdateBugInput,
 };
 use forge_project::{BugOutcome, ListSort};
 use rmcp::handler::server::router::tool::ToolRoute;
@@ -175,6 +176,18 @@ async fn handle_record_bug(ctx: &ServerCtx, args: RecordBugArgs) -> Result<Strin
     ] {
         required_non_empty(value, key, "record_bug")?;
     }
+    let registration = ProjectRegistration {
+        title: address.project_root.file_name().map_or_else(
+            || address.project_key.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        forge_dir: address
+            .project_root
+            .join(".forge")
+            .to_string_lossy()
+            .into_owned(),
+        worktree_dir: address.workspace_root.to_string_lossy().into_owned(),
+    };
     let input = RecordBugInput {
         project_key: address.project_key,
         summary: args.summary,
@@ -189,7 +202,10 @@ async fn handle_record_bug(ctx: &ServerCtx, args: RecordBugArgs) -> Result<Strin
         container_slug: None,
     };
     let session = session_context(ctx, &args.transport, &address.project_root);
-    let result = bug_call(ctx, move |service| service.record_bug(&input, &session)).await?;
+    let result = bug_call(ctx, move |service| {
+        service.record_bug_registering(&input, &registration, &session)
+    })
+    .await?;
     Ok(render_record_bug(&result))
 }
 

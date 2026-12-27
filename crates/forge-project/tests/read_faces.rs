@@ -442,8 +442,8 @@ fn read_face_sql_pushes_filter_sort_and_aggregation_down() {
     assert!(list_sql.contains("LIMIT"), "分页窗口下推 SQL：{list_sql}");
     assert_eq!(
         list_binds.len(),
-        10 + 1 + 1 + 1,
-        "search 列 ×10 + status + 类型 + 复发"
+        12 + 1 + 1 + 1,
+        "search 列 ×12（含 id / commit_hash）+ status + 类型 + 复发"
     );
     assert!(
         list_sql.contains("lower_unicode"),

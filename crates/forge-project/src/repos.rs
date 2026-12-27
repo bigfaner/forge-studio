@@ -1,5 +1,6 @@
 use rusqlite::types::{Type, Value};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use uuid::Uuid;
 
 use crate::filter::ListSort;
 
@@ -145,6 +146,28 @@ pub(crate) fn project_exists(conn: &Connection, project_key: &str) -> rusqlite::
     )
     .optional()
     .map(|found| found.is_some())
+}
+
+/// 与 Studio 添加项目同表；`INSERT OR IGNORE` 让并发登记与重复调用都只留一行。
+pub(crate) fn ensure_project(
+    conn: &Connection,
+    project_key: &str,
+    registration: &crate::service::ProjectRegistration,
+    now: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, 0, ?6, ?6)",
+        params![
+            Uuid::new_v4().to_string(),
+            project_key,
+            registration.title,
+            registration.forge_dir,
+            registration.worktree_dir,
+            now,
+        ],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn insert_bug(conn: &Connection, bug: &BugRow) -> rusqlite::Result<()> {
