@@ -13,6 +13,7 @@ pub(crate) const SERVICE: &str = "forge";
 const SERVERS_KEY: &str = "mcp_servers";
 const MCP_ARG: &str = "mcp";
 const APPROVAL_MODE: &str = "approve";
+const ENV_KEY: &str = "FORGE_HOME";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -36,6 +37,7 @@ impl fmt::Display for Outcome {
 pub(crate) fn install(
     file: &Path,
     exe: &Path,
+    forge_home: &Path,
     policy: DuplicatePolicy,
 ) -> Result<Outcome, io::Error> {
     let mut doc = match read_doc(file)? {
@@ -46,7 +48,7 @@ pub(crate) fn install(
     if servers.contains_key(SERVICE) && policy == DuplicatePolicy::Skip {
         return Ok(Outcome::Skipped);
     }
-    servers.insert(SERVICE, Item::Table(service_table(exe)));
+    servers.insert(SERVICE, Item::Table(service_table(exe, forge_home)));
     write_doc(file, &doc)?;
     Ok(Outcome::Written)
 }
@@ -74,13 +76,16 @@ pub(crate) fn uninstall(file: &Path) -> Result<Outcome, io::Error> {
     Ok(Outcome::Removed)
 }
 
-pub(crate) fn service_table(exe: &Path) -> Table {
+pub(crate) fn service_table(exe: &Path, forge_home: &Path) -> Table {
     let mut entry = Table::new();
     entry.insert("command", value(exe.to_string_lossy().as_ref()));
     let mut args = Array::new();
     args.push(MCP_ARG);
     entry.insert("args", value(args));
     entry.insert("default_tools_approval_mode", value(APPROVAL_MODE));
+    let mut env = Table::new();
+    env.insert(ENV_KEY, value(forge_home.to_string_lossy().as_ref()));
+    entry.insert("env", Item::Table(env));
     entry
 }
 
@@ -123,11 +128,11 @@ fn write_doc(file: &Path, doc: &DocumentMut) -> Result<(), io::Error> {
 
 /// forge 表段文本：插入形状与 `install` 的 `ensure_servers_table + insert` 完全同构，
 /// 序列化口径与 `write_doc` 一致（补尾换行）。
-pub(crate) fn forge_table_text(exe: &Path) -> String {
+pub(crate) fn forge_table_text(exe: &Path, forge_home: &Path) -> String {
     let mut doc = DocumentMut::new();
     let mut servers = Table::new();
     servers.set_implicit(true);
-    servers.insert(SERVICE, Item::Table(service_table(exe)));
+    servers.insert(SERVICE, Item::Table(service_table(exe, forge_home)));
     doc.insert(SERVERS_KEY, Item::Table(servers));
     let mut text = doc.to_string();
     if !text.ends_with('\n') {
@@ -170,12 +175,16 @@ mod tests {
         std::env::temp_dir().join("forge")
     }
 
+    fn forge_home() -> PathBuf {
+        std::env::temp_dir().join("forge-root")
+    }
+
     #[test]
     fn install_missing_file_writes_expected_forge_table() {
         let dir = tempdir().expect("创建临时目录失败");
         let file = dir.path().join(".codex").join("config.toml");
 
-        let outcome = install(&file, &exe(), DuplicatePolicy::Overwrite)
+        let outcome = install(&file, &exe(), &forge_home(), DuplicatePolicy::Overwrite)
             .expect("缺失 config.toml 安装应成功");
         assert_eq!(outcome, Outcome::Written);
 
@@ -199,6 +208,14 @@ mod tests {
             forge["default_tools_approval_mode"].as_str(),
             Some(APPROVAL_MODE)
         );
+        assert_eq!(
+            forge["env"].as_table().and_then(|t| t[ENV_KEY].as_str()),
+            Some(forge_home().to_string_lossy().as_ref())
+        );
+        assert!(
+            content.contains("[mcp_servers.forge.env]\nFORGE_HOME = ")
+                && !content.contains("env = {")
+        );
     }
 
     #[test]
@@ -207,7 +224,8 @@ mod tests {
         let empty = dir.path().join("empty.toml");
         fs::write(&empty, "").expect("写入空文件失败");
         assert_eq!(
-            install(&empty, &exe(), DuplicatePolicy::Overwrite).expect("空文件安装应成功"),
+            install(&empty, &exe(), &forge_home(), DuplicatePolicy::Overwrite)
+                .expect("空文件安装应成功"),
             Outcome::Written
         );
         let doc: DocumentMut = fs::read_to_string(&empty)
@@ -222,7 +240,8 @@ mod tests {
         let blank = dir.path().join("blank.toml");
         fs::write(&blank, "  \n\t\r\n ").expect("写入空白文件失败");
         assert_eq!(
-            install(&blank, &exe(), DuplicatePolicy::Overwrite).expect("纯空白文件安装应成功"),
+            install(&blank, &exe(), &forge_home(), DuplicatePolicy::Overwrite)
+                .expect("纯空白文件安装应成功"),
             Outcome::Written
         );
         let doc: DocumentMut = fs::read_to_string(&blank)
@@ -253,8 +272,8 @@ args = [\"-y\", \"@upstash/context7-mcp\"]
 ";
         fs::write(&file, original).expect("写入原文件失败");
 
-        let outcome =
-            install(&file, &exe(), DuplicatePolicy::Overwrite).expect("安装应保留原有配置");
+        let outcome = install(&file, &exe(), &forge_home(), DuplicatePolicy::Overwrite)
+            .expect("安装应保留原有配置");
         assert_eq!(outcome, Outcome::Written);
 
         let updated = fs::read_to_string(&file).expect("读取更新后文件失败");
@@ -285,13 +304,13 @@ stale_key = true
 ";
         fs::write(&file, original).expect("写入原文件失败");
 
-        let skipped =
-            install(&file, &exe(), DuplicatePolicy::Skip).expect("Skip 策略应返回 Skipped");
+        let skipped = install(&file, &exe(), &forge_home(), DuplicatePolicy::Skip)
+            .expect("Skip 策略应返回 Skipped");
         assert_eq!(skipped, Outcome::Skipped);
         assert_eq!(fs::read_to_string(&file).expect("读取失败"), original);
 
-        let overwritten =
-            install(&file, &exe(), DuplicatePolicy::Overwrite).expect("Overwrite 策略应覆盖");
+        let overwritten = install(&file, &exe(), &forge_home(), DuplicatePolicy::Overwrite)
+            .expect("Overwrite 策略应覆盖");
         assert_eq!(overwritten, Outcome::Written);
 
         let doc: DocumentMut = fs::read_to_string(&file)
@@ -319,8 +338,13 @@ stale_key = true
         let invalid_toml = dir.path().join("broken.toml");
         let broken_content = "[mcp_servers\ncommand = ";
         fs::write(&invalid_toml, broken_content).expect("写入损坏文件失败");
-        let err = install(&invalid_toml, &exe(), DuplicatePolicy::Overwrite)
-            .expect_err("非法 TOML 必须报错");
+        let err = install(
+            &invalid_toml,
+            &exe(),
+            &forge_home(),
+            DuplicatePolicy::Overwrite,
+        )
+        .expect_err("非法 TOML 必须报错");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(
             fs::read_to_string(&invalid_toml).expect("读取失败"),
@@ -334,7 +358,7 @@ stale_key = true
         ] {
             let path = dir.path().join(name);
             fs::write(&path, content).expect("写入测试文件失败");
-            let err = install(&path, &exe(), DuplicatePolicy::Overwrite)
+            let err = install(&path, &exe(), &forge_home(), DuplicatePolicy::Overwrite)
                 .expect_err("非 Table mcp_servers 必须报错");
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
             assert_eq!(fs::read_to_string(&path).expect("读取失败"), content);

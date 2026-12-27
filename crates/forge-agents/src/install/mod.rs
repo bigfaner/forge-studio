@@ -692,7 +692,6 @@ pub fn run(
 struct McpStep<'a> {
     runner: &'a dyn CommandRunner,
     exe: &'a Path,
-    #[expect(dead_code, reason = "仅透传，现有 MCP 写径不读取 forge 根")]
     forge_home: &'a Path,
     claude_command: Option<&'a str>,
     eager_tool_names: &'a [&'a str],
@@ -717,6 +716,7 @@ fn register_mcp(
         McpFormat::JsonEntry => {
             install_mcpjson(
                 mcp.exe,
+                mcp.forge_home,
                 paths.mcp_file.as_deref(),
                 uninstall,
                 duplicate,
@@ -729,10 +729,11 @@ fn register_mcp(
             let tool_names = mcp.eager_tool_names;
             install_mcpjson(
                 mcp.exe,
+                mcp.forge_home,
                 paths.mcp_file.as_deref(),
                 uninstall,
                 duplicate,
-                |exe| mcpjson::eager_tools_entry(exe, tool_names),
+                |exe, forge_home| mcpjson::eager_tools_entry(exe, forge_home, tool_names),
                 emit,
             )?;
             None
@@ -744,7 +745,7 @@ fn register_mcp(
             let toml_outcome = if uninstall {
                 mcptoml::uninstall(file)?
             } else {
-                mcptoml::install(file, mcp.exe, duplicate)?
+                mcptoml::install(file, mcp.exe, mcp.forge_home, duplicate)?
             };
             report_mcp(file, &toml_outcome, emit);
             None
@@ -873,10 +874,11 @@ fn missing_mcp_file() -> InstallError {
 
 fn install_mcpjson(
     exe: &Path,
+    forge_home: &Path,
     file: Option<&Path>,
     uninstall: bool,
     duplicate: DuplicatePolicy,
-    entry: impl Fn(&Path) -> serde_json::Value,
+    entry: impl Fn(&Path, &Path) -> serde_json::Value,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
     let Some(file) = file else {
@@ -885,7 +887,7 @@ fn install_mcpjson(
     let outcome = if uninstall {
         mcpjson::uninstall(file)?
     } else {
-        mcpjson::install(file, entry(exe), duplicate)?
+        mcpjson::install(file, entry(exe, forge_home), duplicate)?
     };
     report_mcp(file, &outcome, emit);
     Ok(())

@@ -1179,3 +1179,137 @@ fn remove_external_does_not_penetrate_reparse_points() {
         "keep-me"
     );
 }
+
+fn install_mcp_quiet(
+    agent: Agent,
+    scope: Scope,
+    env: &Env,
+    exe: &Path,
+    forge_home: &Path,
+    eager_tool_names: &[&str],
+    runner: &CaptureRunner,
+) {
+    install_mcp(
+        agent,
+        &McpEnv {
+            scope,
+            root: scope_root(env, scope),
+            exe,
+            forge_home,
+            claude_command: None,
+            eager_tool_names,
+            duplicate_override: None,
+        },
+        runner,
+        &mut |_, _| {},
+    )
+    .expect("mcp install");
+}
+
+#[test]
+fn single_mcp_writes_forge_home_env_in_toml_subtable_and_json_object() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let forge_home = Path::new("/forge-root");
+    let runner = CaptureRunner::default();
+
+    for scope in [Scope::User, Scope::Project] {
+        let codex_toml = layout(Agent::Codex, scope)
+            .mcp_file
+            .expect("mcp_file")
+            .resolve(scope_root(&env, scope));
+        fs::create_dir_all(codex_toml.parent().expect("parent")).expect("mkdir");
+        fs::write(
+            &codex_toml,
+            "# keep comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"node\"\n",
+        )
+        .expect("seed toml");
+
+        install_mcp_quiet(Agent::Codex, scope, &env, exe, forge_home, &[], &runner);
+
+        let text = fs::read_to_string(&codex_toml).expect("read toml");
+        assert!(text.contains("# keep comment"));
+        assert!(text.contains("model = \"o3\""));
+        assert!(text.contains("[mcp_servers.other]\ncommand = \"node\""));
+        assert!(text.contains("[mcp_servers.forge.env]\nFORGE_HOME = \"/forge-root\"\n"));
+        let doc: toml_edit::DocumentMut = text.parse().expect("合法 TOML");
+        let forge = doc["mcp_servers"]["forge"].as_table().expect("forge 表");
+        assert_eq!(forge["command"].as_str(), Some("/tmp/forge"));
+        assert_eq!(forge["args"].as_array().map(toml_edit::Array::len), Some(1));
+        assert_eq!(
+            forge["default_tools_approval_mode"].as_str(),
+            Some("approve")
+        );
+        assert_eq!(
+            forge["env"]
+                .as_table()
+                .and_then(|t| t["FORGE_HOME"].as_str()),
+            Some("/forge-root")
+        );
+    }
+
+    let claude_json = layout(Agent::ClaudeCode, Scope::Project)
+        .mcp_file
+        .expect("mcp_file")
+        .resolve(env.project.path());
+    fs::create_dir_all(claude_json.parent().expect("parent")).expect("mkdir");
+    fs::write(
+        &claude_json,
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": { "other": { "command": "node" } }
+        }))
+        .expect("serialize"),
+    )
+    .expect("seed json");
+
+    install_mcp_quiet(
+        Agent::ClaudeCode,
+        Scope::Project,
+        &env,
+        exe,
+        forge_home,
+        &[],
+        &runner,
+    );
+
+    let claude_val = read_json_file(&claude_json);
+    assert_eq!(
+        claude_val["mcpServers"]["forge"],
+        json!({
+            "command": "/tmp/forge",
+            "args": ["mcp"],
+            "env": { "FORGE_HOME": "/forge-root" },
+        })
+    );
+    assert_eq!(
+        claude_val["mcpServers"]["other"],
+        json!({ "command": "node" })
+    );
+
+    for scope in [Scope::User, Scope::Project] {
+        let agy_json = layout(Agent::Antigravity, scope)
+            .mcp_file
+            .expect("mcp_file")
+            .resolve(scope_root(&env, scope));
+
+        install_mcp_quiet(
+            Agent::Antigravity,
+            scope,
+            &env,
+            exe,
+            forge_home,
+            &["list_tasks"],
+            &runner,
+        );
+
+        assert_eq!(
+            read_json_file(&agy_json)["mcpServers"]["forge"],
+            json!({
+                "command": "/tmp/forge",
+                "args": ["mcp"],
+                "tools": { "list_tasks": { "eager": true } },
+                "env": { "FORGE_HOME": "/forge-root" },
+            })
+        );
+    }
+}

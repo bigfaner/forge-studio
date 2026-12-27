@@ -183,11 +183,14 @@ fn registry_registration(
 fn entry_text_of(format: McpFormat, exe: &Path, eager_tool_names: &[&str]) -> Option<String> {
     match format {
         McpFormat::Registry => None,
-        McpFormat::JsonEntry => Some(mcpjson::entry_text(&mcpjson::service_entry(exe))),
+        McpFormat::JsonEntry => Some(mcpjson::entry_text(&mcpjson::service_entry(
+            exe,
+            Path::new(""),
+        ))),
         McpFormat::JsonEntryWithEagerTools => Some(mcpjson::entry_text(
-            &mcpjson::eager_tools_entry(exe, eager_tool_names),
+            &mcpjson::eager_tools_entry(exe, Path::new(""), eager_tool_names),
         )),
-        McpFormat::Toml => Some(mcptoml::forge_table_text(exe)),
+        McpFormat::Toml => Some(mcptoml::forge_table_text(exe, Path::new(""))),
     }
 }
 
@@ -260,7 +263,10 @@ mod tests {
         );
         assert_eq!(
             reg.entry_text,
-            Some(mcpjson::entry_text(&mcpjson::service_entry(&exe())))
+            Some(mcpjson::entry_text(&mcpjson::service_entry(
+                &exe(),
+                Path::new("")
+            )))
         );
         assert_eq!(reg.manual, None);
     }
@@ -268,7 +274,10 @@ mod tests {
     #[test]
     fn toml_registration_text_matches_forge_table_text() {
         let reg = mcp_registration(Agent::Codex, Scope::User, Path::new("HOME"), &exe(), &[]);
-        assert_eq!(reg.entry_text, Some(mcptoml::forge_table_text(&exe())));
+        assert_eq!(
+            reg.entry_text,
+            Some(mcptoml::forge_table_text(&exe(), Path::new("")))
+        );
     }
 
     #[test]
