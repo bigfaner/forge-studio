@@ -252,9 +252,8 @@ fn perform_request(
             lines.push((stdout, text.to_owned()));
         };
         match forge_home {
-            Some(home) => {
-                forge_agents::install::run_with_enabled_custom(*agent, request, home, &mut emit)
-            }
+            Some(home) => capabilities::run_with_enabled_custom(*agent, request, home, &mut emit)
+                .map_err(|error| InstallError::Io(io::Error::other(error))),
             None => forge_agents::install::run(*agent, request, &mut emit),
         }
     };
@@ -540,14 +539,16 @@ fn execute_with_undo(
             SingleOp::Uninstall => capabilities::CustomChange::Uninstall,
             SingleOp::RemoveExternal => return Err("不能直接移除托管能力".to_owned()),
         };
+        ctx.scope_root()?;
+        let env = ctx.asset_env();
         return capabilities::apply_custom_change(
             &ctx.forge_home,
             ctx.agent,
-            ctx.scope,
-            ctx.scope_root()?,
+            &env,
             kind,
             &item.key.name,
             change,
+            &mut |_, _| {},
         )
         .map(|undo| Some(SingleUndo::Snapshot(undo)))
         .map_err(|err| err.to_string());

@@ -23,7 +23,6 @@ use chrono::{DateTime, Utc};
 
 use forge_infra::ports::{CommandRunner, SystemRunner};
 
-use crate::capabilities::{self, CapabilityError, CapabilityKind, CustomEntry};
 use crate::digest::{file_digest, tree_digest};
 use crate::{
     Agent, AgentDefinition, DuplicatePolicy, EXPERTS, HintScope, HookEntry, McpFormat, SKILLS,
@@ -600,106 +599,6 @@ fn custom_render_error(kind: &str, name: &str, e: &render::RenderError) -> Insta
     custom_reject(kind, name, &format!("渲染失败：{e}"))
 }
 
-fn enabled_custom_entries(
-    forge_home: &Path,
-    agent: Agent,
-    uninstall: bool,
-) -> Result<Vec<CustomEntry>, InstallError> {
-    let listing = capabilities::list(forge_home).map_err(capability_error)?;
-    if !listing.reports.is_empty() {
-        return Err(InstallError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            listing.reports.join("，"),
-        )));
-    }
-    let entries: Vec<_> = listing
-        .entries
-        .into_iter()
-        .filter(|entry| entry.enabled)
-        .collect();
-    for entry in &entries {
-        let name = &entry.name;
-        capabilities::validate_name(name)
-            .and_then(|()| capabilities::check_component(name))
-            .and_then(|()| capabilities::check_duplicates(name))
-            .map_err(capability_error)?;
-        match entry.kind {
-            CapabilityKind::Skill => {
-                let files = capabilities::read_skill(forge_home, name).map_err(capability_error)?;
-                if !files.contains_key(Path::new("SKILL.md")) {
-                    return Err(custom_reject("技能", name, "缺少 SKILL.md"));
-                }
-            }
-            CapabilityKind::Expert if !uninstall => {
-                let source =
-                    capabilities::read_expert(forge_home, name).map_err(capability_error)?;
-                render_expert(agent.definition(), &source)
-                    .map_err(|e| custom_render_error("专家", name, &e))?;
-            }
-            CapabilityKind::Expert => {}
-        }
-    }
-    Ok(entries)
-}
-
-fn capability_error(error: CapabilityError) -> InstallError {
-    InstallError::Io(io::Error::other(error))
-}
-
-pub fn run_with_enabled_custom(
-    agent: Agent,
-    request: &InstallRequest<'_>,
-    forge_home: &Path,
-    emit: &mut dyn FnMut(bool, &str),
-) -> Result<(), InstallError> {
-    if !request.custom_skills.is_empty() || !request.custom_experts.is_empty() {
-        return Err(InstallError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "整体安装不能重复指定自定义条目",
-        )));
-    }
-    let entries = enabled_custom_entries(forge_home, agent, request.uninstall)?;
-    run(agent, request, emit)?;
-    let env = AssetEnv {
-        scope: request.scope,
-        home_root: request.home_root,
-        project_root: request.project_root,
-        now_utc: request.now_utc,
-    };
-    let (_, experts) = scope_dirs(agent, &env);
-    for entry in entries {
-        let name = &entry.name;
-        match (entry.kind, request.uninstall) {
-            (CapabilityKind::Skill, false) => {
-                capabilities::install_custom_skill(forge_home, agent, &env, name, emit)
-            }
-            (CapabilityKind::Skill, true) => {
-                capabilities::uninstall_custom_skill(forge_home, agent, &env, name, emit)
-            }
-            (CapabilityKind::Expert, false) => {
-                let target = expert_file(agent.definition(), &experts, name);
-                match fs::read_to_string(&target) {
-                    Ok(text) if !text.contains(crate::marker_for(agent.definition())) => {
-                        emit(
-                            false,
-                            &format!("跳过未托管的专家文件：{}", target.display()),
-                        );
-                        continue;
-                    }
-                    Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
-                    _ => {}
-                }
-                capabilities::install_custom_expert(forge_home, agent, &env, name, emit)
-            }
-            (CapabilityKind::Expert, true) => {
-                capabilities::uninstall_custom_expert(forge_home, agent, &env, name, emit)
-            }
-        }
-        .map_err(|error| custom_reject("自定义条目", name, &error.to_string()))?;
-    }
-    Ok(())
-}
-
 fn report_backup(backup: Option<&skill::BackupBatch>, emit: &mut dyn FnMut(bool, &str)) {
     if let Some(dir) = backup.and_then(skill::BackupBatch::created_dir) {
         emit(true, &format!("{EMIT_BACKUP_PREFIX}{}", dir.display()));
@@ -1106,11 +1005,15 @@ mod tests {
             chrono::Utc::now(),
             &[],
         );
-        let error =
-            super::run_with_enabled_custom(Agent::Codex, &request, home.path(), &mut |_, _| {})
-                .expect_err("must reject");
+        let error = capabilities::run_with_enabled_custom(
+            Agent::Codex,
+            &request,
+            home.path(),
+            &mut |_, _| {},
+        )
+        .expect_err("must reject");
         assert!(
-            matches!(error,super::InstallError::Io(ref e) if e.kind()==std::io::ErrorKind::InvalidData)
+            matches!(error, crate::CapabilityError::Io(ref e) if e.kind()==std::io::ErrorKind::InvalidData)
         );
         assert_eq!(
             std::fs::read_dir(project.path()).expect("project").count(),
@@ -1152,7 +1055,7 @@ mod tests {
             );
             request.uninstall = uninstall;
             let mut paths = Vec::new();
-            super::run_with_enabled_custom(agent, &request, home.path(), &mut |_, line| {
+            capabilities::run_with_enabled_custom(agent, &request, home.path(), &mut |_, line| {
                 if let Some(path) = line.strip_prefix(super::EMIT_BACKUP_PREFIX) {
                     paths.push(std::path::PathBuf::from(path));
                 }

@@ -80,6 +80,13 @@ agent 应用域内核：单源声明式定义与读定义的解释器。定义�
 
 安装解释器的公开入口是 `forge_agents::install::run`：编排安装与卸载（MCP 登记、托管块、技能、专家档案、hook 配置），各落点写入收在 `install` 模块私有的子模块里；作用域、落点根、可执行文件路径、命令执行器、时钟等环境输入全部经 `InstallRequest` 由调用方注入。方法文本与专家档案的正本是仓库根 `assets/` 下的物理文件，经 `include_str!` 编译内嵌。
 
+写径按所需根分两族，依赖方向只有 `capabilities → install`：
+
+- `install::{install_hook_entry, uninstall_hook_entry, install_mcp, uninstall_mcp, remove_external_skill, remove_external_expert}`：只依赖 Agent 与落点根，首参 `Agent`，子进程处显式收 `&dyn CommandRunner`。
+- `capabilities::{apply_custom_change, apply_builtin_update, install_custom_skill, install_custom_expert, uninstall_custom_skill, uninstall_custom_expert}`：要读写 `$FORGE_HOME` 下的安装记录，首参 `forge_home`；两条 `apply_*` 是带落盘前快照与撤销守卫的单项入口，前向写入复用 `install_custom_*` / `install_*`，不另起写径。
+- `capabilities::run_with_enabled_custom`：在 `install::run` 之上追加已启用的自定义条目，是唯一需要 `forge_home` 的整体入口。
+- 环境输入 `AssetEnv`（作用域、落点根、时钟）与 `McpEnv`（forge 根、可执行文件）由调用方注入。
+
 ### forge-spec
 
 规格域：四台状态机（规格、目标、里程碑、路线图）与隐含流转、迁移语句、仓储、服务、文档落盘、恢复现场。

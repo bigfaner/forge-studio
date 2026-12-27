@@ -19,12 +19,12 @@ use thiserror::Error;
 use crate::digest::file_digest;
 use crate::install::write_atomic;
 use crate::install::{
-    AssetEnv, ExpertRef, InstallError, SkillRef, builtin_content, install_expert, install_skill,
-    uninstall_expert, uninstall_skill, write_tree_atomically,
+    AssetEnv, ExpertRef, InstallError, InstallRequest, SkillRef, builtin_content, install_expert,
+    install_skill, run, uninstall_expert, uninstall_skill, write_tree_atomically,
 };
 use crate::render::render_skill_files;
 use crate::render_expert;
-use crate::{AGENTS, Agent, RenderError, Scope, agents_dir};
+use crate::{AGENTS, Agent, RenderError, Scope, agents_dir, expert_file};
 
 #[derive(Debug, Error)]
 pub enum CapabilityError {
@@ -551,7 +551,7 @@ impl CustomTarget {
                 .resolve(root)
                 .join(name),
             CapabilityKind::Expert => {
-                crate::expert_file(definition, &agents_dir(definition, scope, root), name)
+                expert_file(definition, &agents_dir(definition, scope, root), name)
             }
         };
         Self {
@@ -608,28 +608,6 @@ impl CustomTarget {
         )
     }
 
-    fn replacement(&self, change: CustomChange) -> Result<InstalledContent, CapabilityError> {
-        if change == CustomChange::Uninstall {
-            return Ok(InstalledContent::Absent);
-        }
-        match self.kind {
-            CapabilityKind::Skill => {
-                let files = read_skill(&self.forge_home, &self.name)?;
-                if !files.contains_key(Path::new("SKILL.md")) {
-                    return Err(CapabilityError::MissingSkillMd);
-                }
-                Ok(InstalledContent::Skill(files))
-            }
-            CapabilityKind::Expert => {
-                let source = read_expert(&self.forge_home, &self.name)?;
-                Ok(InstalledContent::Expert(render_expert(
-                    self.agent.definition(),
-                    &source,
-                )?))
-            }
-        }
-    }
-
     fn write(&self, from: &InstalledContent, to: &InstalledContent) -> Result<(), CapabilityError> {
         match to {
             InstalledContent::Skill(files) => write_tree_atomically(&self.path, files)?,
@@ -654,15 +632,6 @@ impl CustomTarget {
             }
         }
         Ok(())
-    }
-
-    /// 安装记录仍与 `from` 一致时，把落点换成 `to` 并记下 `to` 的摘要。
-    fn replace(
-        &self,
-        from: &InstalledContent,
-        to: &InstalledContent,
-    ) -> Result<(), CapabilityError> {
-        self.swap(from, to, from.digest().as_deref(), to.digest())
     }
 
     /// 安装记录仍是 `expected_recorded` 时，把落点从 `from` 换成 `to`、记录改为 `recorded`。
@@ -711,26 +680,47 @@ impl CustomTarget {
     }
 }
 
+/// 自定义条目单项变更：落盘前快照目标内容与安装记录，写入复用 `install_custom_*` 单一写径
+/// （与批量路径同样带冲突备份），撤销时目标已变化则拒绝。
 pub fn apply_custom_change(
     forge_home: &Path,
     agent: Agent,
-    scope: Scope,
-    root: &Path,
+    env: &AssetEnv<'_>,
     kind: CapabilityKind,
     name: &str,
     change: CustomChange,
+    emit: &mut dyn FnMut(bool, &str),
 ) -> Result<SnapshotUndo, CapabilityError> {
     validate_name(name)?;
     check_component(name)?;
     check_duplicates(name)?;
-    let target = CustomTarget::at(forge_home, agent, scope, root, kind, name);
+    let uninstall = change == CustomChange::Uninstall;
+    if !uninstall && kind == CapabilityKind::Skill {
+        let files = read_skill(forge_home, name)?;
+        if !files.contains_key(Path::new("SKILL.md")) {
+            return Err(CapabilityError::MissingSkillMd);
+        }
+    }
+    let root = match env.scope {
+        Scope::User => env.home_root,
+        Scope::Project => env.project_root,
+    };
+    let target = CustomTarget::at(forge_home, agent, env.scope, root, kind, name);
     let previous = target.read()?;
     if matches!(previous, InstalledContent::Absent) != (change == CustomChange::Install) {
         return Err(CapabilityError::TargetChanged);
     }
-    let next = target.replacement(change)?;
     let previous_recorded = target.recorded();
-    target.replace(&previous, &next)?;
+    match kind {
+        CapabilityKind::Skill if uninstall => {
+            uninstall_custom_skill(forge_home, agent, env, name, emit)
+        }
+        CapabilityKind::Skill => install_custom_skill(forge_home, agent, env, name, emit),
+        CapabilityKind::Expert if uninstall => {
+            uninstall_custom_expert(forge_home, agent, env, name, emit)
+        }
+        CapabilityKind::Expert => install_custom_expert(forge_home, agent, env, name, emit),
+    }?;
     target.undo_after_write(previous, previous_recorded)
 }
 
@@ -859,6 +849,111 @@ pub fn uninstall_custom_expert(
         env.scope,
         &project_digest_key(env.project_root),
     )
+}
+
+fn custom_reject(kind: &str, name: &str, detail: &str) -> CapabilityError {
+    CapabilityError::Io(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{kind} {name}：{detail}"),
+    ))
+}
+
+fn enabled_custom_entries(
+    forge_home: &Path,
+    agent: Agent,
+    uninstall: bool,
+) -> Result<Vec<CustomEntry>, CapabilityError> {
+    let listing = list(forge_home)?;
+    if !listing.reports.is_empty() {
+        return Err(CapabilityError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            listing.reports.join("，"),
+        )));
+    }
+    let entries: Vec<_> = listing
+        .entries
+        .into_iter()
+        .filter(|entry| entry.enabled)
+        .collect();
+    for entry in &entries {
+        let name = &entry.name;
+        validate_name(name)
+            .and_then(|()| check_component(name))
+            .and_then(|()| check_duplicates(name))?;
+        match entry.kind {
+            CapabilityKind::Skill => {
+                let files = read_skill(forge_home, name)?;
+                if !files.contains_key(Path::new("SKILL.md")) {
+                    return Err(custom_reject("技能", name, "缺少 SKILL.md"));
+                }
+            }
+            CapabilityKind::Expert if !uninstall => {
+                let source = read_expert(forge_home, name)?;
+                render_expert(agent.definition(), &source)
+                    .map_err(|e| custom_reject("专家", name, &format!("渲染失败：{e}")))?;
+            }
+            CapabilityKind::Expert => {}
+        }
+    }
+    Ok(entries)
+}
+
+/// 整体安装/卸载加上已启用的自定义条目：先跑 `run` 的内置与托管块，再逐条走 `install_custom_*`。
+pub fn run_with_enabled_custom(
+    agent: Agent,
+    request: &InstallRequest<'_>,
+    forge_home: &Path,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), CapabilityError> {
+    if !request.custom_skills.is_empty() || !request.custom_experts.is_empty() {
+        return Err(CapabilityError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "整体安装不能重复指定自定义条目",
+        )));
+    }
+    let entries = enabled_custom_entries(forge_home, agent, request.uninstall)?;
+    run(agent, request, emit)?;
+    let env = AssetEnv {
+        scope: request.scope,
+        home_root: request.home_root,
+        project_root: request.project_root,
+        now_utc: request.now_utc,
+    };
+    let scope_root = match env.scope {
+        Scope::User => env.home_root,
+        Scope::Project => env.project_root,
+    };
+    let experts = agents_dir(agent.definition(), env.scope, scope_root);
+    for entry in entries {
+        let name = &entry.name;
+        let uninstall = request.uninstall;
+        let written = match entry.kind {
+            CapabilityKind::Skill if uninstall => {
+                uninstall_custom_skill(forge_home, agent, &env, name, emit)
+            }
+            CapabilityKind::Skill => install_custom_skill(forge_home, agent, &env, name, emit),
+            CapabilityKind::Expert if uninstall => {
+                uninstall_custom_expert(forge_home, agent, &env, name, emit)
+            }
+            CapabilityKind::Expert => {
+                let target = expert_file(agent.definition(), &experts, name);
+                match fs::read_to_string(&target) {
+                    Ok(text) if !text.contains(crate::marker_for(agent.definition())) => {
+                        emit(
+                            false,
+                            &format!("跳过未托管的专家文件：{}", target.display()),
+                        );
+                        continue;
+                    }
+                    Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+                    _ => {}
+                }
+                install_custom_expert(forge_home, agent, &env, name, emit)
+            }
+        };
+        written.map_err(|error| custom_reject("自定义条目", name, &error.to_string()))?;
+    }
+    Ok(())
 }
 
 pub fn record_rendered(
@@ -1162,7 +1257,19 @@ pub fn status(
         Ok(rendered) => rendered,
         Err(e) => return unknown_with(e.to_string()),
     };
-    let on_disk = match on_disk_digest(kind, agent, scope, scope_root, name) {
+    // 技能只比源清单内的文件：安装会保留非托管文件，整树比会把残留的旧版文件误判成手改。
+    let on_disk = match kind {
+        CapabilityKind::Skill => {
+            let managed = match read_skill(forge_home, name) {
+                Ok(managed) => managed,
+                Err(CapabilityError::EntryMissing) => BTreeMap::new(),
+                Err(e) => return unknown_with(e.to_string()),
+            };
+            managed_tree_digest(agent, scope, scope_root, name, &managed)
+        }
+        CapabilityKind::Expert => on_disk_digest(kind, agent, scope, scope_root, name),
+    };
+    let on_disk = match on_disk {
         Ok(on_disk) => on_disk,
         Err(e) => return unknown_with(e.to_string()),
     };
@@ -1354,7 +1461,14 @@ mod tests {
             } else {
                 project.path()
             };
-            apply_custom_change(home.path(), agent, scope, root, kind, name, op).expect("change")
+            let env = AssetEnv {
+                scope,
+                home_root: root,
+                project_root: root,
+                now_utc: chrono::Utc::now(),
+            };
+            apply_custom_change(home.path(), agent, &env, kind, name, op, &mut |_, _| {})
+                .expect("change")
         };
         let digest =
             |scope, root: &Path| recorded_digest(home.path(), kind, name, agent, scope, root);
@@ -1379,7 +1493,7 @@ mod tests {
         assert_eq!(disk().as_ref(), Some(&old));
         assert_eq!(digest(Scope::Project, project.path()).as_ref(), Some(&old));
         let undo = change(Scope::Project, CustomChange::Update);
-        let path = crate::expert_file(
+        let path = expert_file(
             agent.definition(),
             &agents_dir(agent.definition(), Scope::Project, project.path()),
             name,
