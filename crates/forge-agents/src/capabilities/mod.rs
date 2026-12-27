@@ -48,6 +48,8 @@ pub enum CapabilityError {
     Render(RenderError),
     #[error("文件写入失败：{0}")]
     Io(#[from] io::Error),
+    #[error("{0}")]
+    Install(InstallError),
     #[error("目录解析失败：{message}")]
     Dir { code: &'static str, message: String },
 }
@@ -75,7 +77,17 @@ impl From<InstallError> for CapabilityError {
     fn from(e: InstallError) -> Self {
         match e {
             InstallError::Render(render) => CapabilityError::Render(render),
-            other => CapabilityError::Io(io::Error::other(other.to_string())),
+            other => CapabilityError::Install(other),
+        }
+    }
+}
+
+impl From<CapabilityError> for InstallError {
+    fn from(e: CapabilityError) -> Self {
+        match e {
+            CapabilityError::Install(inner) => inner,
+            CapabilityError::Render(render) => InstallError::Render(render),
+            other => InstallError::Io(io::Error::other(other.to_string())),
         }
     }
 }
@@ -94,6 +106,7 @@ impl CapabilityError {
             CapabilityError::TargetChanged => "ERR_CAPABILITY_TARGET_CHANGED",
             CapabilityError::Render(_) => "ERR_CAPABILITY_RENDER_FAILED",
             CapabilityError::Io(_) => "ERR_CAPABILITY_IO",
+            CapabilityError::Install(_) => "ERR_CAPABILITY_INSTALL_FAILED",
             CapabilityError::Dir { code, .. } => code,
         }
     }
@@ -1290,6 +1303,20 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn install_error_round_trips_through_capability_error() {
+        let inner = InstallError::ForgeHome(io::Error::other("forge 根目录定位失败"));
+        let wrapped = CapabilityError::from(inner);
+        assert!(matches!(
+            wrapped,
+            CapabilityError::Install(InstallError::ForgeHome(_))
+        ));
+        assert!(matches!(
+            InstallError::from(wrapped),
+            InstallError::ForgeHome(_)
+        ));
+    }
 
     #[test]
     fn builtin_skill_update_snapshots_previous_tree_and_restores_it_on_undo() {

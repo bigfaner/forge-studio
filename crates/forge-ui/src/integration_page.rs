@@ -229,7 +229,7 @@ fn perform_request(
         };
         match forge_home {
             Some(home) => capabilities::run_with_enabled_custom(*agent, request, home, &mut emit)
-                .map_err(|error| InstallError::Io(io::Error::other(error))),
+                .map_err(InstallError::from),
             None => forge_agents::install::run(*agent, request, &mut emit),
         }
     };

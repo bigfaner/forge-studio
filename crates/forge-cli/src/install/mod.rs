@@ -89,7 +89,7 @@ fn run_with_exe_source_at(
     };
     let outcome =
         forge_agents::capabilities::run_with_enabled_custom(agent, &request, forge_home, emit)
-            .map_err(|e| InstallError::Io(std::io::Error::other(e.to_string())));
+            .map_err(InstallError::from);
     if outcome.is_ok() && !args.uninstall {
         for entry in listing.entries.iter().filter(|entry| entry.enabled) {
             forge_agents::capabilities::record_rendered(
