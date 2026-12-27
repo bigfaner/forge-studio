@@ -8,9 +8,10 @@ use forge_agents::{
 };
 pub use forge_agents::{EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX};
 
-use crate::common::widgets;
+use forge_infra::forge_home::ForgeCliLocation;
 
-const FORGE_EXE_PLACEHOLDER: &str = "<forge 可执行文件路径>";
+use crate::common::labels::FORGE_CLI_PLACEHOLDER;
+use crate::common::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -444,11 +445,10 @@ pub fn mcp_view(
     scope: Scope,
     user_root: &Path,
     project_root: &Path,
+    exe: Option<&Path>,
     forge_home: &Path,
 ) -> forge_agents::McpView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
-    let exe = forge_exe();
-    let exe = forge_exe_located().then_some(exe.as_path());
     forge_agents::mcp_view(
         agent,
         scope,
@@ -461,8 +461,25 @@ pub fn mcp_view(
 }
 
 #[must_use]
-pub fn forge_exe_located() -> bool {
-    forge_exe().as_path() != Path::new(FORGE_EXE_PLACEHOLDER)
+pub fn forge_cli_location(forge_home: &Path) -> Option<ForgeCliLocation> {
+    let (settings, _) = forge_infra::forge_home::settings::load(forge_home);
+    let studio_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    forge_infra::forge_home::locate_forge_cli(
+        settings.forge_cli_path.as_deref(),
+        forge_home,
+        &forge_infra::ports::SystemProbe,
+        studio_dir.as_deref(),
+    )
+}
+
+#[must_use]
+pub fn forge_cli_path_or_placeholder(forge_home: &Path) -> PathBuf {
+    forge_cli_location(forge_home).map_or_else(
+        || PathBuf::from(FORGE_CLI_PLACEHOLDER),
+        |location| location.path,
+    )
 }
 
 #[must_use]
@@ -481,7 +498,12 @@ pub fn user_root_from(env_var: impl Fn(&str) -> Option<String>) -> PathBuf {
 }
 
 #[must_use]
-pub fn hook_view(agent_ix: usize, scope: Scope, scope_root: &Path) -> forge_agents::HookView {
+pub fn hook_view(
+    agent_ix: usize,
+    scope: Scope,
+    scope_root: &Path,
+    exe: Option<&Path>,
+) -> forge_agents::HookView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
     let definition = agent.definition();
     let hooks_file = definition
@@ -489,17 +511,8 @@ pub fn hook_view(agent_ix: usize, scope: Scope, scope_root: &Path) -> forge_agen
         .layout(scope)
         .hooks_file
         .resolve(scope_root);
-    forge_agents::hook_view(agent, &hooks_file, &forge_exe())
-}
-
-fn forge_exe() -> PathBuf {
-    let base_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .unwrap_or_default();
-    let path_entries: Vec<PathBuf> =
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-    locate_forge(&base_dir, &path_entries).unwrap_or_else(|| PathBuf::from(FORGE_EXE_PLACEHOLDER))
+    let placeholder = PathBuf::from(FORGE_CLI_PLACEHOLDER);
+    forge_agents::hook_view(agent, &hooks_file, exe.unwrap_or(&placeholder))
 }
 
 #[must_use]
@@ -758,15 +771,6 @@ fn is_temp_or_backup(name: &str) -> bool {
     name.starts_with(".tmp-") || name.starts_with(".bak-")
 }
 
-#[must_use]
-pub fn locate_forge(base_dir: &Path, path_entries: &[PathBuf]) -> Option<PathBuf> {
-    let executable = forge_executable_name();
-    std::iter::once(base_dir)
-        .chain(path_entries.iter().map(PathBuf::as_path))
-        .map(|dir| dir.join(&executable))
-        .find(|candidate| is_file(candidate))
-}
-
 fn user_layout(definition: &AgentDefinition) -> forge_agents::Layout {
     definition.install.layout(Scope::User)
 }
@@ -792,10 +796,6 @@ fn expert_names_in(agents_dir: &Path, definition: &AgentDefinition) -> Vec<Strin
             .map(|name| name[..name.len() - shape.extension.len() - 1].to_string())
             .collect(),
     }
-}
-
-fn forge_executable_name() -> String {
-    format!("forge{}", std::env::consts::EXE_SUFFIX)
 }
 
 fn directory_names(dir: &Path) -> Vec<String> {
@@ -1424,21 +1424,6 @@ pub fn scan_integration_rows(
     forge_home: &Path,
     user_root: &Path,
     project_root: Option<&Path>,
-) -> IntegrationSnapshot {
-    scan_integration_with_exe(
-        agent_ix,
-        forge_home,
-        user_root,
-        project_root,
-        Some(&forge_exe()),
-    )
-}
-
-pub(crate) fn scan_integration_with_exe(
-    agent_ix: usize,
-    forge_home: &Path,
-    user_root: &Path,
-    project_root: Option<&Path>,
     exe: Option<&Path>,
 ) -> IntegrationSnapshot {
     let Some(&agent) = AGENTS.get(agent_ix) else {
@@ -1468,7 +1453,7 @@ pub(crate) fn scan_integration_with_exe(
         &mut rows,
         &mut errors,
     );
-    let exe_for_display = exe.unwrap_or_else(|| Path::new(FORGE_EXE_PLACEHOLDER));
+    let exe_for_display = exe.unwrap_or(Path::new(FORGE_CLI_PLACEHOLDER));
     collect_hook_rows(agent, user_root, project_root, exe_for_display, &mut rows);
     let mcp = managed_mcp_row(agent, forge_home, user_root, project_root, exe);
     let files = (mcp.user.path.clone(), mcp.project.path.clone());
@@ -1719,7 +1704,7 @@ fn managed_mcp_row(
         summary: user_mv
             .command
             .clone()
-            .unwrap_or_else(|| format!("\"{FORGE_EXE_PLACEHOLDER}\" mcp")),
+            .unwrap_or_else(|| format!("\"{FORGE_CLI_PLACEHOLDER}\" mcp")),
         hook_entry: None,
         user,
         project,
@@ -3073,50 +3058,30 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn locate_forge_prefers_sibling_of_base_dir() {
-        let base = tempdir().expect("base tempdir");
-        let first = tempdir().expect("first path tempdir");
-        let second = tempdir().expect("second path tempdir");
-        fs::write(base.path().join(forge_executable_name()), "").expect("write base forge");
-        fs::write(first.path().join(forge_executable_name()), "").expect("write path forge");
+    fn forge_cli_location_prefers_explicit_setting() {
+        use std::os::unix::fs::PermissionsExt;
 
-        let located = locate_forge(
-            base.path(),
-            &[first.path().to_path_buf(), second.path().to_path_buf()],
-        );
-        assert_eq!(located, Some(base.path().join(forge_executable_name())));
-    }
+        let home = tempdir().expect("home tempdir");
+        let bin = tempdir().expect("bin tempdir");
+        let exe = bin.path().join("forge");
+        fs::write(&exe, "").expect("write forge");
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("chmod forge");
+        forge_infra::forge_home::settings::store(
+            home.path(),
+            &forge_infra::forge_home::settings::StudioSettings {
+                forge_cli_path: Some(exe.clone()),
+            },
+        )
+        .expect("store settings");
 
-    #[test]
-    fn locate_forge_falls_back_to_path_in_order() {
-        let base = tempdir().expect("base tempdir");
-        let first = tempdir().expect("first path tempdir");
-        let second = tempdir().expect("second path tempdir");
-        fs::write(second.path().join(forge_executable_name()), "").expect("write forge");
-
-        let located = locate_forge(
-            base.path(),
-            &[first.path().to_path_buf(), second.path().to_path_buf()],
-        );
-        assert_eq!(located, Some(second.path().join(forge_executable_name())));
-    }
-
-    #[test]
-    fn locate_forge_without_any_hit_is_none() {
-        let base = tempdir().expect("base tempdir");
-        let path_entry = tempdir().expect("path tempdir");
+        let located = forge_cli_location(home.path()).expect("explicit 应命中");
+        assert_eq!(located.path, exe);
         assert_eq!(
-            locate_forge(base.path(), &[path_entry.path().to_path_buf()]),
-            None
+            located.level,
+            forge_infra::forge_home::ForgeCliLevel::Explicit
         );
-    }
-
-    #[test]
-    fn locate_forge_ignores_directories_named_like_the_executable() {
-        let base = tempdir().expect("base tempdir");
-        fs::create_dir_all(base.path().join(forge_executable_name())).expect("mkdir fake forge");
-        assert_eq!(locate_forge(base.path(), &[]), None);
     }
 }
 
@@ -3648,6 +3613,7 @@ mod integration_scan_tests {
             home.path(),
             user_root.path(),
             Some(proj_root.path()),
+            None,
         );
         assert!(
             snap.rows
@@ -3694,7 +3660,7 @@ mod integration_scan_tests {
                 .all(|r| r.origin != IntegrationOrigin::External)
         );
 
-        let no_proj = scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
+        let no_proj = scan_integration_rows(codex_ix, home.path(), user_root.path(), None, None);
         assert!(
             no_proj
                 .rows

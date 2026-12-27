@@ -307,11 +307,27 @@ fn two_level_mcp_views(
     project_root: Option<&Path>,
     forge_home: &Path,
 ) -> Vec<(McpView, Option<McpView>)> {
+    let exe = catalog::forge_cli_location(forge_home).map(|location| location.path);
     (0..catalog::agent_display_names().len())
         .map(|ix| {
-            let user = catalog::mcp_view(ix, Scope::User, user_root, user_root, forge_home);
-            let project = project_root
-                .map(|root| catalog::mcp_view(ix, Scope::Project, user_root, root, forge_home));
+            let user = catalog::mcp_view(
+                ix,
+                Scope::User,
+                user_root,
+                user_root,
+                exe.as_deref(),
+                forge_home,
+            );
+            let project = project_root.map(|root| {
+                catalog::mcp_view(
+                    ix,
+                    Scope::Project,
+                    user_root,
+                    root,
+                    exe.as_deref(),
+                    forge_home,
+                )
+            });
             (user, project)
         })
         .collect()

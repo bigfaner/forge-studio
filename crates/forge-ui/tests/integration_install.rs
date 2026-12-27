@@ -461,6 +461,14 @@ impl Actions {
     }
 
     fn seeded(cx: &mut TestAppContext, seed_data: impl FnOnce(&Path, &Path, &Path)) -> Self {
+        Self::seeded_with(cx, seed_data, Self::env)
+    }
+
+    fn seeded_with(
+        cx: &mut TestAppContext,
+        seed_data: impl FnOnce(&Path, &Path, &Path),
+        env: impl FnOnce(&Path, &Path) -> IntegrationPageEnv,
+    ) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
             forge_ui::apply_studio_theme(cx);
@@ -475,7 +483,7 @@ impl Actions {
             project_name: Some("演示项目".into()),
             ..PageSeed::default()
         };
-        let env = Self::env(home.path(), user.path());
+        let env = env(home.path(), user.path());
         let window = cx.add_window(|window, cx| {
             let page = build_with_env(window, cx, &seed, None, env);
             Root::new(cx.new(|_| PageHost(Some(page))), window, cx)
@@ -490,10 +498,14 @@ impl Actions {
     }
 
     fn env(home: &Path, user: &Path) -> IntegrationPageEnv {
+        Self::env_with_exe(home, user, Some(home.join("forge")))
+    }
+
+    fn env_with_exe(home: &Path, user: &Path, exe: Option<PathBuf>) -> IntegrationPageEnv {
         IntegrationPageEnv {
             forge_home: home.to_owned(),
             user_root: user.to_owned(),
-            exe: Some(home.join("forge")),
+            exe,
             claude_command: None,
             runner: Arc::new(FakeRunner::default()),
         }
@@ -529,6 +541,13 @@ impl Actions {
         })
     }
 
+    fn page_debug(&self, cx: &mut TestAppContext) -> String {
+        self.update(cx, |window, cx| {
+            let page = page_host(window, cx).read(cx).0.clone().expect("page");
+            format!("{:?}", page.read(cx))
+        })
+    }
+
     fn skill(&self, cx: &mut TestAppContext, id: &'static str, scope: Scope) -> PathBuf {
         let text = self.text(cx, id);
         let (name, _) = text.split_once('|').expect("name | metadata");
@@ -556,6 +575,52 @@ impl Actions {
         Self::advance(cx, Duration::from_secs(6));
         Self::advance(cx, Duration::from_millis(250));
     }
+}
+
+#[gpui_kit::test]
+fn page_assembles_with_injected_forge_exe_without_real_forge_cli(cx: &mut TestAppContext) {
+    let bin = TempDir::new().expect("bin");
+    let exe = bin.path().join("forge");
+    fs::write(&exe, "").expect("write forge placeholder");
+    let app = Actions::seeded_with(
+        cx,
+        |_, _, _| {},
+        |home, user| Actions::env_with_exe(home, user, Some(exe.clone())),
+    );
+
+    let debug = app.page_debug(cx);
+    assert!(
+        debug.contains(&format!("exe: Some(\"{}\")", exe.display())),
+        "{debug}"
+    );
+    assert!(
+        app.present(cx, "integration-row-0-user-act"),
+        "行内安装入口应可用"
+    );
+    assert!(
+        !app.present(cx, "integration-no-forge-cli"),
+        "注入 exe 后不应提示未找到 Forge CLI"
+    );
+}
+
+#[gpui_kit::test]
+fn page_assembles_without_forge_exe_and_marks_cli_missing(cx: &mut TestAppContext) {
+    let app = Actions::seeded_with(
+        cx,
+        |_, _, _| {},
+        |home, user| Actions::env_with_exe(home, user, None),
+    );
+
+    let debug = app.page_debug(cx);
+    assert!(debug.contains("exe: None"), "{debug}");
+    assert!(
+        debug.contains(&format!("forge_home: \"{}\"", app.home.path().display())),
+        "{debug}"
+    );
+    assert!(
+        app.present(cx, "integration-no-forge-cli"),
+        "exe 为 None 时工具栏应提示未找到 Forge CLI"
+    );
 }
 
 #[gpui_kit::test]

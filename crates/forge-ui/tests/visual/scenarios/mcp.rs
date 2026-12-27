@@ -76,6 +76,7 @@ fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
         forge_agents::Scope::User,
         &user_root(),
         &user_root(),
+        None,
         &user_root(),
     )
     .registration

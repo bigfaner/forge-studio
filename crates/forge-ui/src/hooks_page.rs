@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use forge_agents::{EntryStatus, ViewStatus};
 use gpui_kit::assets::IconName;
@@ -19,9 +19,11 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog::{self, MergeInput, MergedStatus};
+use crate::common::labels;
 use crate::common::widgets::{self, PillVariant};
 use crate::pages::{NavTarget, PageSeed};
 use crate::shell_counts::ShellStatus;
+use crate::studio_read::studio_forge_root;
 
 type HookSelectState = SelectState<SearchableVec<SelectGroup<HookOption>>>;
 
@@ -428,10 +430,11 @@ impl ExeLocatedCache {
 /// 单层级逐 Agent 的 HookView 扫描（仅供装配期后台 Task 调用）。
 fn hook_views_for(
     scope: forge_agents::Scope,
-    root: &std::path::Path,
+    root: &Path,
+    exe: Option<&Path>,
 ) -> Vec<forge_agents::HookView> {
     (0..catalog::agent_display_names().len())
-        .map(|agent_ix| catalog::hook_view(agent_ix, scope, root))
+        .map(|agent_ix| catalog::hook_view(agent_ix, scope, root, exe))
         .collect()
 }
 
@@ -441,14 +444,18 @@ impl HooksPage {
     fn reload_hook_views(&mut self, cx: &mut Context<Self>) {
         let user_root = catalog::user_root();
         let project_root = self.project_root.clone();
+        let forge_home = studio_forge_root(cx);
         cx.spawn(async move |page, cx| {
             let (views, located) = cx
                 .background_spawn(async move {
-                    let user = hook_views_for(forge_agents::Scope::User, &user_root);
+                    let exe =
+                        catalog::forge_cli_location(&forge_home).map(|location| location.path);
+                    let exe = exe.as_deref();
+                    let user = hook_views_for(forge_agents::Scope::User, &user_root, exe);
                     let project = project_root
                         .as_deref()
-                        .map(|root| hook_views_for(forge_agents::Scope::Project, root));
-                    let located = catalog::forge_exe_located();
+                        .map(|root| hook_views_for(forge_agents::Scope::Project, root, exe));
+                    let located = exe.is_some();
                     ((user, project), located)
                 })
                 .await;
@@ -853,7 +860,11 @@ fn preview_column(
         .items_center()
         .gap_2()
         .when(!exe_located, |row| {
-            row.child(h_flex().child(widgets::pill(cx, PillVariant::Amber, "exe 未定位")))
+            row.child(h_flex().child(widgets::pill(
+                cx,
+                PillVariant::Amber,
+                labels::FORGE_CLI_NOT_FOUND_LABEL,
+            )))
         })
         .children(
             (!entry.preview.is_empty())
@@ -870,7 +881,7 @@ fn preview_column(
                     .py(px(8.))
                     .text_size(px(12.))
                     .text_color(muted)
-                    .child("未在本机定位到 forge 可执行文件，片段以占位路径展示"),
+                    .child(labels::FORGE_CLI_NOT_FOUND_NOTE),
             )
         })
         .when(entry.preview.is_empty(), |col| {
@@ -1654,6 +1665,71 @@ mod tests {
         assert_eq!(merged[0].installed, Ok(false));
         assert_eq!(merged[1].event_name, "Stop");
         assert_eq!(merged[1].installed, Ok(true));
+    }
+
+    #[gpui_kit::test]
+    fn render_marks_missing_forge_cli_on_expanded_preview(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut preview_entry = entry_view(HookEntry::PreToolUse, "PreToolUse", None, Ok(false));
+        preview_entry.preview = "forge hook run".to_string();
+        let agent = card("Antigravity", vec![preview_entry]);
+        let state = HooksState::initial(vec![agent]);
+        let window = cx.add_window(|window, cx| {
+            let hook_select = cx.new(|cx| {
+                SelectState::new(
+                    hook_select_items(&state),
+                    resolved_option_index(&state),
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            });
+            let agent_picker = widgets::build_agent_picker_state(
+                catalog::agent_picker_options(),
+                Some("Antigravity"),
+                window,
+                cx,
+            );
+            let select_events = cx.subscribe_in(&hook_select, window, HooksPage::on_hook_confirmed);
+            let agent_events =
+                cx.subscribe_in(&agent_picker, window, HooksPage::on_agent_confirmed);
+            HooksPage {
+                state,
+                hook_views: Some((Vec::new(), None)),
+                exe_located: ExeLocatedCache { located: false },
+                hook_select,
+                agent_picker,
+                expanded_keys: BTreeSet::from([HookEntry::PreToolUse.key().to_string()]),
+                initial_agent: None,
+                project_root: None,
+                _select_events: select_events,
+                _agent_events: agent_events,
+            }
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(gpui_kit::ElementId::from("tag-未找到 Forge CLI"))
+                    .visible(),
+                "未找到 Forge CLI 时胶囊文案为「未找到 Forge CLI」"
+            );
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::from("tag-exe 未定位"))
+                    .is_none(),
+                "旧文案「exe 未定位」不再出现"
+            );
+            let note = window
+                .find(gpui_kit::ElementId::from("hooks-exe-note"))
+                .visible();
+            assert!(note, "说明行与胶囊同口径展示");
+        })
+        .expect("渲染 HooksPage");
     }
 
     #[gpui_kit::test]

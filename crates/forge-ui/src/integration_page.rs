@@ -38,8 +38,10 @@ use crate::Studio;
 use crate::catalog::{
     self, CellState, IntegrationKind, IntegrationOrigin, IntegrationRow, ScopeCell, StatusFilter,
 };
+use crate::common::labels;
 use crate::common::widgets;
 use crate::pages::{NavEvent, NavTarget, PageId, PageSeed, SelectionKind};
+use crate::studio_read::studio_forge_root;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunAction {
@@ -77,7 +79,6 @@ pub struct RunOutcome {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallEnv {
     pub home_root: PathBuf,
-    pub base_dir: PathBuf,
     pub path_entries: Vec<PathBuf>,
 }
 
@@ -86,10 +87,6 @@ impl InstallEnv {
     pub fn collect() -> Self {
         Self {
             home_root: catalog::user_root(),
-            base_dir: std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(Path::to_path_buf))
-                .unwrap_or_default(),
             path_entries: std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                 .collect(),
         }
@@ -118,13 +115,13 @@ impl std::fmt::Debug for IntegrationPageEnv {
 
 impl IntegrationPageEnv {
     #[must_use]
-    pub fn system() -> Self {
+    pub fn system(forge_root: &Path) -> Self {
         let install_env = InstallEnv::collect();
         Self {
-            forge_home: catalog::forge_home(),
+            forge_home: forge_root.to_path_buf(),
             user_root: install_env.home_root.clone(),
             runner: Arc::new(forge_infra::ports::SystemRunner),
-            exe: forge_exe(&install_env),
+            exe: catalog::forge_cli_location(forge_root).map(|location| location.path),
             claude_command: claude_command(&install_env.path_entries),
         }
     }
@@ -200,11 +197,6 @@ impl RunOutcome {
         };
         catalog::toast_copy_with_output(&copy, &self.lines)
     }
-}
-
-#[must_use]
-pub fn forge_exe(env: &InstallEnv) -> Option<PathBuf> {
-    catalog::locate_forge(&env.base_dir, &env.path_entries)
 }
 
 #[must_use]
@@ -1422,6 +1414,7 @@ fn overall_blocks(agents: &BTreeSet<usize>, scope: Scope, root: &Path) -> String
 pub struct IntegrationPage {
     state: IntegrationState,
     env: Option<IntegrationPageEnv>,
+    forge_root: PathBuf,
     all_rows: Vec<IntegrationRow>,
     custom_error: Option<String>,
     scanning: bool,
@@ -1570,6 +1563,7 @@ fn build_page(
         let mut instance = IntegrationPage {
             state,
             env: page_env,
+            forge_root: studio_forge_root(cx),
             all_rows: Vec::new(),
             custom_error: None,
             scanning: true,
@@ -1775,12 +1769,13 @@ impl IntegrationPage {
         let generation = self.scan_generation;
         self.scanning = true;
         let env = self.env.clone();
+        let forge_root = self.forge_root.clone();
         let project_root = self.project_root.clone();
         cx.spawn(async move |page, cx| {
             let (env, snapshot, enabled_custom_count) = cx
                 .background_spawn(async move {
-                    let env = env.unwrap_or_else(IntegrationPageEnv::system);
-                    let rows = catalog::scan_integration_with_exe(
+                    let env = env.unwrap_or_else(|| IntegrationPageEnv::system(&forge_root));
+                    let rows = catalog::scan_integration_rows(
                         agent_ix,
                         &env.forge_home,
                         &env.user_root,
@@ -3058,9 +3053,12 @@ impl IntegrationPage {
             .when(!forge_found && !self.scanning, |row| {
                 row.child(
                     div()
+                        .id("integration-no-forge-cli")
+                        .test_support()
                         .text_size(px(11.5))
                         .text_color(muted)
-                        .child("未找到 forge 可执行文件（同目录与 PATH），部分操作不可用"),
+                        .child(labels::FORGE_CLI_NOT_FOUND_LABEL)
+                        .child("，部分操作不可用"),
                 )
             })
     }
@@ -3478,7 +3476,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };
         let exe = home.path().join("forge.exe");
@@ -3515,7 +3512,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };
         let exe = home.path().join("forge.exe");
@@ -3568,7 +3564,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };
         let exe = home.path().join("forge.exe");
@@ -3616,7 +3611,6 @@ mod tests {
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
             home_root: home.path().to_path_buf(),
-            base_dir: PathBuf::new(),
             path_entries: Vec::new(),
         };
         let exe = home.path().join("forge.exe");
@@ -3660,51 +3654,6 @@ mod tests {
             "未知序号应报显式错误：{lines:?}"
         );
         assert_eq!(lines.len(), 0);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn forge_exe_uses_locate_forge_over_env_entries() {
-        let base = tempdir().expect("base tempdir");
-        let path_dir = tempdir().expect("path tempdir");
-        fs::write(base.path().join("forge.exe"), "").expect("write forge");
-        let env = InstallEnv {
-            base_dir: base.path().to_path_buf(),
-            path_entries: vec![path_dir.path().to_path_buf()],
-            ..InstallEnv::default()
-        };
-        assert_eq!(forge_exe(&env), Some(base.path().join("forge.exe")));
-
-        let empty = InstallEnv {
-            base_dir: base.path().to_path_buf(),
-            path_entries: vec![path_dir.path().to_path_buf()],
-            ..InstallEnv::default()
-        };
-        fs::remove_file(base.path().join("forge.exe")).expect("remove forge");
-        assert_eq!(forge_exe(&empty), None, "都找不到时为 None，不回退自身");
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn forge_exe_uses_locate_forge_over_env_entries() {
-        let base = tempdir().expect("base tempdir");
-        let path_dir = tempdir().expect("path tempdir");
-        let exe = base.path().join("forge");
-        fs::write(&exe, "").expect("write forge");
-        let env = InstallEnv {
-            base_dir: base.path().to_path_buf(),
-            path_entries: vec![path_dir.path().to_path_buf()],
-            ..InstallEnv::default()
-        };
-        assert_eq!(forge_exe(&env), Some(exe.clone()));
-
-        let empty = InstallEnv {
-            base_dir: base.path().to_path_buf(),
-            path_entries: vec![path_dir.path().to_path_buf()],
-            ..InstallEnv::default()
-        };
-        fs::remove_file(&exe).expect("remove forge");
-        assert_eq!(forge_exe(&empty), None, "都找不到时为 None，不回退自身");
     }
 
     #[cfg(windows)]
@@ -3922,7 +3871,7 @@ mod tests {
         capabilities::set_enabled(home.path(), CapabilityKind::Skill, "disabled-skill", false)
             .expect("disabled");
         let ix = agent_ix_of(Agent::Antigravity.definition().identity.display_name).expect("agent");
-        let snapshot = catalog::scan_integration_with_exe(
+        let snapshot = catalog::scan_integration_rows(
             ix,
             home.path(),
             user.path(),
