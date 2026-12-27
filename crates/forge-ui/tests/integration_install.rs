@@ -718,9 +718,9 @@ fn mcp_row_summary_shows_placeholder_without_forge_exe(cx: &mut TestAppContext) 
     let meta = app.text(cx, "integration-row-0-entry");
     assert!(meta.contains("|MCP · Forge 内置 · "), "{meta}");
     let summary = meta.rsplit_once("· ").expect("summary").1;
-    assert!(
-        summary.starts_with("\"<") && summary.ends_with(">\" mcp"),
-        "未找到 Forge CLI 时命令摘要应以尖括号占位：{summary}"
+    assert_eq!(
+        summary, "\"<Forge CLI 路径>\" mcp",
+        "未找到 Forge CLI 时命令摘要应以占位路径展示"
     );
     assert!(
         app.present(cx, "integration-row-0-placeholder"),
