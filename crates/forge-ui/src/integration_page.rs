@@ -1,19 +1,23 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use forge_agents::install::{InstallError, InstallRequest};
+use forge_agents::install::{
+    AssetEnv, ExpertRef, InstallError, InstallRequest, McpEnv, SkillRef, install_expert,
+    install_hook_entry, install_mcp, install_skill, remove_external_expert, remove_external_skill,
+    uninstall_expert, uninstall_hook_entry, uninstall_mcp, uninstall_skill,
+};
 use forge_agents::{
-    AGENTS, Agent, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope,
-    builtin_status,
+    AGENTS, Agent, AgentDefinition, CapabilityKind, CommandRunner, EXPERTS, EntryStatus, HookEntry,
+    SKILLS, Scope, builtin_status, capabilities,
 };
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
@@ -23,14 +27,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
     Window, div, px,
 };
 
 use crate::Studio;
-use crate::catalog::{self, CellState, IntegrationKind, IntegrationRow, ScopeCell, StatusFilter};
+use crate::catalog::{
+    self, CellState, IntegrationKind, IntegrationOrigin, IntegrationRow, ScopeCell, StatusFilter,
+};
 use crate::common::widgets;
 use crate::pages::{NavEvent, NavTarget, PageId, PageSeed, SelectionKind};
 
@@ -89,6 +95,40 @@ impl InstallEnv {
     }
 }
 
+#[derive(Clone)]
+pub struct IntegrationPageEnv {
+    pub forge_home: PathBuf,
+    pub user_root: PathBuf,
+    pub runner: Arc<dyn CommandRunner>,
+    pub exe: Option<PathBuf>,
+    pub claude_command: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for IntegrationPageEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IntegrationPageEnv")
+            .field("forge_home", &self.forge_home)
+            .field("user_root", &self.user_root)
+            .field("exe", &self.exe)
+            .field("claude_command", &self.claude_command)
+            .finish_non_exhaustive()
+    }
+}
+
+impl IntegrationPageEnv {
+    #[must_use]
+    pub fn system() -> Self {
+        let install_env = InstallEnv::collect();
+        Self {
+            forge_home: catalog::forge_home(),
+            user_root: install_env.home_root.clone(),
+            runner: Arc::new(forge_infra::ports::SystemRunner),
+            exe: forge_exe(&install_env),
+            claude_command: claude_command(&install_env.path_entries),
+        }
+    }
+}
+
 #[must_use]
 pub fn forge_exe(env: &InstallEnv) -> Option<PathBuf> {
     catalog::locate_forge(&env.base_dir, &env.path_entries)
@@ -112,6 +152,32 @@ pub fn perform(
     exe: &Path,
     claude_command: Option<&str>,
 ) -> (Result<(), InstallError>, Vec<(bool, String)>) {
+    perform_with_runner(
+        agent_ix,
+        uninstall,
+        scope,
+        project_root,
+        &env.home_root,
+        exe,
+        &forge_infra::ports::SystemRunner,
+        claude_command,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "安装请求与可注入的执行器需要同一套目标参数"
+)]
+fn perform_with_runner(
+    agent_ix: usize,
+    uninstall: bool,
+    scope: Scope,
+    project_root: &Path,
+    home_root: &Path,
+    exe: &Path,
+    runner: &dyn CommandRunner,
+    claude_command: Option<&str>,
+) -> (Result<(), InstallError>, Vec<(bool, String)>) {
     let Some(agent) = AGENTS.get(agent_ix) else {
         let text = format!("未知的 Agent 序号 {agent_ix}");
         return (Err(InstallError::Io(io::Error::other(text))), Vec::new());
@@ -119,7 +185,7 @@ pub fn perform(
     let mut lines = Vec::new();
     let mut request = InstallRequest::system(
         scope,
-        &env.home_root,
+        home_root,
         project_root,
         exe,
         claude_command,
@@ -127,6 +193,7 @@ pub fn perform(
         &forge_mcp::TOOL_NAMES,
     );
     request.uninstall = uninstall;
+    request.runner = runner;
     let result = {
         let mut emit = |stdout: bool, text: &str| {
             lines.push((stdout, text.to_owned()));
@@ -226,14 +293,311 @@ fn selection_of(kind: IntegrationKind) -> Option<SelectionKind> {
 }
 
 fn nav_event_of(row: &IntegrationRow) -> Option<NavEvent> {
-    if !row.can_open_canonical() {
-        return None;
+    if row.can_open_canonical() {
+        let selection = selection_of(row.kind)?;
+        return Some(NavEvent {
+            target: NavTarget::Selection(selection),
+            selection: Some(row.name.clone()),
+        });
     }
-    let selection = selection_of(row.kind)?;
-    Some(NavEvent {
-        target: NavTarget::Selection(selection),
-        selection: Some(row.name.clone()),
-    })
+    if row.can_open_card() {
+        return match row.kind {
+            IntegrationKind::Hook => Some(NavEvent {
+                target: NavTarget::AgentHooks {
+                    expand: row.hook_entry.map(|entry| entry.key().to_owned()),
+                },
+                selection: None,
+            }),
+            IntegrationKind::Mcp => Some(NavEvent {
+                target: NavTarget::AgentMcp {
+                    expand: Some(row.name.clone()),
+                },
+                selection: None,
+            }),
+            IntegrationKind::Skill | IntegrationKind::Expert => None,
+        };
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct RowKey {
+    kind: IntegrationKind,
+    origin: IntegrationOrigin,
+    name: String,
+}
+
+fn row_key(row: &IntegrationRow) -> RowKey {
+    RowKey {
+        kind: row.kind,
+        origin: row.origin,
+        name: row.name.clone(),
+    }
+}
+
+fn cell_is_batch_actionable(state: &CellState) -> bool {
+    matches!(
+        state,
+        CellState::Status(
+            EntryStatus::Missing
+                | EntryStatus::Installed
+                | EntryStatus::Stale
+                | EntryStatus::PendingUninstall
+        ) | CellState::Registry
+    )
+}
+
+fn is_row_batch_selectable(row: &IntegrationRow) -> bool {
+    row.origin != IntegrationOrigin::External
+        && (cell_is_batch_actionable(&row.user.state)
+            || cell_is_batch_actionable(&row.project.state))
+}
+
+fn middle_ellipsis(text: &str, width: Pixels) -> String {
+    let cost = |ch: char| if ch.is_ascii() { px(7.) } else { px(12.) };
+    let total = text.chars().map(cost).fold(px(0.), |sum, w| sum + w);
+    if total <= width {
+        return text.to_owned();
+    }
+    let mut budget = (width - px(12.)).max(px(0.));
+    let mut head = 0;
+    let mut tail = text.len();
+    let mut chars = text.char_indices();
+    while let Some((ix, ch)) = chars.next_back() {
+        if budget < cost(ch) || budget <= width * 0.35 {
+            break;
+        }
+        budget -= cost(ch);
+        tail = ix;
+    }
+    for (ix, ch) in chars {
+        if budget < cost(ch) {
+            break;
+        }
+        budget -= cost(ch);
+        head = ix + ch.len_utf8();
+    }
+    format!(
+        "{}…{}",
+        text.get(..head).unwrap_or_default(),
+        text.get(tail..).unwrap_or_default()
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SingleOp {
+    Install,
+    Update,
+    Uninstall,
+    RemoveExternal,
+}
+
+impl SingleOp {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Install => "安装",
+            Self::Update => "更新",
+            Self::Uninstall | Self::RemoveExternal => "卸载",
+        }
+    }
+
+    fn is_reversible(self, scope: Scope) -> bool {
+        match self {
+            Self::Install | Self::Update => true,
+            Self::Uninstall => scope == Scope::Project,
+            Self::RemoveExternal => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SingleActionItem {
+    key: RowKey,
+    hook_entry: Option<HookEntry>,
+    op: SingleOp,
+    target_path: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+struct SingleActionContext {
+    agent: Agent,
+    scope: Scope,
+    forge_home: PathBuf,
+    user_root: PathBuf,
+    project_root: Option<PathBuf>,
+    exe: Option<PathBuf>,
+    claude_command: Option<PathBuf>,
+    runner: Arc<dyn CommandRunner>,
+}
+
+fn execute_config_op(
+    ctx: &SingleActionContext,
+    item: &SingleActionItem,
+    scope_root: &Path,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), String> {
+    match (item.op, item.key.kind) {
+        (SingleOp::Install | SingleOp::Update, IntegrationKind::Hook) => {
+            let entry = item
+                .hook_entry
+                .ok_or_else(|| "缺少 Hook 入口标识".to_owned())?;
+            let exe = ctx
+                .exe
+                .as_deref()
+                .ok_or_else(|| "未找到 forge 可执行文件，安装未执行".to_owned())?;
+            install_hook_entry(ctx.agent, ctx.scope, scope_root, entry, exe, emit)
+                .map_err(|e| e.to_string())?;
+        }
+        (SingleOp::Uninstall, IntegrationKind::Hook) => {
+            let entry = item
+                .hook_entry
+                .ok_or_else(|| "缺少 Hook 入口标识".to_owned())?;
+            uninstall_hook_entry(ctx.agent, ctx.scope, scope_root, entry, emit)
+                .map_err(|e| e.to_string())?;
+        }
+        (SingleOp::Install | SingleOp::Update, IntegrationKind::Mcp) => {
+            let exe = ctx
+                .exe
+                .as_deref()
+                .ok_or_else(|| "未找到 forge 可执行文件，安装未执行".to_owned())?;
+            let claude_cmd = ctx
+                .claude_command
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let mcp_env = McpEnv {
+                scope: ctx.scope,
+                root: scope_root,
+                exe,
+                claude_command: claude_cmd.as_deref(),
+                eager_tool_names: &forge_mcp::TOOL_NAMES,
+            };
+            install_mcp(ctx.agent, &mcp_env, &*ctx.runner, emit).map_err(|e| e.to_string())?;
+        }
+        (SingleOp::Uninstall, IntegrationKind::Mcp) => {
+            let claude_cmd = ctx
+                .claude_command
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            uninstall_mcp(
+                ctx.agent,
+                ctx.scope,
+                scope_root,
+                &*ctx.runner,
+                claude_cmd.as_deref(),
+                emit,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        _ => return Err("该条目不支持此操作".to_owned()),
+    }
+    Ok(())
+}
+
+fn execute_single_op(
+    ctx: &SingleActionContext,
+    item: &SingleActionItem,
+) -> Result<Vec<(bool, String)>, String> {
+    let scope_root = match ctx.scope {
+        Scope::User => ctx.user_root.as_path(),
+        Scope::Project => ctx
+            .project_root
+            .as_deref()
+            .ok_or_else(|| "该项目没有工作目录根，操作未执行".to_owned())?,
+    };
+    let project_root_ref = ctx
+        .project_root
+        .as_deref()
+        .unwrap_or(ctx.user_root.as_path());
+    let asset_env = AssetEnv {
+        scope: ctx.scope,
+        home_root: &ctx.user_root,
+        project_root: project_root_ref,
+        now_utc: chrono::Utc::now(),
+    };
+    let mut lines = Vec::new();
+    let mut emit = |stdout: bool, text: &str| {
+        lines.push((stdout, text.to_owned()));
+    };
+    execute_asset_op(ctx, item, scope_root, &asset_env, &mut emit)?;
+    Ok(lines)
+}
+
+fn execute_asset_op(
+    ctx: &SingleActionContext,
+    item: &SingleActionItem,
+    scope_root: &Path,
+    asset_env: &AssetEnv,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), String> {
+    let name = item.key.name.as_str();
+    match (item.op, item.key.kind, item.key.origin) {
+        (SingleOp::RemoveExternal, IntegrationKind::Skill, IntegrationOrigin::External) => {
+            remove_external_skill(ctx.agent, ctx.scope, scope_root, name)
+                .map_err(|e| e.to_string())?;
+        }
+        (SingleOp::RemoveExternal, IntegrationKind::Expert, IntegrationOrigin::External) => {
+            remove_external_expert(ctx.agent, ctx.scope, scope_root, name)
+                .map_err(|e| e.to_string())?;
+        }
+        (
+            SingleOp::Install | SingleOp::Update,
+            IntegrationKind::Skill,
+            IntegrationOrigin::Builtin,
+        ) => {
+            install_skill(ctx.agent, asset_env, &SkillRef::Builtin { name }, emit)
+                .map_err(|e| e.to_string())?;
+        }
+        (
+            SingleOp::Install | SingleOp::Update,
+            IntegrationKind::Skill,
+            IntegrationOrigin::Custom,
+        ) => {
+            capabilities::install_custom_skill(&ctx.forge_home, ctx.agent, asset_env, name, emit)
+                .map_err(|e| e.to_string())?;
+        }
+        (SingleOp::Uninstall, IntegrationKind::Skill, IntegrationOrigin::Builtin) => {
+            uninstall_skill(ctx.agent, asset_env, name, &[], emit).map_err(|e| e.to_string())?;
+        }
+        (SingleOp::Uninstall, IntegrationKind::Skill, IntegrationOrigin::Custom) => {
+            capabilities::uninstall_custom_skill(&ctx.forge_home, ctx.agent, asset_env, name, emit)
+                .map_err(|e| e.to_string())?;
+        }
+        (
+            SingleOp::Install | SingleOp::Update,
+            IntegrationKind::Expert,
+            IntegrationOrigin::Builtin,
+        ) => {
+            install_expert(ctx.agent, asset_env, &ExpertRef::Builtin { name }, emit)
+                .map_err(|e| e.to_string())?;
+        }
+        (
+            SingleOp::Install | SingleOp::Update,
+            IntegrationKind::Expert,
+            IntegrationOrigin::Custom,
+        ) => {
+            capabilities::install_custom_expert(&ctx.forge_home, ctx.agent, asset_env, name, emit)
+                .map_err(|e| e.to_string())?;
+        }
+        (SingleOp::Uninstall, IntegrationKind::Expert, IntegrationOrigin::Builtin) => {
+            uninstall_expert(ctx.agent, asset_env, name, emit).map_err(|e| e.to_string())?;
+        }
+        (SingleOp::Uninstall, IntegrationKind::Expert, IntegrationOrigin::Custom) => {
+            capabilities::uninstall_custom_expert(
+                &ctx.forge_home,
+                ctx.agent,
+                asset_env,
+                name,
+                emit,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        (_, IntegrationKind::Hook | IntegrationKind::Mcp, IntegrationOrigin::Builtin) => {
+            execute_config_op(ctx, item, scope_root, emit)?;
+        }
+        _ => return Err("该条目不支持此操作".to_owned()),
+    }
+    Ok(())
 }
 
 #[must_use]
@@ -261,6 +625,18 @@ pub fn user_base_dir(definition: &AgentDefinition, root: &Path) -> PathBuf {
             PathBuf::from(component.as_os_str())
         });
     root.join(top_dir)
+}
+
+fn agent_root_hint(definition: &AgentDefinition) -> String {
+    let skill_dir = Path::new(definition.install.user.skill_dir.0);
+    let top = skill_dir.components().next().map_or_else(String::new, |c| {
+        c.as_os_str().to_string_lossy().into_owned()
+    });
+    if top.is_empty() {
+        String::new()
+    } else {
+        format!("~/{top}")
+    }
 }
 
 #[must_use]
@@ -306,6 +682,8 @@ pub fn agent_cards(root: &Path) -> Vec<AgentCard> {
 
 struct IntegrationDelegate {
     rows: Vec<IntegrationRow>,
+    selected_keys: BTreeSet<RowKey>,
+    user_root_hint: String,
     highlighted_entry: Option<String>,
     project_name: Option<String>,
     has_project: bool,
@@ -314,104 +692,238 @@ struct IntegrationDelegate {
     page: WeakEntity<IntegrationPage>,
 }
 
+const FIXED_CHECK_WIDTH: f32 = 40.;
 const FIXED_ACTION_WIDTH: f32 = 84.;
 const ENTRY_MIN_WIDTH: f32 = 180.;
 const SCOPE_MIN_WIDTH: f32 = 160.;
-const ENTRY_DEFAULT_WIDTH: f32 = 240.;
-const SCOPE_DEFAULT_WIDTH: f32 = 220.;
 
 #[must_use]
 fn table_column_widths(viewport: Pixels) -> (Pixels, Pixels) {
-    let remaining =
-        (viewport - px(FIXED_ACTION_WIDTH)).max(px(ENTRY_MIN_WIDTH + 2. * SCOPE_MIN_WIDTH));
+    let remaining = (viewport - px(FIXED_CHECK_WIDTH + FIXED_ACTION_WIDTH))
+        .max(px(ENTRY_MIN_WIDTH + 2. * SCOPE_MIN_WIDTH));
     let entry_width = (remaining * 0.34).max(px(ENTRY_MIN_WIDTH));
     let scope_width = ((remaining - entry_width) * 0.5).max(px(SCOPE_MIN_WIDTH));
     (entry_width, scope_width)
 }
 
+fn inline_op_for_cell(row: &IntegrationRow, cell: &ScopeCell) -> Option<(SingleOp, &'static str)> {
+    match (&cell.state, row.origin) {
+        (
+            CellState::Status(EntryStatus::Missing),
+            IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
+        )
+        | (CellState::Registry, IntegrationOrigin::Builtin) => Some((SingleOp::Install, "安装")),
+        (
+            CellState::Status(EntryStatus::Stale),
+            IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
+        ) => Some((SingleOp::Update, "更新")),
+        (
+            CellState::Status(EntryStatus::Foreign),
+            IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
+        ) => Some((SingleOp::Update, "覆盖更新")),
+        (
+            CellState::Status(EntryStatus::Installed | EntryStatus::PendingUninstall),
+            IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
+        ) => Some((SingleOp::Uninstall, "卸载")),
+
+        (CellState::External, IntegrationOrigin::External)
+            if matches!(row.kind, IntegrationKind::Skill | IntegrationKind::Expert) =>
+        {
+            Some((SingleOp::RemoveExternal, "卸载"))
+        }
+        _ => None,
+    }
+}
+
 fn render_cell_with_path(
     id_prefix: &str,
-    pill: AnyElement,
+    header_row: AnyElement,
     cell: &ScopeCell,
+    path_width: Pixels,
     mono: SharedString,
     muted: gpui_kit::Hsla,
 ) -> AnyElement {
-    let mut box_el = v_flex().gap(px(2.)).min_w_0().child(h_flex().child(pill));
-    if let Some(rel) = &cell.rel_path {
-        let full_path = cell
-            .path
-            .as_ref()
-            .map_or_else(|| rel.clone(), |p| p.display().to_string());
-        let rel_text = rel.clone();
+    let mut box_el = v_flex().gap(px(2.)).min_w_0().child(header_row);
+    if let (Some(rel), Some(path)) = (&cell.rel_path, &cell.path) {
+        let display_rel = middle_ellipsis(rel, path_width);
+        let tip_path = path.display().to_string();
+        let copy_path = rel.clone();
         box_el = box_el.child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-path")))
                 .test_support()
+                .test_text(display_rel.clone())
+                .cursor_pointer()
                 .font_family(mono)
                 .text_size(px(10.5))
                 .text_color(muted)
-                .text_ellipsis()
-                .child(rel_text)
-                .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx)),
+                .whitespace_nowrap()
+                .child(display_rel)
+                .tooltip(move |window, cx| Tooltip::new(tip_path.clone()).build(window, cx))
+                .on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+                    window.push_notification(
+                        Notification::info(format!("已复制路径：{copy_path}")).autohide(true),
+                        cx,
+                    );
+                }),
         );
     }
     box_el.into_any_element()
 }
 
-fn render_scope_cell(row_ix: usize, col_tag: &str, cell: &ScopeCell, cx: &App) -> AnyElement {
+fn render_scope_cell(
+    row_ix: usize,
+    scope: Scope,
+    row: &IntegrationRow,
+    cell: &ScopeCell,
+    path_width: Pixels,
+    page: &WeakEntity<IntegrationPage>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
+    let col_tag = match scope {
+        Scope::User => "user",
+        Scope::Project => "project",
+    };
     let id_prefix = format!("integration-row-{row_ix}-{col_tag}");
-    match cell.state {
-        CellState::NoProject => div()
-            .id(SharedString::from(format!("{id_prefix}-no-project")))
-            .test_support()
-            .test_text("选项目后可用")
-            .text_size(px(11.5))
-            .text_color(muted)
-            .opacity(0.6)
-            .child("选项目后可用")
-            .into_any_element(),
-        CellState::Absent => div()
-            .id(SharedString::from(format!("{id_prefix}-absent")))
-            .test_support()
-            .text_size(px(11.5))
-            .text_color(muted)
-            .child("—")
-            .into_any_element(),
-        CellState::External => {
-            let pill = widgets::pill(cx, widgets::PillVariant::Gray, "外部");
-            render_cell_with_path(&id_prefix, pill, cell, mono, muted)
+    let pill = match cell.state {
+        CellState::NoProject => {
+            return div()
+                .id(SharedString::from(format!("{id_prefix}-no-project")))
+                .test_support()
+                .test_text("选项目后可用")
+                .text_size(px(11.5))
+                .text_color(muted)
+                .opacity(0.6)
+                .child("选项目后可用")
+                .into_any_element();
         }
-        CellState::Disabled => {
-            let pill = widgets::pill(cx, widgets::PillVariant::Gray, "已禁用");
-            render_cell_with_path(&id_prefix, pill, cell, mono, muted)
+        CellState::Absent => {
+            return div()
+                .id(SharedString::from(format!("{id_prefix}-absent")))
+                .test_support()
+                .text_size(px(11.5))
+                .text_color(muted)
+                .child("—")
+                .into_any_element();
         }
-        CellState::Unsupported => widgets::pill(cx, widgets::PillVariant::Gray, "不支持"),
+        CellState::External => widgets::pill(cx, widgets::PillVariant::Gray, "已安装"),
+        CellState::Disabled => widgets::pill(cx, widgets::PillVariant::Gray, "已禁用"),
+        CellState::Unsupported => {
+            return widgets::pill(cx, widgets::PillVariant::Gray, "不支持");
+        }
         CellState::Registry => {
-            let pill = widgets::pill(cx, widgets::PillVariant::Gray, "注册表（需手工核对）");
-            render_cell_with_path(&id_prefix, pill, cell, mono, muted)
+            widgets::pill(cx, widgets::PillVariant::Gray, "注册表（需手工核对）")
         }
         CellState::Status(status) => {
             let ui_status = catalog::entry_status(status);
-            let pill = widgets::pill(
+            widgets::pill(
                 cx,
                 widgets::status_pill_variant(ui_status),
                 widgets::status_word(ui_status),
-            );
-            if status == EntryStatus::Missing {
-                pill
-            } else {
-                render_cell_with_path(&id_prefix, pill, cell, mono, muted)
-            }
+            )
         }
+    };
+
+    let inline_action = inline_op_for_cell(row, cell);
+    let mut header_row = h_flex().items_center().gap(px(6.)).child(pill);
+    if let Some((op, label)) = inline_action {
+        let page = page.clone();
+        let row_owned = row.clone();
+        header_row = header_row.child(
+            Button::new(SharedString::from(format!("{id_prefix}-act")))
+                .ghost()
+                .small()
+                .label(label)
+                .on_click(move |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.trigger_cell_action(&row_owned, scope, op, window, cx);
+                    });
+                }),
+        );
+    }
+
+    let show_path = !matches!(
+        cell.state,
+        CellState::Status(EntryStatus::Missing)
+            | CellState::NoProject
+            | CellState::Absent
+            | CellState::Unsupported
+            | CellState::Disabled
+    );
+    if show_path {
+        render_cell_with_path(
+            &id_prefix,
+            header_row.into_any_element(),
+            cell,
+            path_width,
+            mono,
+            muted,
+        )
+    } else {
+        header_row.into_any_element()
     }
 }
 
+impl IntegrationDelegate {
+    fn render_shortcut(&self, row_ix: usize, row: &IntegrationRow) -> AnyElement {
+        let goto_label = if row.can_open_canonical() {
+            "正本 ↗"
+        } else {
+            "查看 ↗"
+        };
+        div()
+            .id(SharedString::from(format!(
+                "integration-row-{row_ix}-action"
+            )))
+            .test_support()
+            .when_some(nav_event_of(row), |cell, event| {
+                let page = self.page.clone();
+                cell.child(
+                    Button::new(SharedString::from(format!("goto-{row_ix}")))
+                        .ghost()
+                        .small()
+                        .label(goto_label)
+                        .on_click(move |_, _, cx| {
+                            let _ = page.update(cx, |_, cx: &mut Context<IntegrationPage>| {
+                                cx.emit(event.clone());
+                            });
+                        }),
+                )
+            })
+            .when(row.can_adopt(), |cell| {
+                let page = self.page.clone();
+                let row_for_adopt = row.clone();
+                cell.child(
+                    Button::new(SharedString::from(format!("adopt-{row_ix}")))
+                        .ghost()
+                        .small()
+                        .label("纳管")
+                        .on_click(move |_, window, cx| {
+                            let target = row_for_adopt.clone();
+                            let _ = page.update(cx, |page, cx| {
+                                page.open_adopt_dialog(&target, window, cx);
+                            });
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+}
 impl TableDelegate for IntegrationDelegate {
+    fn render_last_empty_col(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div().w_0()
+    }
+
     fn columns_count(&self, _: &App) -> usize {
-        4
+        5
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -439,13 +951,21 @@ impl TableDelegate for IntegrationDelegate {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         match col_ix {
-            0 => Column::new("entry", "条目")
+            0 => Column::new("select", "").width(px(FIXED_CHECK_WIDTH)),
+            1 => Column::new("entry", "条目")
                 .width(self.entry_width)
                 .min_width(px(ENTRY_MIN_WIDTH)),
-            1 => Column::new("user_scope", "用户级")
-                .width(self.scope_width)
-                .min_width(px(SCOPE_MIN_WIDTH)),
             2 => {
+                let title = if self.user_root_hint.is_empty() {
+                    "用户级".to_owned()
+                } else {
+                    format!("用户级（{}）", self.user_root_hint)
+                };
+                Column::new("user_scope", title)
+                    .width(self.scope_width)
+                    .min_width(px(SCOPE_MIN_WIDTH))
+            }
+            3 => {
                 let title = match (self.has_project, self.project_name.as_deref()) {
                     (true, Some(name)) if !name.is_empty() => format!("项目级（{name}）"),
                     (true, _) => "项目级".to_owned(),
@@ -455,10 +975,51 @@ impl TableDelegate for IntegrationDelegate {
                     .width(self.scope_width)
                     .min_width(px(SCOPE_MIN_WIDTH))
             }
-            _ => Column::new("action", "操作")
+            _ => Column::new("action", "快捷")
                 .width(px(FIXED_ACTION_WIDTH))
                 .fixed_right(),
         }
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        if col_ix == 0 {
+            let selectable: Vec<RowKey> = self
+                .rows
+                .iter()
+                .filter(|r| is_row_batch_selectable(r))
+                .map(row_key)
+                .collect();
+            let all_selected =
+                !selectable.is_empty() && selectable.iter().all(|k| self.selected_keys.contains(k));
+            let page = self.page.clone();
+            return div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Checkbox::new("integration-select-all")
+                        .checked(all_selected)
+                        .disabled(selectable.is_empty())
+                        .on_click(move |checked, _, cx| {
+                            let checked = *checked;
+                            let _ = page.update(cx, |page, cx| {
+                                page.toggle_select_all(checked, cx);
+                            });
+                        }),
+                )
+                .into_any_element();
+        }
+        div()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().muted_foreground)
+            .child(self.column(col_ix, cx).name)
+            .into_any_element()
     }
 
     #[expect(
@@ -474,22 +1035,53 @@ impl TableDelegate for IntegrationDelegate {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let row = self.rows[row_ix].clone();
+        let key = row_key(&row);
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
+        let path_width = self.scope_width - px(24.);
         match col_ix {
             0 => {
-                let meta = if row.summary.is_empty()
-                    || matches!(row.kind, IntegrationKind::Skill | IntegrationKind::Expert)
-                {
-                    format!("{} · {}", row.kind.label(), row.origin.label())
-                } else {
+                let selectable = is_row_batch_selectable(&row);
+                let checked = selectable && self.selected_keys.contains(&key);
+                let page = self.page.clone();
+                div()
+                    .id(SharedString::from(format!(
+                        "integration-row-{row_ix}-check-cell"
+                    )))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Checkbox::new(SharedString::from(format!(
+                            "integration-row-{row_ix}-check"
+                        )))
+                        .checked(checked)
+                        .disabled(!selectable)
+                        .on_click(move |checked, _, cx| {
+                            let checked = *checked;
+                            let key_arg = key.clone();
+                            let _ = page.update(cx, |page, cx| {
+                                page.toggle_row_selection(key_arg, checked, cx);
+                            });
+                        }),
+                    )
+                    .into_any_element()
+            }
+            1 => {
+                let has_cmd_summary = !row.summary.is_empty()
+                    && matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp);
+                let meta = if has_cmd_summary {
                     format!(
                         "{} · {} · {}",
                         row.kind.label(),
                         row.origin.label(),
                         row.summary
                     )
+                } else {
+                    format!("{} · {}", row.kind.label(), row.origin.label())
                 };
+                let full_summary = has_cmd_summary.then(|| row.summary.clone());
                 v_flex()
                     .id(SharedString::from(format!(
                         "integration-row-{row_ix}-entry"
@@ -508,51 +1100,38 @@ impl TableDelegate for IntegrationDelegate {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("integration-row-{row_ix}-meta")))
                             .text_size(px(11.))
                             .text_color(muted)
                             .text_ellipsis()
-                            .child(meta),
+                            .child(meta)
+                            .when_some(full_summary, |el, tip| {
+                                el.tooltip(move |window, cx| {
+                                    Tooltip::new(tip.clone()).build(window, cx)
+                                })
+                            }),
                     )
                     .into_any_element()
             }
-            1 => render_scope_cell(row_ix, "user", &row.user, cx),
-            2 => render_scope_cell(row_ix, "project", &row.project, cx),
-            _ => div()
-                .id(SharedString::from(format!(
-                    "integration-row-{row_ix}-action"
-                )))
-                .test_support()
-                .when_some(nav_event_of(&row), |cell, event| {
-                    let page = self.page.clone();
-                    cell.child(
-                        Button::new(SharedString::from(format!("goto-{row_ix}")))
-                            .ghost()
-                            .small()
-                            .label("正本 ↗")
-                            .on_click(move |_, _, cx| {
-                                let _ = page.update(cx, |_, cx: &mut Context<IntegrationPage>| {
-                                    cx.emit(event.clone());
-                                });
-                            }),
-                    )
-                })
-                .when(row.can_adopt(), |cell| {
-                    let page = self.page.clone();
-                    let row_for_adopt = row.clone();
-                    cell.child(
-                        Button::new(SharedString::from(format!("adopt-{row_ix}")))
-                            .ghost()
-                            .small()
-                            .label("纳管")
-                            .on_click(move |_, window, cx| {
-                                let target = row_for_adopt.clone();
-                                let _ = page.update(cx, |page, cx| {
-                                    page.open_adopt_dialog(&target, window, cx);
-                                });
-                            }),
-                    )
-                })
-                .into_any_element(),
+            2 => render_scope_cell(
+                row_ix,
+                Scope::User,
+                &row,
+                &row.user,
+                path_width,
+                &self.page,
+                cx,
+            ),
+            3 => render_scope_cell(
+                row_ix,
+                Scope::Project,
+                &row,
+                &row.project,
+                path_width,
+                &self.page,
+                cx,
+            ),
+            _ => self.render_shortcut(row_ix, &row),
         }
     }
 }
@@ -585,19 +1164,16 @@ impl AdoptDialogState {
 
 pub struct IntegrationPage {
     state: IntegrationState,
-    forge_home: PathBuf,
-    root: PathBuf,
-    env: InstallEnv,
-    exe: Option<PathBuf>,
-    claude_command: Option<PathBuf>,
-    rows_agent: Option<String>,
-    rows_project_root: Option<PathBuf>,
+    env: Option<IntegrationPageEnv>,
     all_rows: Vec<IntegrationRow>,
     custom_error: Option<String>,
+    scanning: bool,
+    scan_generation: u64,
     status_filter: StatusFilter,
     highlighted_entry: Option<String>,
     search_input: Entity<InputState>,
     search_query: String,
+    selected_keys: BTreeSet<RowKey>,
     table: Entity<TableState<IntegrationDelegate>>,
     projects: Vec<crate::project_list::ProjectRow>,
     project_key: Option<String>,
@@ -616,8 +1192,7 @@ impl std::fmt::Debug for IntegrationPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IntegrationPage")
             .field("state", &self.state)
-            .field("root", &self.root)
-            .field("rows_agent", &self.rows_agent)
+            .field("env", &self.env)
             .field("status_filter", &self.status_filter)
             .finish_non_exhaustive()
     }
@@ -646,11 +1221,7 @@ fn subscribe_agent_picker(
             let Some(name) = value.clone() else {
                 return;
             };
-            page.state = page
-                .state
-                .clone()
-                .apply(IntegrationEvent::SelectAgent(Some(name.clone())));
-            page.sync_rows(cx);
+            page.select_agent(name.clone(), cx);
             cx.emit(crate::shell_counts::ShellStatus::SelectAgent(name));
             cx.notify();
         },
@@ -662,33 +1233,41 @@ pub fn build(
     cx: &mut Context<Studio>,
     seed: &PageSeed,
 ) -> Entity<IntegrationPage> {
+    let studio = cx.entity().downgrade();
+    build_page(window, cx, seed, Some(studio), None)
+}
+
+pub fn build_with_env(
+    window: &mut Window,
+    cx: &mut App,
+    seed: &PageSeed,
+    studio: Option<WeakEntity<Studio>>,
+    page_env: IntegrationPageEnv,
+) -> Entity<IntegrationPage> {
+    build_page(window, cx, seed, studio, Some(page_env))
+}
+
+fn build_page(
+    window: &mut Window,
+    cx: &mut App,
+    seed: &PageSeed,
+    studio: Option<WeakEntity<Studio>>,
+    page_env: Option<IntegrationPageEnv>,
+) -> Entity<IntegrationPage> {
     let mut state = IntegrationState::initial(&catalog::agent_display_names());
-    if let Some(agent) = seed.selected_agent.as_ref().or(seed.selection.as_ref()) {
+    if let Some(agent) = seed
+        .selected_agent
+        .as_ref()
+        .or(seed.selection.as_ref())
+        .filter(|name| agent_ix_of(name).is_some())
+    {
         state = state.apply(IntegrationEvent::SelectAgent(Some(agent.clone())));
     }
-    let forge_home = catalog::forge_home();
-    let root = catalog::user_root();
-    let env = InstallEnv::collect();
-    let exe = forge_exe(&env);
-    let claude_command = claude_command(&env.path_entries);
-    let rows_agent = state.selected_agent.clone();
-    let snapshot = rows_agent
-        .as_deref()
-        .and_then(agent_ix_of)
-        .map_or_else(catalog::IntegrationSnapshot::default, |ix| {
-            catalog::scan_integration_rows(ix, &forge_home, &root, seed.project_root.as_deref())
-        });
-    let all_rows = snapshot.rows;
-    let custom_error = snapshot.custom_error;
-    let initial_rows = catalog::filter_integration_rows(&all_rows, StatusFilter::All, "");
     let highlight = match seed.nav.as_ref() {
         Some(NavTarget::AgentIntegration { highlight }) => highlight.clone(),
         _ => None,
     };
-    let highlight_row_ix = highlight
-        .as_deref()
-        .and_then(|name| initial_rows.iter().position(|row| row.name == name));
-    let studio = cx.entity().downgrade();
+    let (entry_width, scope_width) = table_column_widths(window.viewport_size().width);
     cx.new(|cx| {
         let projects = seed.projects.clone();
         let initial_project = projects
@@ -715,49 +1294,44 @@ pub fn build(
         let search_events = subscribe_search_input(&search_input, cx);
         let page = cx.entity();
         let delegate = IntegrationDelegate {
-            rows: initial_rows,
+            rows: Vec::new(),
+            selected_keys: BTreeSet::new(),
+            user_root_hint: String::new(),
             highlighted_entry: highlight.clone(),
             project_name: seed.project_name.clone(),
             has_project: seed.project_root.is_some(),
-            entry_width: px(ENTRY_DEFAULT_WIDTH),
-            scope_width: px(SCOPE_DEFAULT_WIDTH),
+            entry_width,
+            scope_width,
             page: page.downgrade(),
         };
         let table = cx.new(|cx| TableState::new(delegate, window, cx));
-        if let Some(row_ix) = highlight_row_ix {
-            table.update(cx, |table, cx| {
-                table.set_selected_row(row_ix, cx);
-                table.scroll_to_row(row_ix, cx);
-            });
-        }
-        IntegrationPage {
+        let mut instance = IntegrationPage {
             state,
-            forge_home,
-            root,
-            env,
-            exe,
-            claude_command,
-            rows_agent,
-            rows_project_root: seed.project_root.clone(),
-            all_rows,
-            custom_error,
+            env: page_env,
+            all_rows: Vec::new(),
+            custom_error: None,
+            scanning: true,
+            scan_generation: 0,
             status_filter: StatusFilter::All,
             highlighted_entry: highlight,
             search_input,
             search_query: String::new(),
+            selected_keys: BTreeSet::new(),
             table,
             projects,
             project_key: seed.project_key.clone(),
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
-            studio: Some(studio),
+            studio,
             project_select,
             agent_picker,
             adopt_dialog: None,
             _project_events: project_events,
             _agent_events: agent_events,
             _search_events: search_events,
-        }
+        };
+        instance.spawn_rescan(cx);
+        instance
     })
 }
 
@@ -812,6 +1386,17 @@ impl IntegrationPage {
         &self.state
     }
 
+    fn select_agent(&mut self, name: String, cx: &mut Context<Self>) {
+        self.state.selected_agent = Some(name);
+        self.selected_keys.clear();
+        self.all_rows.clear();
+        self.highlighted_entry = None;
+        self.custom_error = None;
+        self.apply_filters(cx);
+        self.spawn_rescan(cx);
+        cx.notify();
+    }
+
     fn selected_agent_ix(&self) -> Option<usize> {
         let name = self.state.selected_agent.as_deref()?;
         AGENTS
@@ -819,14 +1404,33 @@ impl IntegrationPage {
             .position(|agent| agent.definition().identity.display_name == name)
     }
 
-    fn sync_path_column(&mut self, cx: &mut Context<Self>) {
-        let viewport = self
-            .table
-            .read(cx)
-            .horizontal_scroll_handle
-            .bounds()
-            .size
-            .width;
+    fn render_table(&self, cx: &Context<Self>) -> AnyElement {
+        let page = cx.entity().downgrade();
+        let current = self.table.read(cx).delegate();
+        let widths = (current.entry_width, current.scope_width);
+        div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .on_children_prepainted(move |bounds, _, cx| {
+                let Some(bounds) = bounds.first() else { return };
+                let width = bounds.size.width;
+                if table_column_widths(width) != widths {
+                    let page = page.clone();
+                    cx.defer(move |cx| {
+                        let _ = page.update(cx, |page, cx| page.update_column_widths(width, cx));
+                    });
+                }
+            })
+            .child(
+                DataTable::new(&self.table)
+                    .with_size(px(56.))
+                    .header_row_height(px(34.)),
+            )
+            .into_any_element()
+    }
+
+    fn update_column_widths(&mut self, viewport: Pixels, cx: &mut Context<Self>) {
         if viewport <= px(0.) {
             return;
         }
@@ -853,21 +1457,30 @@ impl IntegrationPage {
         let highlight_ix = highlighted
             .as_deref()
             .and_then(|name| filtered.iter().position(|row| row.name == name));
+        let user_root_hint = self
+            .selected_agent_ix()
+            .and_then(|ix| AGENTS.get(ix))
+            .map_or_else(String::new, |a| agent_root_hint(a.definition()));
+        let selected_keys = self.selected_keys.clone();
         self.table.update(cx, |table, cx| {
             let d = table.delegate_mut();
             d.rows = filtered;
+            d.selected_keys = selected_keys;
+            d.user_root_hint = user_root_hint;
             d.highlighted_entry = highlighted;
             d.project_name = project_name;
             d.has_project = has_project;
             table.refresh(cx);
             if let Some(row_ix) = highlight_ix {
                 table.set_selected_row(row_ix, cx);
+                table.scroll_to_row(row_ix, cx);
             }
         });
     }
 
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status_filter = StatusFilter::All;
+        self.selected_keys.clear();
         self.search_query.clear();
         self.search_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -876,39 +1489,262 @@ impl IntegrationPage {
         cx.notify();
     }
 
-    fn sync_rows(&mut self, cx: &mut Context<Self>) {
-        let Some(agent) = self.state.selected_agent.clone() else {
-            return;
-        };
-        if self.rows_agent.as_deref() == Some(agent.as_str())
-            && self.rows_project_root == self.project_root
-        {
-            return;
-        }
-        self.rows_agent = Some(agent);
-        self.rows_project_root = self.project_root.clone();
-        self.rescan(cx);
-    }
-
-    fn rescan(&mut self, cx: &mut Context<Self>) {
+    fn spawn_rescan(&mut self, cx: &mut Context<Self>) {
         let Some(agent_ix) = self.selected_agent_ix() else {
             return;
         };
-        let snapshot = catalog::scan_integration_rows(
-            agent_ix,
-            &self.forge_home,
-            &self.root,
-            self.project_root.as_deref(),
-        );
-        self.all_rows = snapshot.rows;
-        self.custom_error = snapshot.custom_error;
-        self.apply_filters(cx);
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let generation = self.scan_generation;
+        self.scanning = true;
+        let env = self.env.clone();
+        let project_root = self.project_root.clone();
+        cx.spawn(async move |page, cx| {
+            let (env, snapshot) = cx
+                .background_spawn(async move {
+                    let env = env.unwrap_or_else(IntegrationPageEnv::system);
+                    let rows = catalog::scan_integration_with_exe(
+                        agent_ix,
+                        &env.forge_home,
+                        &env.user_root,
+                        project_root.as_deref(),
+                        env.exe.as_deref(),
+                    );
+                    (env, rows)
+                })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                if page.scan_generation != generation {
+                    return;
+                }
+                page.env = Some(env);
+                page.scanning = false;
+                page.all_rows = snapshot.rows;
+                page.custom_error = snapshot.custom_error;
+                page.apply_filters(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn rescan_with_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rescan(cx);
-        let agent = self.state.selected_agent.clone().unwrap_or_default();
-        window.push_notification(Notification::info(format!("已完成 {agent} 磁盘扫描")), cx);
+    fn toggle_row_selection(&mut self, key: RowKey, checked: bool, cx: &mut Context<Self>) {
+        if checked {
+            self.selected_keys.insert(key);
+        } else {
+            self.selected_keys.remove(&key);
+        }
+        self.apply_filters(cx);
+        cx.notify();
+    }
+
+    fn toggle_select_all(&mut self, checked: bool, cx: &mut Context<Self>) {
+        let visible_selectable: Vec<RowKey> = self
+            .table
+            .read(cx)
+            .delegate()
+            .rows
+            .iter()
+            .filter(|r| is_row_batch_selectable(r))
+            .map(row_key)
+            .collect();
+        if checked {
+            for k in visible_selectable {
+                self.selected_keys.insert(k);
+            }
+        } else {
+            for k in visible_selectable {
+                self.selected_keys.remove(&k);
+            }
+        }
+        self.apply_filters(cx);
+        cx.notify();
+    }
+
+    fn single_action_context(&self, agent: Agent, scope: Scope) -> Option<SingleActionContext> {
+        let env = self.env.as_ref()?;
+        Some(SingleActionContext {
+            agent,
+            scope,
+            forge_home: env.forge_home.clone(),
+            user_root: env.user_root.clone(),
+            project_root: self.project_root.clone(),
+            exe: env.exe.clone(),
+            claude_command: env.claude_command.clone(),
+            runner: Arc::clone(&env.runner),
+        })
+    }
+
+    fn trigger_cell_action(
+        &mut self,
+        row: &IntegrationRow,
+        scope: Scope,
+        op: SingleOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent_ix) = self.selected_agent_ix() else {
+            return;
+        };
+        let Some(&agent) = AGENTS.get(agent_ix) else {
+            return;
+        };
+        if self.scanning || self.state.busy || !self.all_rows.contains(row) {
+            return;
+        }
+        let Some(ctx) = self.single_action_context(agent, scope) else {
+            return;
+        };
+        let cell = match scope {
+            Scope::User => &row.user,
+            Scope::Project => &row.project,
+        };
+        let cell_state = &cell.state;
+        let item = SingleActionItem {
+            key: row_key(row),
+            hook_entry: row.hook_entry,
+            op,
+            target_path: cell.path.clone(),
+        };
+        let user_installed = row.user.state.is_installed();
+        if op.is_reversible(scope) && *cell_state != CellState::Status(EntryStatus::Foreign) {
+            self.run_single_action(ctx, item, user_installed, cx);
+        } else {
+            Self::open_single_confirm(ctx, item, cell_state, user_installed, window, cx);
+        }
+    }
+
+    fn open_single_confirm(
+        ctx: SingleActionContext,
+        item: SingleActionItem,
+        cell_state: &CellState,
+        user_installed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope_label = match ctx.scope {
+            Scope::User => "用户级",
+            Scope::Project => "项目级",
+        };
+        let path_text = item
+            .target_path
+            .as_ref()
+            .map_or_else(|| "—".to_owned(), |p| p.display().to_string());
+        let (title, consequence, btn_label) = match (item.op, cell_state) {
+            (SingleOp::RemoveExternal, _) => (
+                format!("卸载外部{}「{}」", item.key.kind.label(), item.key.name),
+                "将从磁盘移除该外部文件或目录，此操作不可恢复（符号链接仅移除链接本身）。",
+                "确认卸载",
+            ),
+            (SingleOp::Uninstall, _) => (
+                format!("从用户级卸载「{}」", item.key.name),
+                "将从用户目录卸载，影响所有未单独安装该项的项目。",
+                "确认卸载",
+            ),
+            (_, CellState::Status(EntryStatus::Foreign)) => (
+                format!("覆盖更新「{}」", item.key.name),
+                "目标文件已被手工修改，继续更新将覆盖手工改动。",
+                "确认覆盖更新",
+            ),
+            _ => (
+                format!("{}「{}」", item.op.label(), item.key.name),
+                "将在所选落点执行该操作。",
+                "确认",
+            ),
+        };
+        let page = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx: &mut App| {
+            let body = v_flex()
+                .id("single-confirm-body")
+                .test_support()
+                .p_4()
+                .gap_2()
+                .child(widgets::kv_row(cx, "对象", item.key.name.clone()))
+                .child(widgets::kv_row(cx, "落点", scope_label))
+                .child(widgets::kv_row(
+                    cx,
+                    "路径",
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_size(px(11.5))
+                        .text_ellipsis()
+                        .child(path_text.clone()),
+                ))
+                .child(widgets::warning_alert(
+                    "single-confirm-consequence",
+                    consequence,
+                ));
+            let page_ok = page.clone();
+            let ctx_ok = ctx.clone();
+            let item_ok = item.clone();
+            let page_enter = page.clone();
+            let ctx_enter = ctx.clone();
+            let item_enter = item.clone();
+            dialog
+                .w(px(560.))
+                .title(title.clone())
+                .child(body)
+                .footer(widgets::dialog_footer_buttons(
+                    "single-confirm-cancel",
+                    "single-confirm-ok",
+                    btn_label,
+                    ButtonVariants::danger,
+                    move |_, _, cx| {
+                        let c = ctx_ok.clone();
+                        let i = item_ok.clone();
+                        let _ = page_ok.update(cx, |page, cx| {
+                            page.run_single_action(c, i, user_installed, cx);
+                        });
+                    },
+                ))
+                .on_ok(move |_, _, cx| {
+                    let c = ctx_enter.clone();
+                    let i = item_enter.clone();
+                    let _ = page_enter.update(cx, |page, cx| {
+                        page.run_single_action(c, i, user_installed, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn run_single_action(
+        &mut self,
+        ctx: SingleActionContext,
+        item: SingleActionItem,
+        user_installed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.busy {
+            return;
+        }
+        self.state.busy = true;
+        cx.notify();
+        let scope_label = match ctx.scope {
+            Scope::User => "用户级",
+            Scope::Project => "项目级",
+        };
+        let fallback =
+            item.op == SingleOp::Uninstall && ctx.scope == Scope::Project && user_installed;
+        let action = format!("{}「{}」（{scope_label}）", item.op.label(), item.key.name);
+        cx.spawn(async move |page, cx| {
+            let result = cx
+                .background_spawn(async move { execute_single_op(&ctx, &item) })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.state.busy = false;
+                page.spawn_rescan(cx);
+                let note = match result {
+                    Ok(_) if fallback => {
+                        Notification::success(format!("已{action}，当前生效已回落至用户级"))
+                    }
+                    Ok(_) => Notification::success(format!("已{action}")),
+                    Err(err) => Notification::error(format!("{action}失败：{err}")).autohide(false),
+                };
+                window.push_notification(note, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn project_row(&self, key: Option<&str>) -> Option<crate::project_list::ProjectRow> {
@@ -919,7 +1755,7 @@ impl IntegrationPage {
     /// 时不给根——项目级安装 fail-closed，绝不回落 cwd / 其他写径。
     fn install_root(&self, pick: &catalog::InstallTargetPick) -> Option<PathBuf> {
         match pick.scope {
-            Scope::User => Some(self.env.home_root.clone()),
+            Scope::User => Some(self.env.as_ref()?.user_root.clone()),
             Scope::Project => self
                 .project_row(pick.project_key.as_deref())
                 .map(|row| PathBuf::from(row.path))
@@ -1123,6 +1959,9 @@ impl IntegrationPage {
         let Some(agent) = AGENTS.get(agent_ix).copied() else {
             return;
         };
+        if self.scanning || self.state.busy || !self.all_rows.contains(row) {
+            return;
+        }
         let Some(scope) = row.adopt_scope() else {
             return;
         };
@@ -1132,7 +1971,10 @@ impl IntegrationPage {
             IntegrationKind::Hook | IntegrationKind::Mcp => return,
         };
         let scope_root = match scope {
-            Scope::User => self.root.clone(),
+            Scope::User => {
+                let Some(env) = &self.env else { return };
+                env.user_root.clone()
+            }
             Scope::Project => match &self.project_root {
                 Some(root) if !root.as_os_str().is_empty() => root.clone(),
                 _ => return,
@@ -1143,7 +1985,12 @@ impl IntegrationPage {
             Scope::Project => row.project.path.clone(),
         }
         .unwrap_or_default();
-        let existing_custom = catalog::import::custom_names_in(&self.forge_home, kind);
+        let existing_custom = self
+            .all_rows
+            .iter()
+            .filter(|entry| entry.origin == IntegrationOrigin::Custom && entry.kind == row.kind)
+            .map(|entry| entry.name.clone())
+            .collect();
         let initial_name = row.name.clone();
         let name_input = cx.new(|cx| {
             let mut input =
@@ -1326,7 +2173,7 @@ impl IntegrationPage {
                 state.sync_install,
             )
         };
-        let Some(agent_ix) = self.selected_agent_ix() else {
+        let Some(env) = &self.env else {
             return;
         };
         dialog_entity.update(cx, |state, cx| {
@@ -1335,9 +2182,7 @@ impl IntegrationPage {
             cx.notify();
         });
 
-        let forge_home = self.forge_home.clone();
-        let user_root = self.root.clone();
-        let project_root = self.project_root.clone();
+        let forge_home = env.forge_home.clone();
         let kind_label = match kind {
             CapabilityKind::Skill => "技能",
             CapabilityKind::Expert => "专家",
@@ -1346,7 +2191,7 @@ impl IntegrationPage {
         cx.spawn(async move |page, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let outcome = catalog::import::adopt_external(
+                    catalog::import::adopt_external(
                         &forge_home,
                         agent,
                         scope,
@@ -1355,22 +2200,13 @@ impl IntegrationPage {
                         &source_name,
                         &target_for_bg,
                         sync_install,
-                    )?;
-                    let snapshot = catalog::scan_integration_rows(
-                        agent_ix,
-                        &forge_home,
-                        &user_root,
-                        project_root.as_deref(),
-                    );
-                    Ok::<_, forge_agents::ImportError>((outcome, snapshot))
+                    )
                 })
                 .await;
 
             let _ = page.update_in(cx, |page, window, cx| match result {
-                Ok((outcome, snapshot)) => {
-                    page.all_rows = snapshot.rows;
-                    page.custom_error = snapshot.custom_error;
-                    page.apply_filters(cx);
+                Ok(outcome) => {
+                    page.spawn_rescan(cx);
                     page.adopt_dialog = None;
                     window.close_dialog(cx);
                     let message = if sync_install {
@@ -1426,9 +2262,11 @@ impl IntegrationPage {
             .clone()
             .apply(IntegrationEvent::BeginRun(RunAction::of(uninstall)));
         cx.notify();
-        let env = self.env.clone();
-        let exe = self.exe.clone();
-        let claude_command = self
+        let Some(env) = self.env.clone() else {
+            return;
+        };
+        let exe = env.exe.clone();
+        let claude_command = env
             .claude_command
             .as_ref()
             .map(|command| command.to_string_lossy().into_owned());
@@ -1439,13 +2277,14 @@ impl IntegrationPage {
                 .background_spawn(async move {
                     match exe {
                         Some(exe) => {
-                            let (result, lines) = perform(
+                            let (result, lines) = perform_with_runner(
                                 agent_ix,
                                 uninstall,
                                 scope,
                                 &root,
-                                &env,
+                                &env.user_root,
                                 &exe,
+                                env.runner.as_ref(),
                                 claude_command.as_deref(),
                             );
                             RunOutcome {
@@ -1475,7 +2314,7 @@ impl IntegrationPage {
                     window,
                     cx,
                 );
-                page.rescan(cx);
+                page.spawn_rescan(cx);
                 page.state = page
                     .state
                     .clone()
@@ -1551,7 +2390,7 @@ impl IntegrationPage {
     fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
-        let forge_found = self.exe.is_some();
+        let forge_found = self.env.as_ref().is_some_and(|env| env.exe.is_some());
         let filter_ix = self.status_filter.index();
         h_flex()
             .flex_shrink_0()
@@ -1566,8 +2405,8 @@ impl IntegrationPage {
                 Button::new("install-to-agent")
                     .primary()
                     .small()
-                    .label("安装到此 Agent")
-                    .disabled(!self.state.install_enabled(forge_found))
+                    .label("整体安装")
+                    .disabled(!self.state.install_enabled(forge_found) || self.scanning)
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_confirm(RunAction::Install, window, cx);
                     })),
@@ -1576,8 +2415,8 @@ impl IntegrationPage {
                 Button::new("uninstall-from-agent")
                     .outline()
                     .small()
-                    .label("从此 Agent 卸载")
-                    .disabled(!self.state.uninstall_enabled())
+                    .label("整体卸载")
+                    .disabled(!self.state.uninstall_enabled() || self.scanning)
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_confirm(RunAction::Uninstall, window, cx);
                     })),
@@ -1592,6 +2431,7 @@ impl IntegrationPage {
                         filter_ix,
                         cx.listener(|page, ix: &usize, _, cx| {
                             page.status_filter = StatusFilter::from_index(*ix);
+                            page.selected_keys.clear();
                             page.apply_filters(cx);
                             cx.notify();
                         }),
@@ -1607,132 +2447,28 @@ impl IntegrationPage {
                         "integration-search-input",
                     )),
             )
-            .when(!forge_found, |row| {
+            .when(!forge_found && !self.scanning, |row| {
                 row.child(
                     div()
                         .text_size(px(11.5))
                         .text_color(muted)
-                        .child("未找到 forge 可执行文件（同目录与 PATH），无法执行安装"),
+                        .child("未找到 forge 可执行文件（同目录与 PATH），部分操作不可用"),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .child(
-                        Button::new("rescan-disk")
-                            .ghost()
-                            .small()
-                            .label("↻ 重新扫描磁盘")
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.rescan_with_toast(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .flex()
-                    .justify_end(),
-            )
-    }
-
-    fn render_agent_cards(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.state.selected_agent.clone();
-        let cards = agent_cards(&self.root);
-        if cards.is_empty() {
-            // 空态（ui-shape §0.5）：磁盘上没有接入的 Agent——给重新扫描入口。
-            let rescan = cx.listener(|page, _, window, cx| {
-                page.rescan_with_toast(window, cx);
-                cx.notify();
-            });
-            return v_flex()
-                .id("agent-list")
-                .test_support()
-                .flex_shrink_0()
-                .self_stretch()
-                .child(widgets::empty_next(
-                    cx,
-                    "agent-list-empty",
-                    "还没有接入的 agent",
-                    Some(
-                        widgets::next_step_button("agent-list-rescan", "重新扫描磁盘")
-                            .on_click(rescan)
-                            .into_any_element(),
-                    ),
-                ));
-        }
-        div()
-            .id("agent-list")
-            .test_support()
-            .flex_shrink_0()
-            .self_stretch()
-            .child(
-                v_flex()
-                    .w(crate::common::pager::LEFT_RAIL_WIDTH)
-                    .overflow_y_scrollbar()
-                    .id("agent-list-scroll")
-                    .py(px(6.))
-                    .px(px(6.))
-                    .children(cards.into_iter().enumerate().map(move |(ix, card)| {
-                        let display_name = card.display_name;
-                        let is_active = selected.as_deref() == Some(display_name);
-                        let badge = if card.missing == 0 {
-                            widgets::pill(cx, widgets::PillVariant::Green, "全部已装")
-                                .into_any_element()
-                        } else {
-                            widgets::pill(
-                                cx,
-                                widgets::PillVariant::Default,
-                                format!("未装 {} 项", card.missing),
-                            )
-                            .into_any_element()
-                        };
-                        let base_dir = card.base_dir.display().to_string();
-                        let on_select = cx.listener(move |page, _, window, cx| {
-                            page.state = page.state.clone().apply(IntegrationEvent::SelectAgent(
-                                Some(display_name.to_string()),
-                            ));
-                            widgets::sync_agent_picker_selection(
-                                &page.agent_picker,
-                                Some(display_name),
-                                window,
-                                cx,
-                            );
-                            cx.emit(crate::shell_counts::ShellStatus::SelectAgent(
-                                display_name.to_string(),
-                            ));
-                            cx.notify();
-                        });
-                        widgets::entry_card(
-                            cx,
-                            widgets::EntryCard {
-                                index: ix,
-                                active: is_active,
-                                name: display_name,
-                                description: &base_dir,
-                                builtin: false,
-                                badges: badge,
-                                toggle: None,
-                            },
-                            on_select,
-                        )
-                    })),
-            )
     }
 }
 
 impl Render for IntegrationPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_path_column(cx);
-        self.sync_rows(cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let filtered_empty = self.table.read(cx).delegate().rows.is_empty();
         let has_active_filter =
             self.status_filter != StatusFilter::All || !self.search_query.trim().is_empty();
-        let right_pane = v_flex()
+        let main_pane = v_flex()
             .flex_1()
             .self_stretch()
             .min_w_0()
             .min_h_0()
-            .border_l_1()
-            .border_color(theme.border)
             .when_some(self.custom_error.as_deref(), |col, err| {
                 col.child(
                     div()
@@ -1741,7 +2477,24 @@ impl Render for IntegrationPage {
                         .child(widgets::warning_alert("integration-scan-warning", err)),
                 )
             })
-            .child(if filtered_empty {
+            .child(if self.scanning && self.all_rows.is_empty() {
+                div()
+                    .id("integration-table-loading")
+                    .test_support()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(Spinner::new().small())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child("正在扫描各 Agent 落点…"),
+                    )
+                    .into_any_element()
+            } else if filtered_empty {
                 let clear = has_active_filter.then(|| {
                     widgets::next_step_button("integration-clear-filter", "清除筛选")
                         .on_click(cx.listener(|page, _, window, cx| {
@@ -1769,12 +2522,11 @@ impl Render for IntegrationPage {
                     ))
                     .into_any_element()
             } else {
-                let _ = window;
-                DataTable::new(&self.table).into_any_element()
+                self.render_table(cx)
             });
 
         v_flex()
-            .flex_1()
+            .size_full()
             .min_h_0()
             .min_w_0()
             .bg(theme.background)
@@ -1790,13 +2542,7 @@ impl Render for IntegrationPage {
                 ),
             ))
             .child(self.render_toolbar(cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_agent_cards(cx))
-                    .child(right_pane),
-            )
+            .child(main_pane)
     }
 }
 
@@ -2207,12 +2953,13 @@ mod tests {
     }
 
     #[test]
-    fn nav_event_routes_canonical_skill_and_expert_only() {
+    fn nav_event_routes_managed_entries_only() {
         let skill = IntegrationRow {
             kind: IntegrationKind::Skill,
             origin: IntegrationOrigin::Builtin,
             name: "to-spec".into(),
             summary: String::new(),
+            hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
         };
@@ -2221,6 +2968,25 @@ mod tests {
             origin: IntegrationOrigin::Custom,
             name: "grilling".into(),
             summary: String::new(),
+            hook_entry: None,
+            user: ScopeCell::absent(),
+            project: ScopeCell::no_project(),
+        };
+        let hook = IntegrationRow {
+            kind: IntegrationKind::Hook,
+            origin: IntegrationOrigin::Builtin,
+            name: "PreToolUse · Bash".into(),
+            summary: "forge hook pre-tool".into(),
+            hook_entry: Some(HookEntry::PreToolUse),
+            user: ScopeCell::absent(),
+            project: ScopeCell::no_project(),
+        };
+        let mcp = IntegrationRow {
+            kind: IntegrationKind::Mcp,
+            origin: IntegrationOrigin::Builtin,
+            name: "forge".into(),
+            summary: "forge mcp".into(),
+            hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
         };
@@ -2229,6 +2995,7 @@ mod tests {
             origin: IntegrationOrigin::External,
             name: "Stop".into(),
             summary: "echo hi".into(),
+            hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
         };
@@ -2237,6 +3004,7 @@ mod tests {
             origin: IntegrationOrigin::External,
             name: "github".into(),
             summary: "npx".into(),
+            hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
         };
@@ -2252,6 +3020,24 @@ mod tests {
             Some(NavEvent {
                 target: NavTarget::Selection(SelectionKind::Expert),
                 selection: Some("grilling".into()),
+            })
+        );
+        assert_eq!(
+            nav_event_of(&hook),
+            Some(NavEvent {
+                target: NavTarget::AgentHooks {
+                    expand: Some(HookEntry::PreToolUse.key().to_owned()),
+                },
+                selection: None,
+            })
+        );
+        assert_eq!(
+            nav_event_of(&mcp),
+            Some(NavEvent {
+                target: NavTarget::AgentMcp {
+                    expand: Some("forge".into()),
+                },
+                selection: None,
             })
         );
         assert_eq!(nav_event_of(&ext_hook), None);
@@ -2319,9 +3105,22 @@ mod tests {
         .expect("ext mcp");
     }
 
+    struct RefuseRunner;
+
+    impl CommandRunner for RefuseRunner {
+        fn run(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: Option<&Path>,
+        ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
+            panic!("扫描与切换不应启动外部命令")
+        }
+    }
+
     fn open_test_integration_window(
         cx: &mut gpui_kit::TestAppContext,
-        rows: Vec<IntegrationRow>,
+        project_root: Option<&Path>,
         home: &Path,
         user_root: &Path,
         display_name: &str,
@@ -2329,82 +3128,194 @@ mod tests {
         gpui_kit::WindowHandle<gpui_kit::component::Root>,
         Entity<IntegrationPage>,
     ) {
-        let home_buf = home.to_path_buf();
-        let user_buf = user_root.to_path_buf();
-        let name = display_name.to_owned();
-        let page_holder: std::cell::RefCell<Option<Entity<IntegrationPage>>> =
-            std::cell::RefCell::new(None);
+        let seed = PageSeed {
+            selected_agent: Some(display_name.to_owned()),
+            project_root: project_root.map(Path::to_owned),
+            ..PageSeed::default()
+        };
+        let env = IntegrationPageEnv {
+            forge_home: home.to_owned(),
+            user_root: user_root.to_owned(),
+            exe: Some(home.join("forge")),
+            claude_command: None,
+            runner: Arc::new(RefuseRunner),
+        };
+        let mut page_holder = None;
         let window = cx.add_window(|window, cx| {
-            let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索条目…"));
-            let search_events = cx.subscribe(&search_input, |_, _, _: &InputEvent, _| {});
-            let project_select =
-                cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
-            let project_events =
-                cx.subscribe(&project_select, |_, _, _: &SelectEvent<Vec<String>>, _| {});
-            let page = cx.new(|cx| {
-                let page_weak = cx.entity().downgrade();
-                let delegate = IntegrationDelegate {
-                    rows: rows.clone(),
-                    highlighted_entry: None,
-                    project_name: None,
-                    has_project: false,
-                    entry_width: px(ENTRY_DEFAULT_WIDTH),
-                    scope_width: px(SCOPE_DEFAULT_WIDTH),
-                    page: page_weak,
-                };
-                let table = cx.new(|cx| TableState::new(delegate, window, cx));
-                let agent_picker = widgets::build_agent_picker_state(
-                    catalog::agent_picker_options(),
-                    Some(name.as_str()),
-                    window,
-                    cx,
-                );
-                let agent_events = cx.subscribe_in(
-                    &agent_picker,
-                    window,
-                    |_,
-                     _,
-                     _: &SelectEvent<
-                        gpui_kit::component::searchable_list::SearchableVec<
-                            widgets::AgentPickerOption,
-                        >,
-                    >,
-                     _,
-                     _| {},
-                );
-                IntegrationPage {
-                    state: IntegrationState::initial(&[name.as_str()]),
-                    forge_home: home_buf,
-                    root: user_buf,
-                    env: InstallEnv::default(),
-                    exe: None,
-                    claude_command: None,
-                    rows_agent: Some(name),
-                    rows_project_root: None,
-                    all_rows: rows,
-                    custom_error: None,
-                    status_filter: StatusFilter::All,
-                    highlighted_entry: None,
-                    search_input,
-                    search_query: String::new(),
-                    table,
-                    projects: Vec::new(),
-                    project_key: None,
-                    project_name: None,
-                    project_root: None,
-                    studio: None,
-                    project_select,
-                    agent_picker,
-                    adopt_dialog: None,
-                    _project_events: project_events,
-                    _agent_events: agent_events,
-                    _search_events: search_events,
-                }
-            });
-            *page_holder.borrow_mut() = Some(page.clone());
+            let page = build_with_env(window, cx, &seed, None, env);
+            page_holder = Some(page.clone());
             gpui_kit::component::Root::new(page, window, cx)
         });
-        (window, page_holder.into_inner().expect("page entity"))
+        cx.run_until_parked();
+        (window, page_holder.expect("page entity"))
+    }
+
+    #[test]
+    fn disabled_custom_rows_and_unsupported_hooks_have_no_actions() {
+        let home = tempdir().expect("home");
+        let user = tempdir().expect("user");
+        let project = tempdir().expect("project");
+        capabilities::create_skill(home.path(), "disabled-skill").expect("skill");
+        capabilities::set_enabled(home.path(), CapabilityKind::Skill, "disabled-skill", false)
+            .expect("disabled");
+        let ix = agent_ix_of(Agent::Antigravity.definition().identity.display_name).expect("agent");
+        let snapshot = catalog::scan_integration_with_exe(
+            ix,
+            home.path(),
+            user.path(),
+            Some(project.path()),
+            None,
+        );
+        let disabled = snapshot
+            .rows
+            .iter()
+            .find(|row| row.name == "disabled-skill")
+            .expect("disabled skill");
+        assert_eq!(disabled.origin, IntegrationOrigin::Custom);
+        let unsupported = snapshot
+            .rows
+            .iter()
+            .find(|row| row.hook_entry == Some(HookEntry::WorkerStop))
+            .expect("unsupported hook");
+        for (row, state) in [
+            (disabled, CellState::Disabled),
+            (unsupported, CellState::Unsupported),
+        ] {
+            assert_eq!(row.user.state, state);
+            assert_eq!(row.project.state, state);
+            assert_eq!(inline_op_for_cell(row, &row.user), None);
+            assert_eq!(inline_op_for_cell(row, &row.project), None);
+            assert!(!is_row_batch_selectable(row));
+        }
+    }
+
+    #[test]
+    fn paths_preserve_both_ends_and_distinguish_unicode_targets() {
+        assert_eq!(middle_ellipsis("短路径", px(90.)), "短路径");
+        let short = middle_ellipsis("目录/重复重复重复重复重复/脚本甲.toml", px(140.));
+        assert!(short.starts_with("目录"));
+        assert!(short.contains('…'));
+        assert!(short.ends_with("脚本甲.toml"));
+    }
+
+    fn assert_managed_config_rows(
+        page: &IntegrationPage,
+        home: &Path,
+        user: &Path,
+        project: &Path,
+    ) -> IntegrationRow {
+        let hook = page
+            .all_rows
+            .iter()
+            .find(|r| r.hook_entry == Some(HookEntry::PreToolUse))
+            .expect("managed hook");
+        let view =
+            forge_agents::hook_view(Agent::Codex, &user.join("hooks.json"), &home.join("forge"));
+        let event = view
+            .entries
+            .iter()
+            .find(|entry| entry.entry == HookEntry::PreToolUse)
+            .expect("event");
+        assert_eq!(
+            hook.name,
+            event.matcher.map_or_else(
+                || event.event_name.to_owned(),
+                |m| format!("{} · {m}", event.event_name)
+            )
+        );
+        assert_eq!(hook.summary, event.command);
+        assert!(
+            hook.project
+                .path
+                .as_ref()
+                .expect("project file")
+                .starts_with(project)
+        );
+        let old = hook.clone();
+        let mcp = page
+            .all_rows
+            .iter()
+            .find(|r| r.name == "forge")
+            .expect("forge");
+        assert!(mcp.summary.ends_with(" mcp"));
+        assert!(mcp.summary.contains(&home.display().to_string()));
+
+        old
+    }
+
+    #[gpui_kit::test]
+    fn switching_agents_hides_stale_cells_and_keeps_the_newest_scan(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user = tempdir().expect("user");
+        let project = tempdir().expect("project");
+        seed_codex_user_externals(user.path());
+        let (window, page) = open_test_integration_window(
+            cx,
+            Some(project.path()),
+            home.path(),
+            user.path(),
+            Agent::Codex.definition().identity.display_name,
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| {
+                assert!(!page.scanning);
+                assert_eq!(page.table.read(cx).delegate().columns_count(cx), 5);
+                let old =
+                    assert_managed_config_rows(page, home.path(), user.path(), project.path());
+                page.select_agent(
+                    Agent::Antigravity
+                        .definition()
+                        .identity
+                        .display_name
+                        .to_owned(),
+                    cx,
+                );
+                assert!(page.scanning && page.all_rows.is_empty());
+                assert_eq!(page.table.read(cx).delegate().rows.len(), 0);
+                page.trigger_cell_action(&old, Scope::User, SingleOp::Install, window, cx);
+                assert!(!page.state.busy);
+                page.select_agent(
+                    Agent::ClaudeCode
+                        .definition()
+                        .identity
+                        .display_name
+                        .to_owned(),
+                    cx,
+                );
+            });
+        })
+        .expect("switch");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let page = page.read(cx);
+            assert!(!page.scanning);
+            assert!(!page.all_rows.iter().any(|r| r.name == "ext_srv"));
+            let registry = page
+                .all_rows
+                .iter()
+                .find(|r| r.name == "forge")
+                .expect("registry");
+            assert_eq!(registry.user.state, CellState::Registry);
+            assert!(registry.user.rel_path.is_none());
+            assert!(!registry.is_installed());
+            assert!(
+                registry
+                    .project
+                    .path
+                    .as_ref()
+                    .expect("project MCP")
+                    .starts_with(project.path())
+            );
+        })
+        .expect("last scan wins");
     }
 
     #[gpui_kit::test]
@@ -2425,14 +3336,12 @@ mod tests {
         let home = tempdir().expect("home");
         let user_root = tempdir().expect("user");
         let codex = Agent::Codex;
-        let codex_ix = AGENTS.iter().position(|a| *a == codex).expect("codex");
         let codex_def = codex.definition();
         seed_codex_user_externals(user_root.path());
 
-        let snap = catalog::scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
         let (window, page_entity) = open_test_integration_window(
             cx,
-            snap.rows,
+            None,
             home.path(),
             user_root.path(),
             codex_def.identity.display_name,
@@ -2495,7 +3404,7 @@ mod tests {
                         ))
                 })
                 .map_or_default(|t| t.text().to_owned());
-            assert!(hook_text.contains("外部"), "外部 Hook 应标注外部来源");
+            assert_eq!(hook_text, "Stop|Hook · 外部 · echo ext-hook");
 
             let mcp_text = texts
                 .iter()
@@ -2506,7 +3415,15 @@ mod tests {
                         ))
                 })
                 .map_or_default(|t| t.text().to_owned());
-            assert!(mcp_text.contains("外部"), "外部 MCP 应标注外部来源");
+            assert_eq!(mcp_text, "ext_srv|MCP · 外部 · npx");
+            let path_id =
+                ElementId::Name(format!("integration-row-{ext_mcp_row}-user-path").into());
+            window.click(path_id, cx);
+            let copied = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .expect("copied path");
+            assert_eq!(Path::new(&copied), Path::new(".codex").join("config.toml"));
 
             assert!(
                 window
@@ -2548,7 +3465,6 @@ mod tests {
         let home = tempdir().expect("home");
         let user_root = tempdir().expect("user");
         let codex = Agent::Codex;
-        let codex_ix = AGENTS.iter().position(|a| *a == codex).expect("codex");
         let codex_def = codex.definition();
         seed_codex_user_externals(user_root.path());
 
@@ -2564,10 +3480,9 @@ mod tests {
         )
         .expect("taken custom skill");
 
-        let snap = catalog::scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
         let (window, page_entity) = open_test_integration_window(
             cx,
-            snap.rows,
+            None,
             home.path(),
             user_root.path(),
             codex_def.identity.display_name,
@@ -2715,7 +3630,6 @@ mod tests {
         let home = tempdir().expect("home");
         let user_root = tempdir().expect("user");
         let codex = Agent::Codex;
-        let codex_ix = AGENTS.iter().position(|a| *a == codex).expect("codex");
         let codex_def = codex.definition();
 
         let agents_dir = codex_def.install.user.agents_dir.resolve(user_root.path());
@@ -2727,10 +3641,9 @@ mod tests {
         let corrupt_path = agents_dir.join("corrupt-expert.toml");
         fs::write(&corrupt_path, [0xff, 0xfe, 0xfd]).expect("write corrupt expert");
 
-        let snap = catalog::scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
         let (window, page_entity) = open_test_integration_window(
             cx,
-            snap.rows,
+            None,
             home.path(),
             user_root.path(),
             codex_def.identity.display_name,
@@ -2872,12 +3785,14 @@ mod tests {
             }),
             ..PageSeed::default()
         };
+        let home = tempdir().expect("home");
+        let user = tempdir().expect("user");
         let studio_holder: std::cell::RefCell<Option<Entity<Studio>>> =
             std::cell::RefCell::new(None);
         let window = cx.add_window(|window, cx| {
             let studio = cx.new(|cx| {
                 Studio::with_counts_loader(
-                    std::sync::Arc::new(|_, _| crate::studio_read::ShellCountsLoad {
+                    Arc::new(|_, _| crate::studio_read::ShellCountsLoad {
                         counts: crate::ShellCounts::default(),
                         projects: Vec::default(),
                     }),
@@ -2890,9 +3805,22 @@ mod tests {
         let studio = studio_holder.borrow().clone().expect("studio");
         let page_entity = cx
             .update_window(window.into(), |_, window, cx| {
-                studio.update(cx, |_, cx| build(window, cx, &seed))
+                build_with_env(
+                    window,
+                    cx,
+                    &seed,
+                    Some(studio.downgrade()),
+                    IntegrationPageEnv {
+                        forge_home: home.path().to_owned(),
+                        user_root: user.path().to_owned(),
+                        exe: None,
+                        claude_command: None,
+                        runner: Arc::new(RefuseRunner),
+                    },
+                )
             })
             .expect("build integration page");
+        cx.run_until_parked();
 
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);

@@ -1204,7 +1204,7 @@ impl IntegrationOrigin {
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Self::Builtin => "内置",
+            Self::Builtin => crate::common::labels::ORIGIN_BUILTIN_LABEL,
             Self::Custom => "自定义",
             Self::External => "外部",
         }
@@ -1242,7 +1242,7 @@ impl CellState {
 
     #[must_use]
     pub fn is_installed(&self) -> bool {
-        matches!(self, Self::Status(EntryStatus::Installed) | Self::Registry)
+        matches!(self, Self::Status(EntryStatus::Installed))
     }
 }
 
@@ -1279,6 +1279,7 @@ pub struct IntegrationRow {
     pub origin: IntegrationOrigin,
     pub name: String,
     pub summary: String,
+    pub hook_entry: Option<forge_agents::HookEntry>,
     pub user: ScopeCell,
     pub project: ScopeCell,
 }
@@ -1300,6 +1301,12 @@ impl IntegrationRow {
     pub fn can_open_canonical(&self) -> bool {
         self.origin != IntegrationOrigin::External
             && matches!(self.kind, IntegrationKind::Skill | IntegrationKind::Expert)
+    }
+
+    #[must_use]
+    pub fn can_open_card(&self) -> bool {
+        self.origin != IntegrationOrigin::External
+            && matches!(self.kind, IntegrationKind::Hook | IntegrationKind::Mcp)
     }
 
     #[must_use]
@@ -1395,6 +1402,23 @@ pub fn scan_integration_rows(
     user_root: &Path,
     project_root: Option<&Path>,
 ) -> IntegrationSnapshot {
+    scan_integration_with_exe(
+        agent_ix,
+        forge_home,
+        user_root,
+        project_root,
+        Some(&forge_exe()),
+    )
+}
+
+pub(crate) fn scan_integration_with_exe(
+    agent_ix: usize,
+    forge_home: &Path,
+    user_root: &Path,
+    project_root: Option<&Path>,
+    exe: Option<&Path>,
+) -> IntegrationSnapshot {
+    let exe = exe.unwrap_or_else(|| Path::new(FORGE_EXE_PLACEHOLDER));
     let Some(&agent) = AGENTS.get(agent_ix) else {
         return IntegrationSnapshot::default();
     };
@@ -1422,8 +1446,10 @@ pub fn scan_integration_rows(
         &mut rows,
         &mut errors,
     );
-    collect_hook_rows(agent_ix, user_root, project_root, &mut rows);
-    collect_mcp_rows(agent_ix, user_root, project_root, &mut rows);
+    collect_hook_rows(agent, user_root, project_root, exe, &mut rows);
+    let mcp = managed_mcp_row(agent, user_root, project_root, exe);
+    let files = (mcp.user.path.clone(), mcp.project.path.clone());
+    rows.push(mcp);
     collect_external_capability_rows(
         agent,
         forge_home,
@@ -1442,7 +1468,7 @@ pub fn scan_integration_rows(
     );
     collect_external_mcp_rows(
         agent,
-        agent_ix,
+        files,
         user_root,
         project_root,
         &mut rows,
@@ -1546,27 +1572,46 @@ fn collect_capability_rows(
             origin: entry.origin.into(),
             name: entry.name.clone(),
             summary: entry.description.clone(),
+            hook_entry: None,
             user,
             project,
         });
     }
 }
 
+fn hook_cell_state(entry: &forge_agents::HookEntryView) -> CellState {
+    if entry.supported {
+        CellState::Status(hook_entry_status(&entry.installed))
+    } else {
+        CellState::Unsupported
+    }
+}
+
 fn collect_hook_rows(
-    agent_ix: usize,
+    agent: Agent,
     user_root: &Path,
     project_root: Option<&Path>,
+    exe: &Path,
     rows: &mut Vec<IntegrationRow>,
 ) {
-    let user_hv = hook_view(agent_ix, Scope::User, user_root);
-    let proj_hv = project_root.map(|r| hook_view(agent_ix, Scope::Project, r));
+    let view = |scope, root: &Path| {
+        let file = agent
+            .definition()
+            .install
+            .layout(scope)
+            .hooks_file
+            .resolve(root);
+        forge_agents::hook_view(agent, &file, exe)
+    };
+    let user_hv = view(Scope::User, user_root);
+    let proj_hv = project_root.map(|r| view(Scope::Project, r));
     for u_entry in &user_hv.entries {
         let name = match u_entry.matcher {
             Some(matcher) => format!("{} · {matcher}", u_entry.event_name),
             None => u_entry.event_name.to_owned(),
         };
         let user = ScopeCell {
-            state: CellState::Status(hook_entry_status(&u_entry.installed)),
+            state: hook_cell_state(u_entry),
             path: Some(user_hv.hooks_file.clone()),
             rel_path: Some(relative_display(&user_hv.hooks_file, user_root)),
         };
@@ -1576,9 +1621,7 @@ fn collect_hook_rows(
                     .entries
                     .iter()
                     .find(|p| p.entry == u_entry.entry)
-                    .map_or(CellState::Unsupported, |pe| {
-                        CellState::Status(hook_entry_status(&pe.installed))
-                    });
+                    .map_or(CellState::Unsupported, hook_cell_state);
                 ScopeCell {
                     state,
                     path: Some(phv.hooks_file.clone()),
@@ -1592,6 +1635,7 @@ fn collect_hook_rows(
             origin: IntegrationOrigin::Builtin,
             name,
             summary: u_entry.command.clone(),
+            hook_entry: Some(u_entry.entry),
             user,
             project,
         });
@@ -1603,7 +1647,7 @@ fn mcp_scope_cell(view: &forge_agents::McpView, root: &Path) -> ScopeCell {
         return ScopeCell {
             state: CellState::Registry,
             path: None,
-            rel_path: Some("用户级注册表".to_owned()),
+            rel_path: None,
         };
     }
     let path = match &view.registration.target {
@@ -1618,34 +1662,40 @@ fn mcp_scope_cell(view: &forge_agents::McpView, root: &Path) -> ScopeCell {
     }
 }
 
-fn collect_mcp_rows(
-    agent_ix: usize,
+fn managed_mcp_row(
+    agent: Agent,
     user_root: &Path,
     project_root: Option<&Path>,
-    rows: &mut Vec<IntegrationRow>,
-) {
-    let user_mv = mcp_view(
-        agent_ix,
-        Scope::User,
-        user_root,
-        project_root.unwrap_or(user_root),
-    );
+    exe: &Path,
+) -> IntegrationRow {
+    let view = |scope| {
+        forge_agents::mcp_view(
+            agent,
+            scope,
+            user_root,
+            project_root.unwrap_or(user_root),
+            exe,
+            &forge_mcp::TOOL_NAMES,
+        )
+    };
+    let user_mv = view(Scope::User);
     let user = mcp_scope_cell(&user_mv, user_root);
     let project = match project_root {
         Some(pr) => {
-            let proj_mv = mcp_view(agent_ix, Scope::Project, user_root, pr);
+            let proj_mv = view(Scope::Project);
             mcp_scope_cell(&proj_mv, pr)
         }
         None => ScopeCell::no_project(),
     };
-    rows.push(IntegrationRow {
+    IntegrationRow {
         kind: IntegrationKind::Mcp,
         origin: IntegrationOrigin::Builtin,
-        name: "forge".to_owned(),
-        summary: "Forge MCP".to_owned(),
+        name: user_mv.service_name.to_owned(),
+        summary: user_mv.command,
+        hook_entry: None,
         user,
         project,
-    });
+    }
 }
 
 fn collect_external_capability_rows(
@@ -1693,6 +1743,7 @@ fn collect_external_capability_rows(
             origin: IntegrationOrigin::External,
             name: u.name.clone(),
             summary: String::new(),
+            hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
                 path: Some(u.path.clone()),
@@ -1718,6 +1769,7 @@ fn collect_external_capability_rows(
                 origin: IntegrationOrigin::External,
                 name: p.name.clone(),
                 summary: String::new(),
+                hook_entry: None,
                 user: ScopeCell::absent(),
                 project: ScopeCell {
                     state: CellState::External,
@@ -1787,6 +1839,7 @@ fn collect_external_hook_rows(
             origin: IntegrationOrigin::External,
             name,
             summary: u.command.clone(),
+            hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
                 path: Some(user_file.clone()),
@@ -1810,6 +1863,7 @@ fn collect_external_hook_rows(
                 origin: IntegrationOrigin::External,
                 name,
                 summary: p.command.clone(),
+                hook_entry: None,
                 user: ScopeCell::absent(),
                 project: ScopeCell {
                     state: CellState::External,
@@ -1823,7 +1877,7 @@ fn collect_external_hook_rows(
 
 fn collect_external_mcp_rows(
     agent: Agent,
-    agent_ix: usize,
+    (user_file, proj_file): (Option<PathBuf>, Option<PathBuf>),
     user_root: &Path,
     project_root: Option<&Path>,
     rows: &mut Vec<IntegrationRow>,
@@ -1846,28 +1900,8 @@ fn collect_external_mcp_rows(
         },
         None => Vec::new(),
     };
-    let user_mv = mcp_view(
-        agent_ix,
-        Scope::User,
-        user_root,
-        project_root.unwrap_or(user_root),
-    );
-    let user_file = match &user_mv.registration.target {
-        McpTarget::File(path) => Some(path.clone()),
-        McpTarget::Registry(_) => None,
-    };
-    let proj_file = project_root.and_then(|pr| {
-        match &mcp_view(agent_ix, Scope::Project, user_root, pr)
-            .registration
-            .target
-        {
-            McpTarget::File(path) => Some(path.clone()),
-            McpTarget::Registry(_) => None,
-        }
-    });
-
     for u in &user_mcps {
-        let proj_match = proj_mcps.iter().any(|p| p.name == u.name);
+        let proj_match = proj_mcps.contains(u);
         let project = match (project_root, proj_file.as_ref()) {
             (Some(pr), Some(pf)) if proj_match => ScopeCell {
                 state: CellState::External,
@@ -1887,6 +1921,7 @@ fn collect_external_mcp_rows(
             origin: IntegrationOrigin::External,
             name: u.name.clone(),
             summary,
+            hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
                 path: user_file.clone(),
@@ -1898,7 +1933,7 @@ fn collect_external_mcp_rows(
 
     if let (Some(pr), Some(pf)) = (project_root, proj_file.as_ref()) {
         for p in &proj_mcps {
-            if user_mcps.iter().any(|u| u.name == p.name) {
+            if user_mcps.contains(p) {
                 continue;
             }
             let summary = p
@@ -1911,6 +1946,7 @@ fn collect_external_mcp_rows(
                 origin: IntegrationOrigin::External,
                 name: p.name.clone(),
                 summary,
+                hook_entry: None,
                 user: ScopeCell::absent(),
                 project: ScopeCell {
                     state: CellState::External,
@@ -3608,6 +3644,7 @@ mod integration_scan_tests {
             origin,
             name: "x".to_owned(),
             summary: String::new(),
+            hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
                 path: None,

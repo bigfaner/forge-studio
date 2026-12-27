@@ -16,6 +16,8 @@ pub struct StatusLabel {
 
 pub(crate) const UNKNOWN_STATUS: &str = "未知状态";
 pub(crate) const ENTRY_FOREIGN_LABEL: &str = "被手改";
+pub(crate) const ENTRY_MISSING_LABEL: &str = "未安装";
+pub(crate) const ORIGIN_BUILTIN_LABEL: &str = "Forge 内置";
 
 impl From<SpecStatus> for StatusLabel {
     fn from(status: SpecStatus) -> Self {
