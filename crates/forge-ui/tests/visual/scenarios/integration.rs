@@ -12,15 +12,20 @@ use forge_ui::pages::PageId;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{App, ElementId, SharedString, Window, px, size};
+use gpui_kit::{App, ElementId, SharedString, Size, Window, px, size};
 
+/// 本批场景取证档位（ui-usage §7：1280 档）。
+const CLI_VIEWPORT: Size<gpui_kit::Pixels> = size(px(1280.), px(820.));
+const CLI_MISSING_BANNER: &str = "未找到 Forge CLI，去设置指定路径";
+
+use super::settings::{plain_cli, seed_stale_mcp, store_saved_path};
 use super::skills::{BADGE_PROJ_KEY, badge_fixture_steps};
 use super::support::{
     agent_card_ix, click, click_sidebar, click_toast, expect_dialog, expect_no_report_line,
     expect_toast_count, expect_toasts_disjoint, expect_viewport, hover_toast_stack,
-    integration_state, reload_studio, scenario, scenarios_on, select_project_steps, select_row,
-    select_row_visible, settle_dialog_stable, settle_toasts, settle_toasts_placed, text_under,
-    visible_toasts,
+    integration_state, page_of, page_text, reload_studio, scenario, scenarios_on, select_project_steps,
+    select_row, select_row_visible, settle_dialog_stable, settle_toasts, settle_toasts_placed,
+    text_under, visible_toasts,
 };
 
 use crate::harness::{Anchor, Scenario, Step, id, settle_stable, settle_when};
@@ -911,6 +916,183 @@ fn toast_no_jump_steps(landed: std::rc::Rc<std::cell::RefCell<Option<String>>>) 
     steps
 }
 
+// ===== Forge CLI 发现走查（ui-usage §7 ⑤–⑦）=====
+
+fn viewport_1280_steps() -> Vec<Step> {
+    vec![
+        Step::Resize {
+            size: CLI_VIEWPORT,
+        },
+        Step::ExpectState(expect_viewport(CLI_VIEWPORT)),
+    ]
+}
+
+fn find_placeholder_row(window: &Window) -> Option<usize> {
+    (0..8).find(|ix| {
+        window
+            .try_find(SharedString::from(format!("integration-row-{ix}-placeholder")))
+            .is_some_and(|el| el.visible())
+    })
+}
+
+/// ⑤⑥：解析不到 Forge CLI 时页头下横幅 + 「去设置」落到设置页首屏，再回集成页。
+fn no_cli_banner_scenario() -> Scenario {
+    let row = std::rc::Rc::new(std::cell::Cell::new(None));
+    let row_read = std::rc::Rc::clone(&row);
+    let mut steps = viewport_1280_steps();
+    steps.push(Step::Act {
+        describe: "预置不可执行的已保存路径，Forge CLI 定位为未找到",
+        action: Box::new(|_, _, _| store_saved_path(Some(&plain_cli()))),
+    });
+    steps.extend(click_sidebar(PageId::Integration));
+    steps.extend([
+        ready(),
+        settle_when("无 CLI 横幅出现", |_, window, _| {
+            visible(window, "integration-no-forge-cli")
+        }),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            expect_integration_selected(studio, window, cx);
+            let banner = window.find(ElementId::from("integration-no-forge-cli")).bounds();
+            let picker = window.find(ElementId::from("integration-agent-picker")).bounds();
+            assert!(
+                banner.origin.y >= picker.bottom(),
+                "横幅应紧贴页头之下：banner={banner:?} picker={picker:?}"
+            );
+            assert_eq!(
+                text_under(window, "integration-no-forge-cli-text"),
+                CLI_MISSING_BANNER,
+                "横幅文案"
+            );
+            let go = window.find(ElementId::from("integration-go-settings")).bounds();
+            assert!(
+                go.origin.x >= banner.origin.x
+                    && go.right() <= banner.right()
+                    && go.origin.y >= banner.origin.y
+                    && go.bottom() <= banner.bottom(),
+                "「去设置」应落在横幅内：go={go:?} banner={banner:?}"
+            );
+            assert_eq!(
+                window
+                    .find(ElementId::from("integration-go-settings"))
+                    .label(),
+                Some("去设置")
+            );
+            let text = page_text(window);
+            assert_eq!(
+                text.matches("未找到 Forge CLI").count(),
+                1,
+                "工具栏不得重复灰字：{text}"
+            );
+        })),
+        Step::Snapshot("banner"),
+        click("搜索条目", id("integration-search-input")),
+        Step::Keystrokes { text: "m c p" },
+        settle_when("命令摘要以占位呈现", move |_, window, _| {
+            let found = find_placeholder_row(window);
+            row_read.set(found);
+            found.is_some()
+        }),
+        Step::ExpectState(Box::new(move |_, window, _| {
+            let ix = row.get().expect("占位行");
+            let text = row_text(window, ix).expect("占位行文本");
+            assert!(
+                text.contains("<Forge CLI 路径>"),
+                "行内命令摘要应为占位：{text}"
+            );
+        })),
+        Step::Snapshot("placeholder"),
+        click("去设置", id("integration-go-settings")),
+        settle_when("落到设置页首屏", |studio, window, _| {
+            studio.current_page() == PageId::Settings
+                && visible(window, "settings-forge-cli-effective")
+                && window
+                    .find(ElementId::from("settings-forge-cli-effective"))
+                    .bounds()
+                    .bottom()
+                    <= window.viewport_size().height
+        }),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            assert_eq!(studio.current_page(), PageId::Settings);
+            let page = page_of(studio, PageId::Settings)
+                .downcast::<forge_ui::pages::settings::SettingsPage>()
+                .unwrap_or_else(|_| panic!("落地页应为设置页"));
+            // 设置页文本未注册 test_text：生效路径读页面状态，画面以截图取证。
+            assert_eq!(
+                page.read(cx).effective_path_label(),
+                "当前生效：未找到",
+                "落地页应显示当前生效为未找到"
+            );
+            assert!(!visible(window, "settings-forge-cli-path-error"));
+            let input = window.find(ElementId::from("settings-forge-cli-path")).bounds();
+            assert!(
+                input.bottom() <= window.viewport_size().height,
+                "设置页首屏应含 Forge CLI 输入框"
+            );
+        })),
+        Step::Snapshot("landed-settings"),
+    ]);
+    steps.extend(click_sidebar(PageId::Integration));
+    steps.extend([settle_when("回集成页横幅仍在", |studio, window, _| {
+        studio.current_page() == PageId::Integration
+            && visible(window, "integration-no-forge-cli")
+    })]);
+    scenario("integration-no-cli-banner", steps)
+}
+
+/// ⑦：MCP 登记内容过期时用户级格「待更新」琥珀 + 「更新」。
+fn mcp_stale_scenario() -> Scenario {
+    let row = std::rc::Rc::new(std::cell::Cell::new(None));
+    let row_read = std::rc::Rc::clone(&row);
+    let mut steps = viewport_1280_steps();
+    steps.push(Step::Act {
+        describe: "预置替身 CLI 与 Codex 过期的 forge 登记",
+        action: Box::new(|_, _, _| seed_stale_mcp()),
+    });
+    steps.extend(click_sidebar(PageId::Integration));
+    steps.push(ready());
+    steps.extend(pick_agent("Codex"));
+    steps.extend([
+        click("搜索条目", id("integration-search-input")),
+        Step::Keystrokes { text: "m c p" },
+        settle_when("MCP 行可见", move |_, window, _| {
+            let found = (0..8).find(|ix| {
+                row_text(window, *ix)
+                    .is_some_and(|text| text.contains("MCP") && text.contains("forge"))
+            });
+            row_read.set(found);
+            found.is_some()
+        }),
+        Step::ExpectState(Box::new(move |_, window, _| {
+            let ix = row.get().expect("MCP 行");
+            let tag = window
+                .try_find(ElementId::from("tag-待更新"))
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .unwrap_or_else(|| panic!("MCP 行应显示「待更新」：{}", row_text(window, ix).unwrap_or_default()));
+            let entry = window
+                .find(ElementId::from(SharedString::from(format!(
+                    "integration-row-{ix}-entry"
+                ))))
+                .bounds();
+            assert!(
+                tag.bounds().bottom() <= entry.bottom() + px(24.)
+                    && tag.bounds().origin.y >= entry.origin.y - px(24.),
+                "「待更新」应在 MCP 行内：tag={:?} entry={entry:?}",
+                tag.bounds()
+            );
+            let act = window.find(ElementId::from(SharedString::from(format!(
+                "integration-row-{ix}-user-act"
+            ))));
+            assert!(
+                act.visible() && act.label() == Some("更新"),
+                "用户级操作应为「更新」，实际 {:?}",
+                act.label()
+            );
+        })),
+        Step::Snapshot("stale"),
+    ]);
+    scenario("integration-mcp-stale", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let mut table = scenario(
         "integration-table-narrow-wide",
@@ -995,6 +1177,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             uninstall_toasts_scenario(),
             toast_page_switch_scenario(),
             toast_jump_scenario(),
+            no_cli_banner_scenario(),
+            mcp_stale_scenario(),
         ])
         .collect()
 }

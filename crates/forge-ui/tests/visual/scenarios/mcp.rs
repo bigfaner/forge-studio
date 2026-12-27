@@ -1,6 +1,7 @@
 //! MCP 页走查：用户级/项目级 Collapsible 卡片平铺、折叠线以下先滚入视口再展开、
 //! 手工命令换行不裁切、Agent 选择器切换与复制反馈。
 
+use super::settings::seed_stale_mcp;
 use super::skills::badge_fixture_steps;
 use super::support::{
     agent_card_ix, click, expect_viewport, page_of, scenario, scenarios_on, select_agent,
@@ -147,7 +148,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         settle_when("MCP Agent 切换至 Codex 收敛", |studio, _, cx| {
             mcp_state_debug(studio, cx).contains("selected: Some(\"Codex\")")
         }),
-        Step::ExpectState(Box::new(|studio, window, cx| {
+        Step::ExpectState(Box::new(move |studio, window, cx| {
             expect_mcp_selected(studio, cx, "Codex");
             assert!(
                 window
@@ -162,5 +163,67 @@ pub(super) fn scenarios() -> Vec<Scenario> {
 
     let mut all = scenarios_on(PageId::Mcp, vec![default_cards, agent_switch_copy]);
     all.push(project_expand);
+    all.push(stale_scenario(codex_ix));
     all
+}
+
+/// ui-usage §7 ⑧：登记内容过期的用户级卡头「待更新」+ 说明行写登记事实。
+fn stale_scenario(codex_ix: usize) -> Scenario {
+    let mut steps = vec![
+        Step::Resize { size: MCP_VIEWPORT },
+        Step::ExpectState(expect_viewport(MCP_VIEWPORT)),
+        Step::Act {
+            describe: "预置替身 CLI 与 Codex 过期的 forge 登记",
+            action: Box::new(|_, _, _| seed_stale_mcp()),
+        },
+    ];
+    steps.extend(super::support::click_sidebar(PageId::Mcp));
+    steps.extend(select_agent("mcp-agent-picker", codex_ix));
+    steps.extend([
+        settle_when("Codex 用户级卡显示待更新与说明行", |_, window, _| {
+            window
+                .try_find(ElementId::from("tag-待更新"))
+                .is_some_and(|el| el.visible())
+                && window
+                    .try_find(ElementId::from("mcp-user-reason"))
+                    .is_some_and(|el| el.visible())
+        }),
+        Step::ExpectState(Box::new(move |studio, window, cx| {
+            expect_mcp_selected(studio, cx, "Codex");
+            let header = window.find(ElementId::from("mcp-user-header")).bounds();
+            let tag = window.find(ElementId::from("tag-待更新")).bounds();
+            assert!(
+                tag.bottom() <= header.bottom() + px(1.),
+                "「待更新」应在卡头：tag={tag:?} header={header:?}"
+            );
+            let reason_box = window
+                .find(ElementId::from("mcp-user-reason"))
+                .bounds();
+            let key = window.find(ElementId::from("kv-key-说明")).bounds();
+            assert!(
+                key.right() <= reason_box.origin.x && key.origin.y < reason_box.bottom(),
+                "过期字段应落在「说明」行右侧：key={key:?} reason={reason_box:?}"
+            );
+            // 说明行文案未注册 test_text：内容经同一读面复算取证，画面以截图取证。
+            let forge_home = catalog::forge_home();
+            let exe = catalog::forge_cli_location(&forge_home).map(|location| location.path);
+            let view = catalog::mcp_view(
+                codex_ix,
+                forge_agents::Scope::User,
+                &user_root(),
+                &user_root(),
+                exe.as_deref(),
+                &forge_home,
+            );
+            let reason = forge_ui::mcp_page::detail_reason(&view).expect("过期视图应有说明行");
+            assert!(
+                reason.contains("已登记但内容过期")
+                    && reason.contains("/old/bin/forge")
+                    && reason.contains(&forge_home.display().to_string()),
+                "说明行应写过期的登记事实：{reason}"
+            );
+        })),
+        Step::Snapshot("mcp-user-stale"),
+    ]);
+    scenario("mcp-user-stale", steps)
 }

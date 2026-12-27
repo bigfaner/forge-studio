@@ -50,4 +50,5 @@ scenario_modules!(
     import_public,
     commit_detail,
     scope_delete_cascade,
+    settings,
 );

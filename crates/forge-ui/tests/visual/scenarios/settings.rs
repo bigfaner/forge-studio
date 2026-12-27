@@ -1,0 +1,407 @@
+//! 设置页走查（ui-usage §7 ①–③）：Forge CLI 卡置顶与标签列对齐、输入不存在路径的
+//! 校验态、macOS 的 ~/.zshrc 开关与手抄行。
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::cell::RefCell;
+
+use forge_infra::forge_home::settings::{self, StudioSettings};
+use forge_ui::Studio;
+use forge_ui::catalog;
+use forge_ui::pages::PageId;
+use forge_ui::pages::settings::SettingsPage;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{App, ElementId, Pixels, Size, Window, px, size};
+
+use super::support::{click, expect_viewport, page_of, scenario};
+use crate::harness::{Scenario, Step, id, settle_stable, settle_when};
+
+const SETTINGS_VIEWPORT: Size<Pixels> = size(px(1280.), px(820.));
+
+const PATH_INPUT_ID: &str = "settings-forge-cli-path";
+const SAVE_ID: &str = "settings-forge-cli-save";
+const ERROR_ID: &str = "settings-forge-cli-path-error";
+const EFFECTIVE_ID: &str = "settings-forge-cli-effective";
+/// 不存在的绝对路径：键入后即时校验为「路径不存在」。走查按键以空格分键，
+/// 逐字符展开成按键序列。
+const MISSING_PATH: &str = "/nonexistent-walk/forge-cli";
+const MISSING_PATH_KEYS: &str = "/ n o n e x i s t e n t - w a l k / f o r g e - c l i";
+
+const CLI_KEY_ID: &str = "kv-key-Forge CLI 可执行文件路径";
+const ENV_KEY_ID: &str = "kv-key-共享库路径";
+
+
+fn settings_state(studio: &Studio) -> gpui_kit::Entity<SettingsPage> {
+    page_of(studio, PageId::Settings)
+        .downcast::<SettingsPage>()
+        .unwrap_or_else(|_| panic!("设置页视图类型不符"))
+}
+
+fn visible(window: &Window, name: &'static str) -> bool {
+    window
+        .try_find(ElementId::from(name))
+        .is_some_and(|el| el.visible())
+}
+
+fn bounds_of(window: &Window, name: &'static str) -> gpui_kit::Bounds<Pixels> {
+    window.find(ElementId::from(name)).bounds()
+}
+
+fn settings_file() -> PathBuf {
+    catalog::forge_home().join(settings::FILE_NAME)
+}
+
+pub(super) fn store_saved_path(path: Option<&Path>) {
+    settings::store(
+        &catalog::forge_home(),
+        &StudioSettings {
+            forge_cli_path: path.map(Path::to_path_buf),
+        },
+    )
+    .expect("预置 Forge CLI 设置");
+}
+
+fn write_walk_bin(name: &str, executable: bool) -> PathBuf {
+    let path = catalog::forge_home().join("walk-bin").join(name);
+    std::fs::create_dir_all(path.parent().expect("替身目录")).expect("创建替身目录");
+    let bytes = if executable && !cfg!(windows) {
+        &b"#!/bin/sh\nexit 1\n"[..]
+    } else if executable {
+        &b"MZ"[..]
+    } else {
+        &b"not executable"[..]
+    };
+    std::fs::write(&path, bytes).expect("写入替身 CLI");
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("替身 CLI 可执行");
+    }
+    path
+}
+
+/// 存在且可执行的替身 CLI（同一临时根内），供「已保存路径」与 MCP 过期比对使用。
+pub(super) fn stub_cli() -> PathBuf {
+    write_walk_bin("forge-cli.exe", true)
+}
+
+/// 存在但不可执行的已保存路径：解析器 fail-closed，Forge CLI 定位为「未找到」。
+pub(super) fn plain_cli() -> PathBuf {
+    write_walk_bin("forge-cli.txt", false)
+}
+
+/// Codex 用户级 `~/.codex/config.toml` 里登记一条 command 过期的 forge 条目
+/// （FORGE_HOME 为当前根、command 指向旧路径），与替身 CLI 比对即「待更新」。
+pub(super) fn seed_stale_mcp() {
+    use std::fmt::Write as _;
+    let exe = stub_cli();
+    store_saved_path(Some(&exe));
+    let file = forge_ui::mcp_page::user_root()
+        .join(".codex")
+        .join("config.toml");
+    std::fs::create_dir_all(file.parent().expect("Codex 配置目录")).expect("创建 Codex 配置目录");
+    let mut text = String::new();
+    let _ = writeln!(text, "[mcp_servers.forge]");
+    let _ = writeln!(text, "command = \"/old/bin/forge\"");
+    let _ = writeln!(text, "args = [\"mcp\", \"serve\"]");
+    let _ = writeln!(text);
+    let _ = writeln!(text, "[mcp_servers.forge.env]");
+    let _ = writeln!(
+        text,
+        "FORGE_HOME = \"{}\"",
+        catalog::forge_home().display()
+    );
+    std::fs::write(&file, text).expect("写入过期的 forge 登记条目");
+}
+
+/// 侧栏「设置」入口：收起态是轨道图标 `nav-rail-settings`，展开态是系统菜单项
+/// （项目组菜单 · 分隔 · 主导航 · 分隔 · 系统菜单）里的 `nav-settings`。
+fn settings_nav_id(studio: &Studio) -> ElementId {
+    if studio.nav_collapsed() {
+        ElementId::from("nav-rail-settings")
+    } else {
+        ElementId::NamedChild(
+            std::sync::Arc::new(ElementId::from("nav-settings")),
+            "4".into(),
+        )
+    }
+}
+
+/// 经侧栏「设置」入口真实进入设置页，并等 Forge CLI 快照加载完成。
+fn open_settings_from_sidebar() -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "点击侧栏「设置」入口",
+            action: Box::new(|studio, window, cx| {
+                window.click(settings_nav_id(studio.read(cx)), cx);
+            }),
+        },
+        settle_when("切到设置页", |studio, _, _| {
+            studio.current_page() == PageId::Settings
+        }),
+        settle_when("Forge CLI 快照加载完成", |_, window, _| visible(window, SAVE_ID)),
+    ]
+}
+
+fn viewport_steps() -> Vec<Step> {
+    vec![
+        Step::Resize {
+            size: SETTINGS_VIEWPORT,
+        },
+        Step::ExpectState(expect_viewport(SETTINGS_VIEWPORT)),
+    ]
+}
+
+fn expect_default(studio: &Studio, window: &Window, cx: &App) {
+    let page = settings_state(studio);
+    let cli_key = bounds_of(window, CLI_KEY_ID);
+    let env_key = bounds_of(window, ENV_KEY_ID);
+    assert!(
+        cli_key.origin.y < env_key.origin.y,
+        "Forge CLI 卡应置顶：cli={cli_key:?} env={env_key:?}"
+    );
+    assert!(
+        (cli_key.origin.x - env_key.origin.x).abs() <= px(0.5),
+        "Forge CLI 标签列应与「存储与运行环境」对齐：cli={cli_key:?} env={env_key:?}"
+    );
+    // 设置页文本未注册 test_text：语义读页面状态，文案本身以截图取证。
+    let page = page.read(cx);
+    assert!(
+        page.path_input_value(cx).is_empty(),
+        "默认态输入框为空，占位「留空则自动探测」才会显示"
+    );
+    assert!(
+        page.effective_path_label().starts_with("当前生效："),
+        "「当前生效」行应以「当前生效：」开头"
+    );
+    assert!(
+        page.path_error().is_none() && page.save_enabled(),
+        "默认态无校验错误且保存可用"
+    );
+    assert!(
+        bounds_of(window, EFFECTIVE_ID).origin.y > bounds_of(window, PATH_INPUT_ID).origin.y,
+        "「当前生效」行应在输入框下方"
+    );
+    assert!(
+        bounds_of(window, PATH_INPUT_ID).origin.y < env_key.origin.y,
+        "输入框应在 Forge CLI 卡内、存储卡之上"
+    );
+}
+
+fn default_scenario() -> Scenario {
+    let mut steps = viewport_steps();
+    steps.push(Step::Act {
+        describe: "清除已保存路径，回到自动探测默认态",
+        action: Box::new(|_, _, _| {
+            let _ = std::fs::remove_file(settings_file());
+        }),
+    });
+    steps.extend(open_settings_from_sidebar());
+    steps.extend([
+        Step::ExpectState(Box::new(expect_default)),
+        Step::Snapshot("settings-forge-cli-default"),
+    ]);
+    scenario("settings-forge-cli-default", steps)
+}
+
+fn missing_path_scenario() -> Scenario {
+    let saved = Rc::new(RefCell::new(None::<PathBuf>));
+    let before = Rc::new(RefCell::new(None::<Vec<u8>>));
+    let saved_settle = Rc::clone(&saved);
+    let (saved_seed, saved_read) = (Rc::clone(&saved), Rc::clone(&saved));
+    let before_read = Rc::clone(&before);
+
+    let mut steps = viewport_steps();
+    steps.push(Step::Act {
+        describe: "预置可执行替身 CLI 并保存为旧值",
+        action: Box::new(move |_, _, _| {
+            let stub = stub_cli();
+            store_saved_path(Some(&stub));
+            *saved_seed.borrow_mut() = Some(stub);
+            *before.borrow_mut() = std::fs::read(settings_file()).ok();
+        }),
+    });
+    steps.extend(open_settings_from_sidebar());
+    steps.push(settle_when("旧值回填且生效路径就绪", move |studio, _, cx| {
+        let Some(stub) = saved_settle.borrow().clone() else {
+            return false;
+        };
+        let page = settings_state(studio);
+        page.read(cx).effective_path_label() == format!("当前生效：{}", stub.display())
+            && page.read(cx).path_input_value(cx) == stub.display().to_string()
+    }));
+    steps.push(Step::Snapshot("saved"));
+    steps.extend([
+        click("聚焦路径输入框", id(PATH_INPUT_ID)),
+        Step::Keystrokes { text: "cmd-a" },
+        Step::Keystrokes {
+            text: MISSING_PATH_KEYS,
+        },
+    ]);
+    steps.push(settle_when("路径校验返回错误", |_, window, _| {
+        visible(window, ERROR_ID)
+    }));
+    steps.push(Step::ExpectState(Box::new(move |studio, window, cx| {
+        let page = settings_state(studio);
+        let saved = saved_read.borrow().clone().expect("旧值");
+        assert_eq!(page.read(cx).path_error(), Some("路径不存在"));
+        assert!(
+            window.find(ElementId::from(SAVE_ID)).disabled() == Some(true),
+            "校验失败时保存应禁用"
+        );
+        assert_eq!(
+            page.read(cx).path_input_value(cx),
+            MISSING_PATH
+        );
+        assert_eq!(
+            page.read(cx).effective_path_label(),
+            format!("当前生效：{}", saved.display()),
+            "生效路径不应随输入改变"
+        );
+        assert!(
+            visible(window, ERROR_ID) && !visible(window, EFFECTIVE_ID),
+            "校验失败时错误行取代「当前生效」行"
+        );
+    })));
+    steps.push(Step::Snapshot("missing"));
+    steps.push(click("点击禁用的保存", id(SAVE_ID)));
+    steps.push(settle_stable("保存按钮稳态", SAVE_ID));
+    steps.push(Step::ExpectState(Box::new(move |studio, _, cx| {
+        let page = settings_state(studio);
+        assert_eq!(
+            std::fs::read(settings_file()).ok(),
+            *before_read.borrow(),
+            "保存禁用时旧值不得被覆盖"
+        );
+        assert_eq!(page.read(cx).path_error(), Some("路径不存在"));
+    })));
+    scenario("settings-forge-cli-path-missing", steps)
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use forge_infra::forge_home::zshrc::{self, MARKER};
+
+    use super::*;
+
+    const TOGGLE_ID: &str = "settings-path-toggle";
+    const LINE_VALUE_ID: &str = "settings-path-line-value";
+    const COPY_ID: &str = "settings-path-line";
+    const PATH_KEY_ID: &str = "kv-key-将 Forge CLI 加入 PATH";
+
+    fn zshrc_path() -> PathBuf {
+        forge_ui::mcp_page::user_root().join(".zshrc")
+    }
+
+    fn path_settled(studio: &Studio, cx: &App) -> bool {
+        let page = settings_state(studio);
+        let page = page.read(cx);
+        page.path_enabled().is_some() && !page.path_busy()
+    }
+
+    /// 手抄行文案未注册 test_text：值列在场且与复制按钮同行，全文经剪贴板与截图取证。
+    fn expect_line_value(window: &Window) {
+        let value = window.find(ElementId::from(LINE_VALUE_ID)).bounds();
+        let copy = window.find(ElementId::from(COPY_ID)).bounds();
+        assert!(
+            copy.right() > value.right() && copy.bottom() <= value.bottom() + px(8.),
+            "手抄行复制按钮应在场且位于值列右侧同行：value={value:?} copy={copy:?}"
+        );
+    }
+
+    pub(super) fn toggle_scenario() -> Scenario {
+        let expected_line = zshrc::path_line(&catalog::forge_home());
+        let expected_clipboard = expected_line.clone();
+
+        let mut steps = viewport_steps();
+        steps.push(Step::Act {
+            describe: "准备空 ~/.zshrc（临时 HOME），回到自动探测默认态",
+            action: Box::new(|_, _, _| {
+                let _ = std::fs::remove_file(settings_file());
+                let path = zshrc_path();
+                std::fs::create_dir_all(path.parent().expect("HOME")).expect("创建临时 HOME");
+                std::fs::write(&path, b"").expect("写入空 ~/.zshrc");
+            }),
+        });
+        steps.extend(open_settings_from_sidebar());
+        steps.extend([
+            settle_when("开关读写返回", |studio, window, cx| {
+                visible(window, SAVE_ID) && path_settled(studio, cx)
+            }),
+            Step::ExpectState(Box::new(move |studio, window, cx| {
+                let page = settings_state(studio);
+                assert_eq!(
+                    page.read(cx).path_enabled(),
+                    Some(false),
+                    "空 ~/.zshrc 应为关闭"
+                );
+                assert_ne!(
+                    window.find(ElementId::from(TOGGLE_ID)).disabled(),
+                    Some(true),
+                    "开关不应处于禁用态"
+                );
+                let cli_key = bounds_of(window, CLI_KEY_ID);
+                let path_key = bounds_of(window, PATH_KEY_ID);
+                assert!(
+                    (cli_key.origin.x - path_key.origin.x).abs() <= px(0.5),
+                    "PATH 标签列应与 Forge CLI 标签列对齐"
+                );
+                assert!(
+                    path_key.origin.y > cli_key.origin.y,
+                    "开关行应在 Forge CLI 行之下"
+                );
+                expect_line_value(window);
+            })),
+            click("复制手抄行", id(COPY_ID)),
+            Step::ExpectState(Box::new(move |_, _, cx| {
+                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                    let degrade_requested = std::env::var_os("FORGE_VISUAL_CLIPBOARD_DEGRADE").is_some();
+                    assert!(
+                        degrade_requested,
+                        "settings-toggle: 剪贴板不可读；确认环境后设 FORGE_VISUAL_CLIPBOARD_DEGRADE=1 显式降级"
+                    );
+                    eprintln!("settings-toggle: 剪贴板不可读，FORGE_VISUAL_CLIPBOARD_DEGRADE 生效");
+                    return;
+                };
+                assert_eq!(text, expected_clipboard, "剪贴板应为手抄行");
+            })),
+            click("打开 PATH 开关", id(TOGGLE_ID)),
+            settle_when("开关写入完成", |studio, _, cx| {
+                let page = settings_state(studio).read(cx);
+                page.path_enabled() == Some(true) && !page.path_busy()
+            }),
+            Step::ExpectState(Box::new(move |_, window, _| {
+                let content = std::fs::read_to_string(zshrc_path()).expect("读取 ~/.zshrc");
+                assert!(
+                    content.contains(&expected_line),
+                    "开启后 ~/.zshrc 应含手抄行：{content:?}"
+                );
+                expect_line_value(window);
+            })),
+            Step::Snapshot("toggle-on"),
+            click("关闭 PATH 开关", id(TOGGLE_ID)),
+            settle_when("开关移除完成", |studio, _, cx| {
+                let page = settings_state(studio).read(cx);
+                page.path_enabled() == Some(false) && !page.path_busy()
+            }),
+            Step::ExpectState(Box::new(move |_, window, _| {
+                let content = std::fs::read_to_string(zshrc_path()).expect("读取 ~/.zshrc");
+                assert!(
+                    !content.contains(MARKER),
+                    "关闭后 ~/.zshrc 不应残留标记：{content:?}"
+                );
+                expect_line_value(window);
+            })),
+            Step::Snapshot("toggle-off-again"),
+        ]);
+        scenario("settings-forge-cli-path-toggle", steps)
+    }
+}
+
+pub(super) fn scenarios() -> Vec<Scenario> {
+    let mut all = vec![default_scenario(), missing_path_scenario()];
+    #[cfg(target_os = "macos")]
+    all.push(macos::toggle_scenario());
+    all
+}
