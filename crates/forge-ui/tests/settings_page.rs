@@ -14,7 +14,7 @@ use forge_infra::forge_home::settings::{self, StudioSettings};
 use forge_ui::Studio;
 use forge_ui::integration_page::IntegrationPage;
 use forge_ui::pages::project::tree_source::load_tree_rail;
-use forge_ui::pages::settings::SettingsPage;
+use forge_ui::pages::settings::{SettingsPage, linux_path_command, windows_path_command};
 use forge_ui::pages::{NavTarget, PageId};
 use forge_ui::studio_read::{list_projects, stderr_diag_sink};
 use gpui_kit::component::Root;
@@ -608,4 +608,20 @@ mod path_toggle {
             "失败不得创建 ~/.zshrc"
         );
     }
+}
+
+#[test]
+fn windows_path_command_quotes_setx_line_with_backslash_bin() {
+    assert_eq!(
+        windows_path_command(Path::new(r"C:\Users\dev\.forge")),
+        r#"setx PATH "%PATH%;C:\Users\dev\.forge\bin""#
+    );
+}
+
+#[test]
+fn linux_path_command_quotes_export_line() {
+    assert_eq!(
+        linux_path_command(Path::new("/home/dev/.forge")),
+        r#"export PATH="/home/dev/.forge/bin:$PATH""#
+    );
 }

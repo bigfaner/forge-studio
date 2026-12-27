@@ -259,15 +259,25 @@ fn path_line_value(cx: &App, command: &str) -> AnyElement {
     value.into_any_element()
 }
 
+#[must_use]
+pub fn windows_path_command(forge_root: &std::path::Path) -> String {
+    format!("setx PATH \"%PATH%;{}\\bin\"", forge_root.display())
+}
+
+#[must_use]
+pub fn linux_path_command(forge_root: &std::path::Path) -> String {
+    format!("export PATH=\"{}/bin:$PATH\"", forge_root.display())
+}
+
 #[cfg(not(target_os = "macos"))]
 fn path_line_text(forge_root: &std::path::Path) -> String {
     #[cfg(windows)]
     {
-        format!("setx PATH \"%PATH%;{}\\bin\"", forge_root.display())
+        windows_path_command(forge_root)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        format!("export PATH=\"{}/bin:$PATH\"", forge_root.display())
+        linux_path_command(forge_root)
     }
 }
 
