@@ -508,14 +508,14 @@ impl SingleActionItem {
 
 enum SingleUndo {
     Inverse(SingleActionContext, SingleActionItem),
-    Restore(capabilities::CustomUndo),
+    Snapshot(capabilities::SnapshotUndo),
 }
 
 impl SingleUndo {
     fn run(&self) -> Result<(), String> {
         match self {
             Self::Inverse(ctx, item) => execute_single_op(ctx, item).map(|_| ()),
-            Self::Restore(undo) => undo.restore().map_err(|err| err.to_string()),
+            Self::Snapshot(undo) => undo.restore().map_err(|err| err.to_string()),
         }
     }
 }
@@ -549,13 +549,39 @@ fn execute_with_undo(
             &item.key.name,
             change,
         )
-        .map(|undo| Some(SingleUndo::Restore(undo)))
+        .map(|undo| Some(SingleUndo::Snapshot(undo)))
+        .map_err(|err| err.to_string());
+    }
+    if let Some(kind) = snapshot_kind(&item) {
+        ctx.scope_root()?;
+        let env = ctx.asset_env();
+        return capabilities::apply_builtin_update(
+            &ctx.forge_home,
+            ctx.agent,
+            &env,
+            kind,
+            &item.key.name,
+            &mut |_, _| {},
+        )
+        .map(|undo| Some(SingleUndo::Snapshot(undo)))
         .map_err(|err| err.to_string());
     }
     execute_single_op(&ctx, &item)?;
     Ok(item
         .inverse()
         .map(|inverse| SingleUndo::Inverse(ctx, inverse)))
+}
+
+/// 内置技能与专家的旧版内容无法从当前正本重生成，更新只能靠落盘前快照撤销。
+fn snapshot_kind(item: &SingleActionItem) -> Option<CapabilityKind> {
+    if item.op != SingleOp::Update {
+        return None;
+    }
+    match item.key.kind {
+        IntegrationKind::Skill => Some(CapabilityKind::Skill),
+        IntegrationKind::Expert => Some(CapabilityKind::Expert),
+        IntegrationKind::Hook | IntegrationKind::Mcp => None,
+    }
 }
 
 fn single_action_result(
@@ -762,6 +788,18 @@ impl SingleActionContext {
                 .ok_or_else(|| "该项目没有工作目录根，操作未执行".to_owned()),
         }
     }
+
+    fn asset_env(&self) -> AssetEnv<'_> {
+        AssetEnv {
+            scope: self.scope,
+            home_root: &self.user_root,
+            project_root: self
+                .project_root
+                .as_deref()
+                .unwrap_or(self.user_root.as_path()),
+            now_utc: chrono::Utc::now(),
+        }
+    }
 }
 
 fn execute_single_op(
@@ -769,16 +807,7 @@ fn execute_single_op(
     item: &SingleActionItem,
 ) -> Result<Vec<(bool, String)>, String> {
     let scope_root = ctx.scope_root()?;
-    let project_root_ref = ctx
-        .project_root
-        .as_deref()
-        .unwrap_or(ctx.user_root.as_path());
-    let asset_env = AssetEnv {
-        scope: ctx.scope,
-        home_root: &ctx.user_root,
-        project_root: project_root_ref,
-        now_utc: chrono::Utc::now(),
-    };
+    let asset_env = ctx.asset_env();
     let mut lines = Vec::new();
     let mut emit = |stdout: bool, text: &str| {
         lines.push((stdout, text.to_owned()));
@@ -4040,6 +4069,95 @@ mod tests {
         assert!(mcp.summary.contains(&home.display().to_string()));
 
         old
+    }
+
+    #[gpui_kit::test]
+    fn builtin_update_offers_undo_that_restores_the_previous_files(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use std::time::Duration;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user = tempdir().expect("user");
+        let (name, _) = SKILLS[0];
+        let dir = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(user.path())
+            .join(name);
+        let old = "---\nname: previous\n---\nprevious body\n";
+        fs::create_dir_all(&dir).expect("旧技能目录");
+        fs::write(dir.join("SKILL.md"), old).expect("旧技能");
+        let (window, page) = open_test_integration_window(
+            cx,
+            None,
+            home.path(),
+            user.path(),
+            Agent::Codex.definition().identity.display_name,
+        );
+        // 扫描只按在场判定内置条目、不会给出「待更新」；这里把首行直接标成待更新来驱动更新动作。
+        let mark_stale = |cx: &mut App| {
+            page.update(cx, |page, cx| {
+                assert_eq!(page.all_rows[0].name, name);
+                page.all_rows[0].user.state = CellState::Status(EntryStatus::Stale);
+                page.table.update(cx, |table, cx| {
+                    table.delegate_mut().rows[0].user.state = CellState::Status(EntryStatus::Stale);
+                    table.refresh(cx);
+                });
+                cx.notify();
+            });
+        };
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            mark_stale(cx);
+            window.render_frame(cx);
+            window.click("integration-row-0-user-act", cx);
+        })
+        .expect("window");
+        cx.background_executor
+            .advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        let updated = fs::read_to_string(dir.join("SKILL.md")).expect("新技能");
+        assert_ne!(updated, old);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("integration-undo-btn").visible());
+            window.click("integration-undo-btn", cx);
+        })
+        .expect("window");
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(dir.join("SKILL.md")).expect("旧技能"),
+            old
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            mark_stale(cx);
+            window.render_frame(cx);
+            window.click("integration-row-0-user-act", cx);
+        })
+        .expect("window");
+        cx.background_executor.advance_clock(Duration::from_secs(6));
+        cx.background_executor
+            .advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("integration-undo-btn").is_none());
+        })
+        .expect("window");
+        assert_eq!(
+            fs::read_to_string(dir.join("SKILL.md")).expect("更新后未回滚"),
+            updated
+        );
     }
 
     #[gpui_kit::test]

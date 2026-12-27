@@ -502,31 +502,70 @@ impl InstalledContent {
     }
 }
 
-pub struct CustomUndo {
+/// 写入前的落点快照：落点内容与 `digests.json` 安装记录，撤销只在两者仍是写入后的样子时回滚。
+pub struct SnapshotUndo {
     target: CustomTarget,
     previous: InstalledContent,
+    previous_recorded: Option<String>,
     expected: Option<String>,
+    expected_recorded: Option<String>,
 }
 
-impl std::fmt::Debug for CustomUndo {
+impl std::fmt::Debug for SnapshotUndo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CustomUndo")
+        f.debug_struct("SnapshotUndo")
             .field("path", &self.target.path)
             .finish_non_exhaustive()
     }
 }
 
-impl CustomUndo {
+impl SnapshotUndo {
     pub fn restore(&self) -> Result<(), CapabilityError> {
         let current = self.target.read()?;
         if current.digest() != self.expected {
             return Err(CapabilityError::TargetChanged);
         }
-        self.target.replace(&current, &self.previous)
+        self.target.swap(
+            &current,
+            &self.previous,
+            self.expected_recorded.as_deref(),
+            self.previous_recorded.clone(),
+        )
     }
 }
 
 impl CustomTarget {
+    fn at(
+        forge_home: &Path,
+        agent: Agent,
+        scope: Scope,
+        root: &Path,
+        kind: CapabilityKind,
+        name: &str,
+    ) -> Self {
+        let definition = agent.definition();
+        let path = match kind {
+            CapabilityKind::Skill => definition
+                .install
+                .layout(scope)
+                .skill_dir
+                .resolve(root)
+                .join(name),
+            CapabilityKind::Expert => {
+                crate::expert_file(definition, &agents_dir(definition, scope, root), name)
+            }
+        };
+        Self {
+            forge_home: forge_home.to_owned(),
+            agent,
+            scope,
+            root: root.to_owned(),
+            kind,
+            name: name.to_owned(),
+            path,
+        }
+    }
+
     fn read(&self) -> Result<InstalledContent, CapabilityError> {
         let relative = self
             .path
@@ -557,6 +596,17 @@ impl CustomTarget {
             }
             CapabilityKind::Expert => Ok(InstalledContent::Expert(fs::read_to_string(&self.path)?)),
         }
+    }
+
+    fn recorded(&self) -> Option<String> {
+        let (file, _) = digests::load(&capabilities_root(&self.forge_home).ok()?);
+        file.lookup(
+            self.kind,
+            &self.name,
+            self.agent,
+            self.scope,
+            &project_digest_key(&self.root),
+        )
     }
 
     fn replacement(&self, change: CustomChange) -> Result<InstalledContent, CapabilityError> {
@@ -607,26 +657,32 @@ impl CustomTarget {
         Ok(())
     }
 
+    /// 安装记录仍与 `from` 一致时，把落点换成 `to` 并记下 `to` 的摘要。
     fn replace(
         &self,
         from: &InstalledContent,
         to: &InstalledContent,
     ) -> Result<(), CapabilityError> {
+        self.swap(from, to, from.digest().as_deref(), to.digest())
+    }
+
+    /// 安装记录仍是 `expected_recorded` 时，把落点从 `from` 换成 `to`、记录改为 `recorded`。
+    fn swap(
+        &self,
+        from: &InstalledContent,
+        to: &InstalledContent,
+        expected_recorded: Option<&str>,
+        recorded: Option<String>,
+    ) -> Result<(), CapabilityError> {
         let cap_root = capabilities_root(&self.forge_home)?;
         let (mut file, warnings) = digests::load(&cap_root);
         let project = project_digest_key(&self.root);
-        if !warnings.is_empty()
-            || file.lookup(self.kind, &self.name, self.agent, self.scope, &project) != from.digest()
-        {
+        let current_recorded = file.lookup(self.kind, &self.name, self.agent, self.scope, &project);
+        if !warnings.is_empty() || current_recorded.as_deref() != expected_recorded {
             return Err(CapabilityError::TargetChanged);
         }
         file.set(
-            self.kind,
-            &self.name,
-            self.agent,
-            self.scope,
-            &project,
-            to.digest(),
+            self.kind, &self.name, self.agent, self.scope, &project, recorded,
         );
         self.write(from, to)?;
         if let Err(err) = digests::store(&cap_root, &file) {
@@ -636,6 +692,23 @@ impl CustomTarget {
             return Err(err);
         }
         Ok(())
+    }
+
+    /// 写入已落盘：读回新内容与安装记录，与写入前的快照组成撤销句柄。
+    fn undo_after_write(
+        self,
+        previous: InstalledContent,
+        previous_recorded: Option<String>,
+    ) -> Result<SnapshotUndo, CapabilityError> {
+        let expected = self.read()?.digest();
+        let expected_recorded = self.recorded();
+        Ok(SnapshotUndo {
+            target: self,
+            previous,
+            previous_recorded,
+            expected,
+            expected_recorded,
+        })
     }
 }
 
@@ -647,43 +720,50 @@ pub fn apply_custom_change(
     kind: CapabilityKind,
     name: &str,
     change: CustomChange,
-) -> Result<CustomUndo, CapabilityError> {
+) -> Result<SnapshotUndo, CapabilityError> {
     validate_name(name)?;
     check_component(name)?;
     check_duplicates(name)?;
-    let definition = agent.definition();
-    let path = match kind {
-        CapabilityKind::Skill => definition
-            .install
-            .layout(scope)
-            .skill_dir
-            .resolve(root)
-            .join(name),
-        CapabilityKind::Expert => {
-            crate::expert_file(definition, &agents_dir(definition, scope, root), name)
-        }
-    };
-    let target = CustomTarget {
-        forge_home: forge_home.to_owned(),
-        agent,
-        scope,
-        root: root.to_owned(),
-        kind,
-        name: name.to_owned(),
-        path,
-    };
+    let target = CustomTarget::at(forge_home, agent, scope, root, kind, name);
     let previous = target.read()?;
     if matches!(previous, InstalledContent::Absent) != (change == CustomChange::Install) {
         return Err(CapabilityError::TargetChanged);
     }
     let next = target.replacement(change)?;
-    let expected = next.digest();
+    let previous_recorded = target.recorded();
     target.replace(&previous, &next)?;
-    Ok(CustomUndo {
-        target,
-        previous,
-        expected,
-    })
+    target.undo_after_write(previous, previous_recorded)
+}
+
+/// 内置条目更新：落盘前快照目标内容，按当前内置正本重写后读回，撤销恢复旧内容与安装记录。
+pub fn apply_builtin_update(
+    forge_home: &Path,
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    kind: CapabilityKind,
+    name: &str,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<SnapshotUndo, CapabilityError> {
+    check_component(name)?;
+    let root = match env.scope {
+        Scope::User => env.home_root,
+        Scope::Project => env.project_root,
+    };
+    let target = CustomTarget::at(forge_home, agent, env.scope, root, kind, name);
+    let previous = target.read()?;
+    if matches!(previous, InstalledContent::Absent) {
+        return Err(CapabilityError::TargetChanged);
+    }
+    let previous_recorded = target.recorded();
+    match kind {
+        CapabilityKind::Skill => {
+            install_skill(agent, env, &SkillRef::Builtin { name }, emit)?;
+        }
+        CapabilityKind::Expert => {
+            install_expert(agent, env, &ExpertRef::Builtin { name }, emit)?;
+        }
+    }
+    target.undo_after_write(previous, previous_recorded)
 }
 
 pub fn install_custom_skill(
@@ -1053,6 +1133,155 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn builtin_skill_update_snapshots_previous_tree_and_restores_it_on_undo() {
+        let home = tempdir().expect("home");
+        let user = tempdir().expect("user");
+        let agent = Agent::Codex;
+        let (name, source) = crate::SKILLS[0];
+        let env = AssetEnv {
+            scope: Scope::User,
+            home_root: user.path(),
+            project_root: user.path(),
+            now_utc: chrono::Utc::now(),
+        };
+        let dir = agent
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(user.path())
+            .join(name);
+        let old = "---\nname: previous\n---\nprevious body\n";
+        fs::create_dir_all(dir.join("notes")).expect("旧技能目录");
+        fs::write(dir.join("SKILL.md"), old).expect("旧技能");
+        fs::write(dir.join("notes").join("keep.txt"), "keep").expect("非托管文件");
+
+        let undo = apply_builtin_update(
+            home.path(),
+            agent,
+            &env,
+            CapabilityKind::Skill,
+            name,
+            &mut |_, _| {},
+        )
+        .expect("update");
+        let rendered =
+            crate::render::render_skill_files(agent.definition(), source).expect("render");
+        assert_eq!(
+            fs::read_to_string(dir.join("SKILL.md")).expect("新技能"),
+            rendered[Path::new("SKILL.md")]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("notes").join("keep.txt")).expect("补回非托管文件"),
+            "keep"
+        );
+        assert_eq!(
+            recorded_digest(
+                home.path(),
+                CapabilityKind::Skill,
+                name,
+                agent,
+                Scope::User,
+                user.path()
+            ),
+            None
+        );
+
+        undo.restore().expect("restore");
+        let mut files = BTreeMap::new();
+        collect_tree(&dir, Path::new(""), &mut files).expect("旧树");
+        assert_eq!(
+            files.keys().cloned().collect::<Vec<_>>(),
+            vec![PathBuf::from("SKILL.md"), PathBuf::from("notes/keep.txt")]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("SKILL.md")).expect("旧技能"),
+            old
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("notes").join("keep.txt")).expect("旧附注"),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn builtin_expert_update_undo_restores_previous_file_and_digest_record() {
+        let home = tempdir().expect("home");
+        let user = tempdir().expect("user");
+        let agent = Agent::Codex;
+        let (name, _) = crate::EXPERTS[0];
+        let env = AssetEnv {
+            scope: Scope::User,
+            home_root: user.path(),
+            project_root: user.path(),
+            now_utc: chrono::Utc::now(),
+        };
+        let path = CustomTarget::at(
+            home.path(),
+            agent,
+            Scope::User,
+            user.path(),
+            CapabilityKind::Expert,
+            name,
+        )
+        .path;
+        fs::create_dir_all(path.parent().expect("父目录")).expect("专家目录");
+        let old = format!("previous expert\n{}", crate::marker_for(agent.definition()));
+        fs::write(&path, &old).expect("旧版托管专家");
+        record_agent_digest(
+            home.path(),
+            CapabilityKind::Expert,
+            name,
+            agent,
+            Scope::User,
+            &project_digest_key(user.path()),
+            "sha256:previous",
+        )
+        .expect("记录");
+        let recorded = || {
+            recorded_digest(
+                home.path(),
+                CapabilityKind::Expert,
+                name,
+                agent,
+                Scope::User,
+                user.path(),
+            )
+        };
+        let update = || {
+            apply_builtin_update(
+                home.path(),
+                agent,
+                &env,
+                CapabilityKind::Expert,
+                name,
+                &mut |_, _| {},
+            )
+            .expect("update")
+        };
+
+        let undo = update();
+        let updated = fs::read(&path).expect("新专家");
+        assert_ne!(String::from_utf8_lossy(&updated), old);
+        assert_eq!(recorded().as_deref(), Some("sha256:previous"));
+
+        undo.restore().expect("restore");
+        assert_eq!(fs::read_to_string(&path).expect("旧专家"), old);
+        assert_eq!(recorded().as_deref(), Some("sha256:previous"));
+
+        let undo = update();
+        fs::write(&path, "manual edit").expect("手改");
+        assert!(matches!(
+            undo.restore(),
+            Err(CapabilityError::TargetChanged)
+        ));
+        assert_eq!(
+            fs::read_to_string(&path).expect("手改不被覆盖"),
+            "manual edit"
+        );
+    }
 
     #[test]
     fn undo_preserves_other_scopes_and_rejects_later_file_or_digest_changes() {
