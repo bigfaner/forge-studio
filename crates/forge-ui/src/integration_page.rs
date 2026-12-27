@@ -18,6 +18,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
@@ -185,7 +186,7 @@ impl RunOutcome {
             });
         let failure = self.error.as_deref();
         let copy = catalog::ToastCopy {
-            capability: "全部技能与专家",
+            capability: "全部托管项",
             agent,
             scope,
             project_name: target_name,
@@ -1433,6 +1434,33 @@ impl AdoptDialogState {
     }
 }
 
+fn overall_item_count(agent: Agent, custom: usize) -> usize {
+    SKILLS.len() + EXPERTS.len() + custom + agent.definition().hook.install.entries.len() + 1
+}
+
+fn overall_paths(agent: Agent, scope: Scope, root: &Path) -> String {
+    let layout = agent.definition().install.layout(scope);
+    let skills = layout.skill_dir.resolve(root);
+    let experts = layout.agents_dir.resolve(root);
+    if skills.parent() == experts.parent() {
+        return skills.parent().unwrap_or(root).display().to_string();
+    }
+    format!("技能 {} · 专家 {}", skills.display(), experts.display())
+}
+
+fn overall_blocks(agents: &BTreeSet<usize>, scope: Scope, root: &Path) -> String {
+    let files: Vec<_> = agents
+        .iter()
+        .filter_map(|&ix| AGENTS[ix].definition().install.layout(scope).agents_md)
+        .map(|path| path.resolve(root).display().to_string())
+        .collect();
+    if files.is_empty() {
+        "此选择不涉及指令托管块".to_owned()
+    } else {
+        format!("指令托管块 · {}", files.join("、"))
+    }
+}
+
 pub struct IntegrationPage {
     state: IntegrationState,
     env: Option<IntegrationPageEnv>,
@@ -1446,6 +1474,8 @@ pub struct IntegrationPage {
     search_query: String,
     selected_keys: BTreeSet<RowKey>,
     batch_scope: Scope,
+    overall_agents: BTreeSet<usize>,
+    enabled_custom_count: Option<usize>,
     failed_batch: Option<Arc<BatchFailures>>,
     table: Entity<TableState<IntegrationDelegate>>,
     projects: Vec<crate::project_list::ProjectRow>,
@@ -1592,6 +1622,8 @@ fn build_page(
             search_query: String::new(),
             selected_keys: BTreeSet::new(),
             batch_scope: Scope::User,
+            overall_agents: BTreeSet::new(),
+            enabled_custom_count: None,
             failed_batch: None,
             table,
             projects,
@@ -1787,7 +1819,7 @@ impl IntegrationPage {
         let env = self.env.clone();
         let project_root = self.project_root.clone();
         cx.spawn(async move |page, cx| {
-            let (env, snapshot) = cx
+            let (env, snapshot, enabled_custom_count) = cx
                 .background_spawn(async move {
                     let env = env.unwrap_or_else(IntegrationPageEnv::system);
                     let rows = catalog::scan_integration_with_exe(
@@ -1797,7 +1829,11 @@ impl IntegrationPage {
                         project_root.as_deref(),
                         env.exe.as_deref(),
                     );
-                    (env, rows)
+                    let count = capabilities::list(&env.forge_home)
+                        .ok()
+                        .filter(|list| list.reports.is_empty())
+                        .map(|list| list.entries.iter().filter(|entry| entry.enabled).count());
+                    (env, rows, count)
                 })
                 .await;
             let _ = page.update(cx, |page, cx| {
@@ -1806,6 +1842,7 @@ impl IntegrationPage {
                 }
                 page.env = Some(env);
                 page.scanning = false;
+                page.enabled_custom_count = enabled_custom_count;
                 page.all_rows = snapshot.rows;
                 page.custom_error = snapshot.custom_error;
                 page.apply_filters(cx);
@@ -2289,7 +2326,11 @@ impl IntegrationPage {
             Scope::Project => self
                 .project_row(pick.project_key.as_deref())
                 .map(|row| PathBuf::from(row.path))
-                .or_else(|| self.project_root.clone())
+                .or_else(|| {
+                    (self.project_key == pick.project_key)
+                        .then(|| self.project_root.clone())
+                        .flatten()
+                })
                 .filter(|root| !root.as_os_str().is_empty()),
         }
     }
@@ -2306,18 +2347,223 @@ impl IntegrationPage {
         }
     }
 
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "对话框闭包按渲染序装配：落点单选、项目下拉、落点路径列表同屏一体"
-    )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "对话框闭包按渲染序装配：落点单选、项目下拉、落点路径与标题一体成形"
-    )]
+    fn select_overall_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if let Some(pick) = &mut self.state.target {
+            pick.scope = scope;
+            cx.notify();
+        }
+    }
+
+    fn overall_scope(
+        &self,
+        pick: &catalog::InstallTargetPick,
+        page: &WeakEntity<Self>,
+    ) -> AnyElement {
+        let project = self
+            .project_row(pick.project_key.as_deref())
+            .map(|row| row.title)
+            .or_else(|| self.project_name.clone());
+        let available = self.project_root.is_some() || !self.projects.is_empty();
+        let label = project.map_or_else(
+            || "项目（未选择）".to_owned(),
+            |title| format!("项目 {title}"),
+        );
+        let options = [
+            ("scope-choice-user", Scope::User, "用户目录".to_owned()),
+            ("scope-choice-project", Scope::Project, label),
+        ];
+        h_flex()
+            .id("scope-choice-row")
+            .test_support()
+            .items_center()
+            .gap_3()
+            .children(options.into_iter().map(|(id, scope, label)| {
+                let page = page.clone();
+                Radio::new(id)
+                    .label(label)
+                    .checked(pick.scope == scope)
+                    .disabled(scope == Scope::Project && !available)
+                    .on_click(move |_, window, cx| {
+                        let _ = page.update(cx, |page, cx| page.select_overall_scope(scope, cx));
+                        window.refresh();
+                    })
+            }))
+            .into_any_element()
+    }
+
+    fn overall_agent_row(
+        &self,
+        ix: usize,
+        scope: Scope,
+        root: &Path,
+        page: WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let agent = AGENTS[ix];
+        let identity = agent.definition().identity;
+        let label = self.enabled_custom_count.map_or_else(
+            || "条数未知".to_owned(),
+            |count| format!("预计 {} 条", overall_item_count(agent, count)),
+        );
+        let paths = overall_paths(agent, scope, root);
+        let tip = paths.clone();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Checkbox::new(SharedString::from(format!(
+                            "overall-agent-{}",
+                            identity.cli_name
+                        )))
+                        .label(identity.display_name)
+                        .checked(self.overall_agents.contains(&ix))
+                        .on_click(move |checked, window, cx| {
+                            let _ = page.update(cx, |page, cx| {
+                                if *checked {
+                                    page.overall_agents.insert(ix);
+                                } else {
+                                    page.overall_agents.remove(&ix);
+                                }
+                                cx.notify();
+                            });
+                            window.refresh();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(label),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "overall-paths-{}",
+                        identity.cli_name
+                    )))
+                    .test_support()
+                    .test_text(paths.clone())
+                    .text_size(px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(paths)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn overall_body(
+        &self,
+        pick: &catalog::InstallTargetPick,
+        page: &WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let root = self.install_root(pick);
+        let mut body = v_flex().p_4().gap_3().child(self.overall_scope(pick, page));
+        if pick.scope == Scope::Project && !self.projects.is_empty() {
+            body = body.child(widgets::project_select(
+                &self.project_select,
+                "integration-project-select",
+            ));
+        }
+        if self.scanning {
+            return body
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Spinner::new().small())
+                        .child("正在读取托管项…"),
+                )
+                .into_any_element();
+        }
+        if self.env.as_ref().is_none_or(|env| env.exe.is_none()) {
+            return body
+                .child(widgets::warning_alert(
+                    "overall-no-exe",
+                    "未找到 forge 可执行文件，无法执行操作",
+                ))
+                .into_any_element();
+        }
+        let Some(root) = root else {
+            return body
+                .child(widgets::warning_alert(
+                    "integration-no-project-root",
+                    "请先选择有工作目录的项目，或改选用户目录",
+                ))
+                .into_any_element();
+        };
+        let Some(custom) = self.enabled_custom_count else {
+            return body
+                .child(widgets::warning_alert(
+                    "overall-read-error",
+                    "无法读取自定义条目，请检查后重试",
+                ))
+                .into_any_element();
+        };
+        let total: usize = self
+            .overall_agents
+            .iter()
+            .map(|&ix| overall_item_count(AGENTS[ix], custom))
+            .sum();
+        let count = format!("预计影响 {total} 条");
+        let blocks = overall_blocks(&self.overall_agents, pick.scope, &root);
+        if self.overall_agents.iter().any(|&ix| {
+            let dir = AGENTS[ix].definition().install.layout(pick.scope).skill_dir;
+            AGENTS.iter().any(|agent| {
+                *agent != AGENTS[ix]
+                    && agent.definition().install.layout(pick.scope).skill_dir == dir
+            })
+        }) {
+            body = body.child(widgets::warning_alert(
+                "overall-shared-skills",
+                "部分技能目录由多个 Agent 共用。操作会影响共用目录的所有 Agent，条数按所选 Agent 分别统计。",
+            ));
+        }
+        body.child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child("选择 Agent")
+                .child(
+                    div()
+                        .id("overall-total")
+                        .test_support()
+                        .test_text(count.clone())
+                        .child(count),
+                ),
+        )
+        .children(
+            (0..AGENTS.len())
+                .map(|ix| self.overall_agent_row(ix, pick.scope, &root, page.clone(), cx)),
+        )
+        .child(
+            div()
+                .id("overall-blocks")
+                .test_support()
+                .test_text(blocks.clone())
+                .text_size(px(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child(blocks),
+        )
+        .into_any_element()
+    }
+
     fn open_confirm(&mut self, action: RunAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.busy {
+        if self.state.busy || self.state.pending.is_some() {
             return;
         }
+        self.overall_agents = self.selected_agent_ix().into_iter().collect();
+        let index = self
+            .projects
+            .iter()
+            .position(|row| Some(&row.key) == self.project_key.as_ref())
+            .map(IndexPath::new);
+        self.project_select.update(cx, |select, cx| {
+            select.set_selected_index(index, window, cx);
+        });
         let pick = catalog::InstallTargetPick {
             scope: Scope::User,
             project_key: self.project_key.clone(),
@@ -2329,136 +2575,59 @@ impl IntegrationPage {
             .apply(IntegrationEvent::SetTarget(pick));
         cx.notify();
         let page = cx.entity().downgrade();
-        let uninstall = action == RunAction::Uninstall;
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let Some(page_entity) = page.upgrade() else {
-                return dialog.w(px(660.)).title("").child(v_flex());
+            let Some(entity) = page.upgrade() else {
+                return dialog;
             };
-            let page_read = page_entity.read(cx);
-            let display = page_read.state.selected_agent.clone().unwrap_or_default();
-            let agent = page_read
-                .state
-                .selected_agent
-                .as_deref()
-                .and_then(agent_definition);
-            let count = agent.map_or(0, |_| SKILLS.len() + EXPERTS.len());
-            let Some(pick) = page_read.state.target.clone() else {
-                return dialog.w(px(660.)).title("").child(v_flex());
+            let current = entity.read(cx);
+            let Some(pick) = current.state.target.as_ref() else {
+                return dialog;
             };
-            let has_project = page_read
-                .project_root
-                .as_deref()
-                .is_some_and(|root| !root.as_os_str().is_empty());
-            let root = page_read.install_root(&pick);
-            let project_name = page_read.install_project_name(&pick);
-            let ok_label = if uninstall {
-                format!("执行卸载 ({count})")
-            } else {
-                format!("执行安装 ({count})")
-            };
-            let ok_id = if uninstall {
+            let count = current.overall_agents.len();
+            let title = format!("{}全部托管项", action.label());
+            let ok_id = if action == RunAction::Uninstall {
                 "confirm-uninstall"
             } else {
                 "confirm-install"
             };
-            let busy_note = if uninstall {
-                "将从所选落点移除全部 Forge 托管的技能与专家档案，外部自建内容不受影响。"
-            } else {
-                "将把全部 Forge 托管的技能与专家写入所选落点，外部自建内容不受影响。"
-            };
-            let title = match pick.scope {
-                Scope::Project => format!(
-                    "将 全部技能与专家 安装到项目 {}，供 {display} 使用",
-                    project_name.unwrap_or_default()
-                ),
-                Scope::User => {
-                    format!("将 全部技能与专家 安装到用户目录，供 {display} 在所有项目使用")
-                }
-            };
-            let scope_choice = match pick.scope {
-                Scope::Project => widgets::ScopeChoice::Project,
-                Scope::User => widgets::ScopeChoice::User,
-            };
-            let agent_ix = page_read.selected_agent_ix();
-            let mut body = v_flex().p_4().gap_2();
-            body = body.child(div().text_size(px(12.)).child(busy_note));
-            body = body.child(widgets::scope_choice_row(cx, scope_choice, has_project, {
-                let page = page.clone();
-                move |choice: widgets::ScopeChoice, _: &mut Window, cx: &mut App| {
-                    page.update(cx, |page, cx| {
-                        if let Some(pick) = &mut page.state.target {
-                            pick.scope = match choice {
-                                widgets::ScopeChoice::Project => Scope::Project,
-                                widgets::ScopeChoice::User => Scope::User,
-                            };
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }));
-            if scope_choice == widgets::ScopeChoice::Project {
-                body = body.child(widgets::project_select(
-                    &page_read.project_select.clone(),
-                    "integration-project-select",
-                ));
-                if root.is_none() {
-                    // 夹具/登记项目无根：项目级安装 fail-closed，绝不回落 cwd。
-                    body = body.child(widgets::warning_alert(
-                        "integration-no-project-root",
-                        "该项目没有工作目录根：请先为项目绑定工作目录，或改选用户级",
-                    ));
-                }
-            }
-            let rows: Vec<(String, PathBuf)> = match agent_ix.zip(root.as_ref()) {
-                Some((ix, root)) => vec![
-                    (
-                        format!("{display} 技能"),
-                        catalog::install_target_path(CapabilityKind::Skill, ix, pick.scope, root),
-                    ),
-                    (
-                        format!("{display} 专家"),
-                        catalog::install_target_path(CapabilityKind::Expert, ix, pick.scope, root),
-                    ),
-                ],
-                None => Vec::new(),
-            };
-            body = body.child(widgets::target_path_rows(cx, "integration-targets", &rows));
-            let ok_enabled = pick.scope == Scope::User || root.is_some();
-            let page_ok = page.clone();
+            let enabled = current.can_run_overall(pick);
+            let confirm = page.clone();
+            let enter = page.clone();
+            let cancel = page.clone();
             dialog
                 .w(px(660.))
-                .title(title)
-                .child(body)
+                .title(
+                    div()
+                        .id("overall-title")
+                        .test_support()
+                        .test_text(title.clone())
+                        .child(title),
+                )
+                .child(current.overall_body(pick, &page, cx))
                 .footer(widgets::dialog_footer_buttons(
                     "dialog-cancel",
                     ok_id,
-                    ok_label,
-                    move |button| button.primary().disabled(!ok_enabled),
-                    move |_, window, cx| {
-                        page_ok
-                            .update(cx, |page, cx| {
-                                page.begin_run(agent_ix, uninstall, window, cx);
-                            })
-                            .ok();
+                    format!("执行{} ({count})", action.label()),
+                    move |button| {
+                        if action == RunAction::Uninstall {
+                            button.danger().disabled(!enabled)
+                        } else {
+                            button.primary().disabled(!enabled)
+                        }
+                    },
+                    move |_, _, cx| {
+                        let _ = confirm.update(cx, |page, cx| page.begin_run(action, cx));
                     },
                 ))
-                .on_ok({
-                    let page = page.clone();
-                    move |_, window, cx| {
-                        page.update(cx, |page, cx| {
-                            page.begin_run(agent_ix, uninstall, window, cx);
-                        })
-                        .ok();
-                        true
-                    }
+                .on_ok(move |_, _, cx| {
+                    enabled
+                        && enter
+                            .update(cx, |page, cx| page.begin_run(action, cx))
+                            .unwrap_or(false)
                 })
-                .on_cancel({
-                    let page = page.clone();
-                    move |_, _, cx| {
-                        let _ = page.update(cx, IntegrationPage::cancel_confirm);
-                        true
-                    }
+                .on_cancel(move |_, _, cx| {
+                    let _ = cancel.update(cx, IntegrationPage::cancel_confirm);
+                    true
                 })
         });
     }
@@ -2763,65 +2932,69 @@ impl IntegrationPage {
         .detach();
     }
 
-    fn begin_run(
-        &mut self,
-        agent_ix: Option<usize>,
-        uninstall: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(agent_ix) = agent_ix else {
-            return;
-        };
-        let Some(pick) = self.state.target.clone() else {
-            return;
-        };
-        let scope = pick.scope;
-        let target_key = pick.project_key.clone();
-        let target_name = self.install_project_name(&pick);
-        let Some(root) = self.install_root(&pick) else {
-            // fail-closed：项目无根不落任何写径。
-            window.push_notification(
-                Notification::error("该项目没有工作目录根，项目级安装未执行"),
-                cx,
-            );
-            return;
-        };
-        self.state = self
+    fn can_run_overall(&self, pick: &catalog::InstallTargetPick) -> bool {
+        !self.state.busy
+            && !self.scanning
+            && !self.overall_agents.is_empty()
+            && self.enabled_custom_count.is_some()
+            && self.env.as_ref().is_some_and(|env| env.exe.is_some())
+            && self.install_root(pick).is_some()
+    }
+
+    fn begin_run(&mut self, action: RunAction, cx: &mut Context<Self>) -> bool {
+        let Some(pick) = self
             .state
+            .target
             .clone()
-            .apply(IntegrationEvent::BeginRun(RunAction::of(uninstall)));
-        cx.notify();
-        let Some(env) = self.env.clone() else {
-            return;
+            .filter(|pick| self.state.pending == Some(action) && self.can_run_overall(pick))
+        else {
+            return false;
         };
+        let (Some(root), Some(env)) = (self.install_root(&pick), self.env.clone()) else {
+            return false;
+        };
+        let agents = std::mem::take(&mut self.overall_agents);
+        let scope = pick.scope;
+        let target_name = self.install_project_name(&pick);
+        self.state = self.state.clone().apply(IntegrationEvent::BeginRun(action));
+        cx.notify();
         let studio = self.studio.clone();
         let current_key = self.project_key.clone();
         cx.spawn(async move |page, cx| {
-            let outcome = cx
-                .background_spawn(async move { env.run_overall(agent_ix, uninstall, scope, &root) })
+            let outcomes = cx
+                .background_spawn(async move {
+                    agents
+                        .into_iter()
+                        .map(|ix| {
+                            (
+                                ix,
+                                env.run_overall(ix, action == RunAction::Uninstall, scope, &root),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
-                Self::push_run_toasts(
-                    agent_ix,
-                    scope,
-                    target_key.clone(),
-                    target_name.as_deref(),
-                    current_key.as_deref(),
-                    studio.clone(),
-                    &outcome,
-                    window,
-                    cx,
-                );
+                for (ix, outcome) in outcomes {
+                    Self::push_run_toasts(
+                        ix,
+                        scope,
+                        pick.project_key.clone(),
+                        target_name.as_deref(),
+                        current_key.as_deref(),
+                        studio.clone(),
+                        &outcome,
+                        window,
+                        cx,
+                    );
+                }
+                page.state.busy = false;
                 page.spawn_rescan(cx);
-                page.state = page
-                    .state
-                    .clone()
-                    .apply(IntegrationEvent::FinishRun(outcome));
                 cx.notify();
             });
         })
         .detach();
+        true
     }
 
     /// 写径回流：该 Agent 恰一条 toast（挂窗口不挂页面），失败不影响其余 Agent。
@@ -2885,7 +3058,7 @@ impl IntegrationPage {
                     .primary()
                     .small()
                     .label("整体安装")
-                    .disabled(!self.state.install_enabled(forge_found) || self.scanning)
+                    .disabled(!self.state.install_enabled(forge_found || self.scanning))
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_confirm(RunAction::Install, window, cx);
                     })),
@@ -2895,7 +3068,7 @@ impl IntegrationPage {
                     .outline()
                     .small()
                     .label("整体卸载")
-                    .disabled(!self.state.uninstall_enabled() || self.scanning)
+                    .disabled(!self.state.uninstall_enabled())
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_confirm(RunAction::Uninstall, window, cx);
                     })),
@@ -3154,6 +3327,36 @@ mod tests {
             .apply(IntegrationEvent::SelectAgent(Some("B".into())))
             .apply(IntegrationEvent::SelectAgent(None));
         assert_eq!(state.selected_agent, None);
+    }
+
+    #[test]
+    fn overall_blocks_follow_the_selected_layout_and_scope() {
+        let root = tempdir().expect("target");
+        for (ix, agent) in AGENTS.iter().enumerate() {
+            for scope in [Scope::User, Scope::Project] {
+                let layout = agent.definition().install.layout(scope);
+                let blocks = overall_blocks(&BTreeSet::from([ix]), scope, root.path());
+                match layout.agents_md {
+                    Some(file) => assert_eq!(
+                        blocks,
+                        format!("指令托管块 · {}", file.resolve(root.path()).display())
+                    ),
+                    None => assert_eq!(blocks, "此选择不涉及指令托管块"),
+                }
+                let paths = overall_paths(*agent, scope, root.path());
+                for dir in [layout.skill_dir, layout.agents_dir] {
+                    assert!(
+                        paths.contains(
+                            &dir.resolve(root.path())
+                                .parent()
+                                .expect("parent")
+                                .display()
+                                .to_string()
+                        )
+                    );
+                }
+            }
+        }
     }
 
     #[test]

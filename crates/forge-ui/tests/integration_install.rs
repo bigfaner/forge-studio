@@ -730,6 +730,89 @@ fn batch_and_retry_keep_original_project_when_the_active_view_changes(cx: &mut T
     assert_eq!(fs::read_dir(app.user.path()).expect("user").count(), 0);
 }
 
+#[gpui_kit::test]
+fn overall_dialog_counts_checked_agents_and_writes_only_their_targets(cx: &mut TestAppContext) {
+    let app = Actions::seeded(cx, |home, _, _| {
+        capabilities::create_skill(home, "enabled-item").expect("skill");
+        capabilities::create_skill(home, "disabled-item").expect("skill");
+        capabilities::set_enabled(home, CapabilityKind::Skill, "disabled-item", false)
+            .expect("disable");
+    });
+    app.click(cx, "install-to-agent");
+    assert_eq!(app.text(cx, "overall-title"), "安装全部托管项");
+    app.update(cx, |window, _| {
+        assert_eq!(window.find("confirm-install").label(), Some("执行安装 (1)"));
+        assert_eq!(window.find("scope-choice-user").label(), Some("用户目录"));
+        assert_eq!(
+            window.find("scope-choice-project").label(),
+            Some("项目 演示项目")
+        );
+    });
+    app.click(cx, "overall-agent-codex");
+    app.update(cx, |window, _| {
+        let confirm = window.find("confirm-install");
+        assert_eq!(confirm.label(), Some("执行安装 (0)"));
+        assert_eq!(confirm.disabled(), Some(true));
+    });
+    app.click(cx, "overall-agent-claude");
+    assert!(app.text(cx, "overall-blocks").contains("CLAUDE.md"));
+    app.click(cx, "overall-agent-claude");
+    app.click(cx, "overall-agent-agy");
+    app.click(cx, "overall-agent-codex");
+    let selected = [Agent::Antigravity, Agent::Codex];
+    let summary = app.text(cx, "overall-blocks");
+    assert!(!summary.contains("CLAUDE.md"));
+    let mut total = 0;
+    for agent in selected {
+        let def = agent.definition();
+        let layout = def.install.user;
+        let count = SKILLS.len() + EXPERTS.len() + 1 + def.hook.install.entries.len() + 1;
+        total += count;
+        assert!(
+            summary.contains(
+                &layout
+                    .agents_md
+                    .expect("managed block")
+                    .resolve(app.user.path())
+                    .display()
+                    .to_string()
+            )
+        );
+    }
+    assert_eq!(
+        app.text(cx, "overall-total"),
+        format!("预计影响 {total} 条")
+    );
+    app.update(cx, |w, _| {
+        assert_eq!(w.find("confirm-install").label(), Some("执行安装 (2)"));
+    });
+    app.click(cx, "confirm-install");
+    assert_eq!(app.update(cx, |w, cx| w.notifications(cx).len()), 2);
+    for agent in selected {
+        assert!(skill_file(agent, app.user.path(), "enabled-item").is_file());
+        assert!(!skill_file(agent, app.user.path(), "disabled-item").exists());
+    }
+    assert!(!skill_file(Agent::ClaudeCode, app.user.path(), "enabled-item").exists());
+    app.click(cx, "uninstall-from-agent");
+    assert_eq!(app.text(cx, "overall-title"), "卸载全部托管项");
+    app.update(cx, |w, _| {
+        assert_eq!(w.find("confirm-uninstall").label(), Some("执行卸载 (1)"));
+    });
+    app.click(cx, "scope-choice-project");
+    assert!(!app.text(cx, "overall-blocks").contains("AGENTS.md"));
+    assert!(app.present(cx, "overall-shared-skills"));
+    assert!(
+        app.text(cx, "overall-paths-codex")
+            .contains(&app.project.path().display().to_string())
+    );
+    app.click(cx, "scope-choice-user");
+    app.click(cx, "overall-agent-agy");
+    app.click(cx, "confirm-uninstall");
+    for agent in selected {
+        assert!(!skill_file(agent, app.user.path(), "enabled-item").exists());
+    }
+}
+
 fn overall_action(app: &Actions, cx: &mut TestAppContext, scope: Scope, uninstall: bool) {
     app.update(cx, Window::clear_notifications);
     Actions::advance(cx, Duration::from_millis(500));
