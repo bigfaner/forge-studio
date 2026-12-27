@@ -1362,3 +1362,214 @@ fn single_mcp_writes_forge_home_env_in_toml_subtable_and_json_object() {
         );
     }
 }
+
+fn install_mcp_with_lines(
+    agent: Agent,
+    scope: Scope,
+    env: &Env,
+    exe: &Path,
+    forge_home: &Path,
+    duplicate_override: Option<forge_agents::DuplicatePolicy>,
+) -> Vec<(bool, String)> {
+    let runner = CaptureRunner::default();
+    lines(|emit| {
+        install_mcp(
+            agent,
+            &McpEnv {
+                scope,
+                root: scope_root(env, scope),
+                exe,
+                forge_home,
+                claude_command: None,
+                eager_tool_names: &[],
+                duplicate_override,
+            },
+            &runner,
+            emit,
+        )
+        .expect("mcp install");
+    })
+}
+
+fn mcp_file_for(agent: Agent, scope: Scope, env: &Env) -> PathBuf {
+    let file = layout(agent, scope)
+        .mcp_file
+        .expect("mcp_file")
+        .resolve(scope_root(env, scope));
+    fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+    file
+}
+
+#[test]
+fn skip_policy_patches_only_env_forge_home_in_json_entry() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let forge_home = Path::new("/forge-root");
+    let file = mcp_file_for(Agent::ClaudeCode, Scope::Project, &env);
+
+    let before = serde_json::to_string_pretty(&json!({
+        "topLevel": { "keep": true },
+        "mcpServers": {
+            "other": { "command": "node", "args": ["server.js"], "env": { "A": "1" } },
+            "forge": { "command": "/tmp/forge", "args": ["mcp"], "timeout": 5 }
+        }
+    }))
+    .expect("serialize")
+        + "\n";
+    fs::write(&file, &before).expect("seed json");
+
+    let reported = install_mcp_with_lines(
+        Agent::ClaudeCode,
+        Scope::Project,
+        &env,
+        exe,
+        forge_home,
+        None,
+    );
+    assert_eq!(
+        reported,
+        vec![(
+            true,
+            format!(
+                "{}：已补写 forge 条目的 env.FORGE_HOME",
+                file.file_name().expect("name").to_string_lossy()
+            )
+        )]
+    );
+    let after = fs::read_to_string(&file).expect("read json");
+    let expected = serde_json::to_string_pretty(&json!({
+        "topLevel": { "keep": true },
+        "mcpServers": {
+            "other": { "command": "node", "args": ["server.js"], "env": { "A": "1" } },
+            "forge": {
+                "command": "/tmp/forge",
+                "args": ["mcp"],
+                "timeout": 5,
+                "env": { "FORGE_HOME": "/forge-root" }
+            }
+        }
+    }))
+    .expect("serialize")
+        + "\n";
+    assert_eq!(after, expected, "只增改 forge.env.FORGE_HOME，其余字节不变");
+}
+
+#[test]
+fn skip_policy_patches_env_when_forge_home_differs_in_json_entry() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let forge_home = Path::new("/forge-root");
+    let file = mcp_file_for(Agent::ClaudeCode, Scope::Project, &env);
+    fs::write(
+        &file,
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "forge": {
+                    "command": "/tmp/forge",
+                    "args": ["mcp"],
+                    "env": { "FORGE_HOME": "/old/root", "KEEP": "yes" }
+                }
+            }
+        }))
+        .expect("serialize")
+            + "\n",
+    )
+    .expect("seed json");
+
+    install_mcp_with_lines(
+        Agent::ClaudeCode,
+        Scope::Project,
+        &env,
+        exe,
+        forge_home,
+        None,
+    );
+
+    assert_eq!(
+        read_json_file(&file)["mcpServers"]["forge"]["env"],
+        json!({ "FORGE_HOME": "/forge-root", "KEEP": "yes" }),
+        "env 已存在时只增改 FORGE_HOME 一个键"
+    );
+}
+
+#[test]
+fn skip_policy_keeps_json_entry_when_command_differs() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let forge_home = Path::new("/forge-root");
+    let file = mcp_file_for(Agent::ClaudeCode, Scope::Project, &env);
+    let before = serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "forge": { "command": "/TMP/forge", "args": ["mcp"] }
+        }
+    }))
+    .expect("serialize")
+        + "\n";
+    fs::write(&file, &before).expect("seed json");
+
+    let reported = install_mcp_with_lines(
+        Agent::ClaudeCode,
+        Scope::Project,
+        &env,
+        exe,
+        forge_home,
+        None,
+    );
+    assert_eq!(
+        reported,
+        vec![(
+            false,
+            format!(
+                "{}：已存在同名条目 forge，跳过",
+                file.file_name().expect("name").to_string_lossy()
+            )
+        )]
+    );
+    assert_eq!(fs::read_to_string(&file).expect("read json"), before);
+}
+
+#[test]
+fn skip_policy_patches_only_env_forge_home_in_toml_table() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let forge_home = Path::new("/forge-root");
+    let file = mcp_file_for(Agent::Codex, Scope::User, &env);
+    let head = "# keep comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"node\"\n\n";
+    let forge = "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\ntimeout = 5\n";
+    fs::write(&file, format!("{head}{forge}")).expect("seed toml");
+
+    let reported = install_mcp_with_lines(
+        Agent::Codex,
+        Scope::User,
+        &env,
+        exe,
+        forge_home,
+        Some(forge_agents::DuplicatePolicy::Skip),
+    );
+    assert!(reported[0].0, "{reported:?}");
+    let after = fs::read_to_string(&file).expect("read toml");
+    assert!(after.starts_with(head), "同级条目与其余文本原样：{after}");
+    assert!(after.contains(
+        "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\ntimeout = 5\n"
+    ));
+    assert!(after.contains("[mcp_servers.forge.env]\nFORGE_HOME = \"/forge-root\"\n"));
+}
+
+#[test]
+fn overwrite_policy_rewrites_whole_forge_entry_with_env_in_toml() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let forge_home = Path::new("/forge-root");
+    let file = mcp_file_for(Agent::Codex, Scope::User, &env);
+    fs::write(
+        &file,
+        "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\nstale_key = true\n",
+    )
+    .expect("seed toml");
+
+    install_mcp_with_lines(Agent::Codex, Scope::User, &env, exe, forge_home, None);
+
+    let text = fs::read_to_string(&file).expect("read toml");
+    assert!(!text.contains("stale_key"));
+    assert!(text.contains("FORGE_HOME = \"/forge-root\""));
+}

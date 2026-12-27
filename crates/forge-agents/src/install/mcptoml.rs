@@ -7,17 +7,18 @@ use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::DuplicatePolicy;
 
-use super::write_atomic;
+use super::{SkipDecision, same_command_args, skip_decision, write_atomic};
 
 pub(crate) const SERVICE: &str = "forge";
 const SERVERS_KEY: &str = "mcp_servers";
 const MCP_ARG: &str = "mcp";
 const APPROVAL_MODE: &str = "approve";
-pub(crate) const ENV_KEY: &str = "FORGE_HOME";
+pub(crate) const ENV_KEY: &str = super::ENV_FORGE_HOME;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Written,
+    EnvPatched,
     Skipped,
     Removed,
     Absent,
@@ -27,6 +28,7 @@ impl fmt::Display for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Outcome::Written => write!(f, "已写入 {SERVICE} 条目"),
+            Outcome::EnvPatched => write!(f, "已补写 {SERVICE} 条目的 env.{ENV_KEY}"),
             Outcome::Skipped => write!(f, "已存在同名条目 {SERVICE}，跳过"),
             Outcome::Removed => write!(f, "已移除 {SERVICE} 条目"),
             Outcome::Absent => write!(f, "无 {SERVICE} 条目，无需处理"),
@@ -46,11 +48,61 @@ pub(crate) fn install(
     };
     let servers = ensure_servers_table(&mut doc, file)?;
     if servers.contains_key(SERVICE) && policy == DuplicatePolicy::Skip {
-        return Ok(Outcome::Skipped);
+        let existing = servers
+            .get(SERVICE)
+            .and_then(Item::as_table)
+            .ok_or_else(|| invalid(file, "的 forge 条目不是表"))?;
+        return match skip_decision_for(existing, exe, forge_home) {
+            SkipDecision::Keep => Ok(Outcome::Skipped),
+            SkipDecision::PatchEnv => {
+                let patched = servers
+                    .get_mut(SERVICE)
+                    .and_then(Item::as_table_mut)
+                    .map(|forge| patch_env(forge, forge_home));
+                write_doc(file, &doc)?;
+                match patched {
+                    Some(()) => Ok(Outcome::EnvPatched),
+                    None => Err(invalid(file, "的 forge 条目不是表")),
+                }
+            }
+        };
     }
     servers.insert(SERVICE, Item::Table(service_table(exe, forge_home)));
     write_doc(file, &doc)?;
     Ok(Outcome::Written)
+}
+
+fn skip_decision_for(existing: &Table, exe: &Path, forge_home: &Path) -> SkipDecision {
+    let command = existing.get("command").and_then(Item::as_str);
+    let args = existing
+        .get("args")
+        .and_then(Item::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str())
+                .collect::<Option<Vec<_>>>()
+        });
+    let env_home = existing
+        .get("env")
+        .and_then(Item::as_table)
+        .and_then(|env| env.get(ENV_KEY))
+        .and_then(Item::as_str);
+    skip_decision(
+        same_command_args(command, args.as_deref(), exe),
+        env_home,
+        forge_home,
+    )
+}
+
+fn patch_env(forge: &mut Table, forge_home: &Path) {
+    if !matches!(forge.get("env"), Some(Item::Table(_))) {
+        forge.insert("env", Item::Table(Table::new()));
+    }
+    let Some(Item::Table(env)) = forge.get_mut("env") else {
+        return;
+    };
+    env.insert(ENV_KEY, value(forge_home.to_string_lossy().as_ref()));
 }
 
 pub(crate) fn uninstall(file: &Path) -> Result<Outcome, io::Error> {

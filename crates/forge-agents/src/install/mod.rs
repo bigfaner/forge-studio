@@ -701,6 +701,27 @@ struct McpStep<'a> {
     duplicate_override: Option<DuplicatePolicy>,
 }
 
+const ENV_FORGE_HOME: &str = "FORGE_HOME";
+const MCP_ARGS: [&str; 1] = ["mcp"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkipDecision {
+    PatchEnv,
+    Keep,
+}
+
+fn same_command_args(command: Option<&str>, args: Option<&[&str]>, exe: &Path) -> bool {
+    command == Some(exe.to_string_lossy().as_ref()) && args == Some(&MCP_ARGS[..])
+}
+
+fn skip_decision(command_matches: bool, env_home: Option<&str>, forge_home: &Path) -> SkipDecision {
+    if command_matches && env_home != Some(forge_home.to_string_lossy().as_ref()) {
+        SkipDecision::PatchEnv
+    } else {
+        SkipDecision::Keep
+    }
+}
+
 fn register_mcp(
     mcp: &McpStep<'_>,
     layout: &crate::Layout,
@@ -890,7 +911,7 @@ fn install_mcpjson(
     let outcome = if uninstall {
         mcpjson::uninstall(file)?
     } else {
-        mcpjson::install(file, entry(exe, forge_home), duplicate)?
+        mcpjson::install(file, exe, forge_home, entry(exe, forge_home), duplicate)?
     };
     report_mcp(file, &outcome, emit);
     Ok(())
@@ -915,13 +936,19 @@ trait McpFileOutcome: fmt::Display {
 
 impl McpFileOutcome for mcpjson::Outcome {
     fn changed(&self) -> bool {
-        matches!(self, mcpjson::Outcome::Written | mcpjson::Outcome::Removed)
+        matches!(
+            self,
+            mcpjson::Outcome::Written | mcpjson::Outcome::EnvPatched | mcpjson::Outcome::Removed
+        )
     }
 }
 
 impl McpFileOutcome for mcptoml::Outcome {
     fn changed(&self) -> bool {
-        matches!(self, mcptoml::Outcome::Written | mcptoml::Outcome::Removed)
+        matches!(
+            self,
+            mcptoml::Outcome::Written | mcptoml::Outcome::EnvPatched | mcptoml::Outcome::Removed
+        )
     }
 }
 
@@ -966,6 +993,8 @@ fn report_registry(outcome: &registry::Outcome, emit: &mut dyn FnMut(bool, &str)
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use super::{SkipDecision, same_command_args, skip_decision};
 
     use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 
@@ -1216,13 +1245,50 @@ mod tests {
     }
 
     #[test]
+    fn skip_decision_patches_only_when_command_matches_and_env_home_differs() {
+        let exe = Path::new("/tmp/forge");
+        let forge_home = Path::new("/forge-root");
+        assert!(same_command_args(Some("/tmp/forge"), Some(&["mcp"]), exe));
+        assert!(!same_command_args(Some("/TMP/forge"), Some(&["mcp"]), exe));
+        assert!(!same_command_args(
+            Some("/tmp/forge"),
+            Some(&["mcp", "-v"]),
+            exe
+        ));
+        assert!(!same_command_args(Some("/tmp/forge"), None, exe));
+        assert!(!same_command_args(None, Some(&["mcp"]), exe));
+
+        assert_eq!(
+            skip_decision(true, None, forge_home),
+            SkipDecision::PatchEnv
+        );
+        assert_eq!(
+            skip_decision(true, Some("/other/root"), forge_home),
+            SkipDecision::PatchEnv
+        );
+        assert_eq!(
+            skip_decision(true, Some("/forge-root"), forge_home),
+            SkipDecision::Keep
+        );
+        assert_eq!(skip_decision(false, None, forge_home), SkipDecision::Keep);
+    }
+
+    #[test]
     fn mcp_json_and_toml_outcomes_report_through_one_path() {
         let file = Path::new("/root/cwd/mcp_config.json");
         let json = report_lines(file, &mcpjson::Outcome::Written);
         let toml = report_lines(file, &mcptoml::Outcome::Skipped);
+        let patched = report_lines(file, &mcpjson::Outcome::EnvPatched);
         assert_eq!(
             json,
             vec![(true, "mcp_config.json：已写入 forge 条目".to_owned())]
+        );
+        assert_eq!(
+            patched,
+            vec![(
+                true,
+                "mcp_config.json：已补写 forge 条目的 env.FORGE_HOME".to_owned()
+            )]
         );
         assert_eq!(
             toml,
@@ -1238,6 +1304,7 @@ mod tests {
         let file = Path::new("x.toml");
         for (outcome, expect_ok) in [
             (mcptoml::Outcome::Written, true),
+            (mcptoml::Outcome::EnvPatched, true),
             (mcptoml::Outcome::Removed, true),
             (mcptoml::Outcome::Skipped, false),
             (mcptoml::Outcome::Absent, false),
