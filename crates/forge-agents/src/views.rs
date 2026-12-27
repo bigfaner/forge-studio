@@ -436,7 +436,8 @@ mod tests {
         )
         .expect("write hooks");
 
-        let found = external_hooks(agent, Scope::User, dir.path()).expect("external hooks");
+        let mut found = external_hooks(agent, Scope::User, dir.path()).expect("external hooks");
+        found.sort_by(|a, b| a.event_name.cmp(&b.event_name));
         assert_eq!(
             found,
             vec![
