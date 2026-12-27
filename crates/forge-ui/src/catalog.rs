@@ -274,6 +274,11 @@ pub struct ToastCopy<'a> {
 /// toast 文案拼装纯函数（技能 / 专家 / 集成页共用）。
 #[must_use]
 pub fn toast_copy(copy: &ToastCopy) -> String {
+    toast_copy_with_output(copy, &[])
+}
+
+#[must_use]
+pub fn toast_copy_with_output(copy: &ToastCopy, lines: &[(bool, String)]) -> String {
     let project = copy.project_name.unwrap_or_default();
     let mut text = match (copy.uninstall, copy.failure, copy.scope) {
         (true, Some(reason), Scope::Project) => {
@@ -303,8 +308,20 @@ pub fn toast_copy(copy: &ToastCopy) -> String {
             )
         }
     };
-    if copy.backed_up {
-        text.push_str("，旧版本已备份到 .forge/backup");
+    let backups: Vec<_> = lines
+        .iter()
+        .filter(|(ok, _)| *ok)
+        .filter_map(|(_, line)| line.strip_prefix(EMIT_BACKUP_PREFIX))
+        .filter(|path| !path.trim().is_empty())
+        .collect();
+    if !backups.is_empty() {
+        text.push_str("，旧版本已备份到 ");
+        text.push_str(&backups.join("、"));
+    } else if copy.backed_up && lines.is_empty() {
+        text.push_str(match copy.scope {
+            Scope::User => "，旧版本已备份到用户目录下的 backup",
+            Scope::Project => "，旧版本已备份到 .forge/backup",
+        });
     }
     if copy.host_hint {
         text.push_str("，需在该项目中放行 MCP");
@@ -3189,6 +3206,44 @@ mod merge_tests {
     }
 
     #[test]
+    fn overall_toast_uses_only_emitted_backup_directories() {
+        let lines = vec![
+            (
+                true,
+                format!("{EMIT_BACKUP_PREFIX}/user dir/backup/codex/one"),
+            ),
+            (false, format!("{EMIT_BACKUP_PREFIX}invalid")),
+            (
+                true,
+                format!("{EMIT_BACKUP_PREFIX}/user dir/backup/codex/two"),
+            ),
+        ];
+        let copy = toast_copy_sample();
+        assert_eq!(
+            super::toast_copy_with_output(&copy, &lines),
+            format!(
+                "{}，旧版本已备份到 /user dir/backup/codex/one、/user dir/backup/codex/two",
+                toast_copy(&copy)
+            )
+        );
+        assert_eq!(super::toast_copy_with_output(&copy, &[]), toast_copy(&copy));
+        let project = ToastCopy {
+            scope: Scope::Project,
+            project_name: Some("P"),
+            switch_hint: true,
+            ..toast_copy_sample()
+        };
+        let emitted = [(
+            true,
+            format!("{EMIT_BACKUP_PREFIX}/project/.forge/backup/agy/batch"),
+        )];
+        assert!(
+            super::toast_copy_with_output(&project, &emitted)
+                .ends_with("，旧版本已备份到 /project/.forge/backup/agy/batch，点击切换到该项目")
+        );
+    }
+
+    #[test]
     fn toast_copy_appends_details_then_switch_hint() {
         let base = toast_copy_sample();
         assert_eq!(
@@ -3199,7 +3254,7 @@ mod merge_tests {
                 ..toast_copy_sample()
             }),
             format!(
-                "{}，旧版本已备份到 .forge/backup，需在该项目中放行 MCP，MCP 需手工登记",
+                "{}，旧版本已备份到用户目录下的 backup，需在该项目中放行 MCP，MCP 需手工登记",
                 toast_copy(&base)
             )
         );

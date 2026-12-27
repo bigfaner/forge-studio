@@ -23,6 +23,7 @@ use chrono::{DateTime, Utc};
 
 use forge_infra::ports::{CommandRunner, SystemRunner};
 
+use crate::capabilities::{self, CapabilityError, CapabilityKind, CustomEntry};
 use crate::digest::{file_digest, tree_digest};
 use crate::{
     Agent, AgentDefinition, DuplicatePolicy, EXPERTS, HintScope, HookEntry, McpFormat, SKILLS,
@@ -599,6 +600,106 @@ fn custom_render_error(kind: &str, name: &str, e: &render::RenderError) -> Insta
     custom_reject(kind, name, &format!("渲染失败：{e}"))
 }
 
+fn enabled_custom_entries(
+    forge_home: &Path,
+    agent: Agent,
+    uninstall: bool,
+) -> Result<Vec<CustomEntry>, InstallError> {
+    let listing = capabilities::list(forge_home).map_err(capability_error)?;
+    if !listing.reports.is_empty() {
+        return Err(InstallError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            listing.reports.join("，"),
+        )));
+    }
+    let entries: Vec<_> = listing
+        .entries
+        .into_iter()
+        .filter(|entry| entry.enabled)
+        .collect();
+    for entry in &entries {
+        let name = &entry.name;
+        capabilities::validate_name(name)
+            .and_then(|()| capabilities::check_component(name))
+            .and_then(|()| capabilities::check_duplicates(name))
+            .map_err(capability_error)?;
+        match entry.kind {
+            CapabilityKind::Skill => {
+                let files = capabilities::read_skill(forge_home, name).map_err(capability_error)?;
+                if !files.contains_key(Path::new("SKILL.md")) {
+                    return Err(custom_reject("技能", name, "缺少 SKILL.md"));
+                }
+            }
+            CapabilityKind::Expert if !uninstall => {
+                let source =
+                    capabilities::read_expert(forge_home, name).map_err(capability_error)?;
+                render_expert(agent.definition(), &source)
+                    .map_err(|e| custom_render_error("专家", name, &e))?;
+            }
+            CapabilityKind::Expert => {}
+        }
+    }
+    Ok(entries)
+}
+
+fn capability_error(error: CapabilityError) -> InstallError {
+    InstallError::Io(io::Error::other(error))
+}
+
+pub fn run_with_enabled_custom(
+    agent: Agent,
+    request: &InstallRequest<'_>,
+    forge_home: &Path,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    if !request.custom_skills.is_empty() || !request.custom_experts.is_empty() {
+        return Err(InstallError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "整体安装不能重复指定自定义条目",
+        )));
+    }
+    let entries = enabled_custom_entries(forge_home, agent, request.uninstall)?;
+    run(agent, request, emit)?;
+    let env = AssetEnv {
+        scope: request.scope,
+        home_root: request.home_root,
+        project_root: request.project_root,
+        now_utc: request.now_utc,
+    };
+    let (_, experts) = scope_dirs(agent, &env);
+    for entry in entries {
+        let name = &entry.name;
+        match (entry.kind, request.uninstall) {
+            (CapabilityKind::Skill, false) => {
+                capabilities::install_custom_skill(forge_home, agent, &env, name, emit)
+            }
+            (CapabilityKind::Skill, true) => {
+                capabilities::uninstall_custom_skill(forge_home, agent, &env, name, emit)
+            }
+            (CapabilityKind::Expert, false) => {
+                let target = expert_file(agent.definition(), &experts, name);
+                match fs::read_to_string(&target) {
+                    Ok(text) if !text.contains(crate::marker_for(agent.definition())) => {
+                        emit(
+                            false,
+                            &format!("跳过未托管的专家文件：{}", target.display()),
+                        );
+                        continue;
+                    }
+                    Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+                    _ => {}
+                }
+                capabilities::install_custom_expert(forge_home, agent, &env, name, emit)
+            }
+            (CapabilityKind::Expert, true) => {
+                capabilities::uninstall_custom_expert(forge_home, agent, &env, name, emit)
+            }
+        }
+        .map_err(|error| custom_reject("自定义条目", name, &error.to_string()))?;
+    }
+    Ok(())
+}
+
 fn report_backup(backup: Option<&skill::BackupBatch>, emit: &mut dyn FnMut(bool, &str)) {
     if let Some(dir) = backup.and_then(skill::BackupBatch::created_dir) {
         emit(true, &format!("{EMIT_BACKUP_PREFIX}{}", dir.display()));
@@ -941,6 +1042,156 @@ mod tests {
     use std::path::Path;
 
     use super::{McpFileOutcome, mcpjson, mcptoml, report_mcp};
+    use crate::{Agent, CapabilityKind, EntryStatus, Scope, capabilities};
+
+    fn verify_custom_target(
+        home: &Path,
+        entries: &[(CapabilityKind, &str)],
+        agent: Agent,
+        scope: Scope,
+        root: &Path,
+        expected: EntryStatus,
+    ) {
+        let file = capabilities::capabilities_root(home)
+            .expect("capabilities")
+            .join("digests.json");
+        let digests: capabilities::digests::DigestsFile =
+            serde_json::from_slice(&std::fs::read(file).expect("digests")).expect("parse");
+        for &(kind, name) in entries {
+            let report = capabilities::status(home, kind, name, agent, scope, root, true);
+            assert_eq!(report.status, expected, "{name} @ {scope:?}");
+            let table = match kind {
+                CapabilityKind::Skill => &digests.skills,
+                CapabilityKind::Expert => &digests.experts,
+            };
+            let entry = &table[name];
+            let key = agent.definition().identity.cli_name;
+            let recorded = match scope {
+                Scope::User => entry.agents.get(key),
+                Scope::Project => entry
+                    .projects
+                    .get(&capabilities::project_digest_key(root))
+                    .and_then(|p| p.agents.get(key)),
+            };
+            assert_eq!(
+                recorded.cloned().flatten(),
+                capabilities::on_disk_digest(kind, agent, scope, root, name)
+                    .expect("actual digest")
+            );
+        }
+        assert_eq!(
+            capabilities::on_disk_digest(CapabilityKind::Skill, agent, scope, root, "disabled")
+                .expect("disabled"),
+            None
+        );
+    }
+
+    #[test]
+    fn invalid_custom_skill_stops_before_any_target_writes() {
+        let home = tempfile::tempdir().expect("forge");
+        let user = tempfile::tempdir().expect("user");
+        let project = tempfile::tempdir().expect("project");
+        let exe = user.path().join("forge");
+        let broken = capabilities::capabilities_root(home.path())
+            .expect("cap root")
+            .join("skills")
+            .join("broken");
+        std::fs::create_dir_all(broken).expect("broken skill without SKILL.md");
+        let request = super::InstallRequest::system(
+            Scope::Project,
+            user.path(),
+            project.path(),
+            &exe,
+            None,
+            chrono::Utc::now(),
+            &[],
+        );
+        let error =
+            super::run_with_enabled_custom(Agent::Codex, &request, home.path(), &mut |_, _| {})
+                .expect_err("must reject");
+        assert!(
+            matches!(error,super::InstallError::Io(ref e) if e.kind()==std::io::ErrorKind::InvalidData)
+        );
+        assert_eq!(
+            std::fs::read_dir(project.path()).expect("project").count(),
+            0
+        );
+        assert_eq!(std::fs::read_dir(user.path()).expect("user").count(), 0);
+    }
+
+    #[test]
+    fn overall_install_tracks_enabled_custom_entries_per_target() {
+        let home = tempfile::tempdir().expect("forge");
+        let user = tempfile::tempdir().expect("user");
+        let project = tempfile::tempdir().expect("project");
+        let exe = user.path().join("forge");
+        let agent = Agent::Codex;
+        let entries = [
+            (CapabilityKind::Skill, "custom-skill"),
+            (CapabilityKind::Expert, "custom-expert"),
+        ];
+        capabilities::create_skill(home.path(), entries[0].1).expect("skill");
+        capabilities::save_expert(
+            home.path(),
+            entries[1].1,
+            "---\nname: custom-expert\ndescription: Example\n---\nbody\n",
+        )
+        .expect("expert");
+        capabilities::create_skill(home.path(), "disabled").expect("skill");
+        capabilities::set_enabled(home.path(), CapabilityKind::Skill, "disabled", false)
+            .expect("disable");
+        let run = |scope, uninstall| {
+            let mut request = super::InstallRequest::system(
+                scope,
+                user.path(),
+                project.path(),
+                &exe,
+                None,
+                chrono::Utc::now(),
+                &[],
+            );
+            request.uninstall = uninstall;
+            let mut paths = Vec::new();
+            super::run_with_enabled_custom(agent, &request, home.path(), &mut |_, line| {
+                if let Some(path) = line.strip_prefix(super::EMIT_BACKUP_PREFIX) {
+                    paths.push(std::path::PathBuf::from(path));
+                }
+            })
+            .expect("overall");
+            paths
+        };
+        let verify = |scope, root: &Path, expected| {
+            verify_custom_target(home.path(), &entries, agent, scope, root, expected);
+        };
+        for (scope, root) in [(Scope::User, user.path()), (Scope::Project, project.path())] {
+            run(scope, false);
+            verify(scope, root, EntryStatus::Installed);
+            let rel = Path::new("custom-skill").join("SKILL.md");
+            let skill_dir = agent
+                .definition()
+                .install
+                .layout(scope)
+                .skill_dir
+                .resolve(root);
+            std::fs::write(skill_dir.join(&rel), "edited").expect("conflict");
+            let backups = run(scope, false);
+            assert_eq!(backups.len(), 1);
+            let base = match scope {
+                Scope::User => root.join("backup"),
+                Scope::Project => root.join(".forge").join("backup"),
+            };
+            assert!(backups[0].starts_with(base));
+            assert_eq!(
+                std::fs::read(backups[0].join("skills").join(&rel)).expect("backup"),
+                b"edited"
+            );
+        }
+        run(Scope::Project, true);
+        verify(Scope::Project, project.path(), EntryStatus::Missing);
+        verify(Scope::User, user.path(), EntryStatus::Installed);
+        run(Scope::User, true);
+        verify(Scope::User, user.path(), EntryStatus::Missing);
+    }
 
     fn report_lines<O: McpFileOutcome>(file: &Path, outcome: &O) -> Vec<(bool, String)> {
         let mut lines = Vec::new();
