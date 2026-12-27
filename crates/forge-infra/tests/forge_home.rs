@@ -8,13 +8,14 @@ use std::sync::Mutex;
 
 use forge_infra::forge_home::{
     ForgeCliLevel, FoundLevel, discover_forge_home, forge_cli_path, forge_cli_sibling,
-    locate_forge_cli,
+    locate_forge_cli, pathext_candidates, validate_explicit,
 };
 use forge_infra::ports::EnvProbe;
 
 struct FakeProbe {
     vars: BTreeMap<&'static str, String>,
     existing: Vec<PathBuf>,
+    without_exec_bit: Vec<PathBuf>,
     home: PathBuf,
     probed: Mutex<Vec<PathBuf>>,
 }
@@ -24,6 +25,7 @@ impl FakeProbe {
         FakeProbe {
             vars: BTreeMap::from([("USERPROFILE", home.to_string_lossy().into_owned())]),
             existing: Vec::new(),
+            without_exec_bit: Vec::new(),
             home: home.to_path_buf(),
             probed: Mutex::new(Vec::new()),
         }
@@ -50,6 +52,10 @@ impl FakeProbe {
         self.existing.retain(|existing| existing != path);
     }
 
+    fn strip_exec_bit(&mut self, path: &Path) {
+        self.without_exec_bit.push(path.to_path_buf());
+    }
+
     fn probed_paths(&self) -> Vec<PathBuf> {
         match self.probed.lock() {
             Ok(log) => log.clone(),
@@ -68,6 +74,10 @@ impl EnvProbe for FakeProbe {
             log.push(path.to_path_buf());
         }
         self.existing.iter().any(|p| p == path)
+    }
+
+    fn path_is_executable(&self, path: &Path) -> bool {
+        self.path_exists(path) && !self.without_exec_bit.iter().any(|p| p == path)
     }
 
     fn cwd(&self) -> PathBuf {
@@ -434,6 +444,76 @@ fn missing_explicit_returns_none_without_fallback() -> Result<(), Box<dyn Error>
 }
 
 #[test]
+fn non_executable_explicit_returns_none_without_fallback() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.strip_exec_bit(&c.explicit);
+    let found = locate_forge_cli(
+        Some(&c.explicit),
+        &c.forge_home,
+        &probe,
+        Some(&c.studio_dir),
+    );
+    assert!(
+        found.is_none(),
+        "存在但不可执行的 explicit 应判无效并返回 None"
+    );
+    assert_never_probed(
+        &probe,
+        &[&c.env, &c.root_bin, &c.studio_sibling, &c.path_hit],
+    );
+    Ok(())
+}
+
+#[test]
+fn candidate_without_exec_bit_does_not_hit() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.clear_var("FORGE_CLI_PATH");
+    probe.strip_exec_bit(&c.root_bin);
+    probe.strip_exec_bit(&c.studio_sibling);
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("根 bin 与 Studio 同目录去执行位后应落到 PATH 级");
+    assert_eq!(found.path, c.path_hit);
+    assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+    probe.strip_exec_bit(&c.path_hit);
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir));
+    assert!(found.is_none(), "第 3、4、5 级皆无可执行位时应返回 None");
+    Ok(())
+}
+
+#[test]
+fn validate_explicit_mirrors_candidate_rule() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    assert!(validate_explicit(None, &probe), "留空即自动探测，应判有效");
+    assert!(
+        !validate_explicit(Some(Path::new("forge")), &probe),
+        "相对路径应判无效"
+    );
+    assert!(
+        !validate_explicit(
+            Some(&tmp.path().join("nowhere").join(forge_file_name())),
+            &probe
+        ),
+        "不存在的绝对路径应判无效"
+    );
+    assert!(
+        validate_explicit(Some(&c.explicit), &probe),
+        "存在的绝对路径应判有效"
+    );
+    probe.strip_exec_bit(&c.explicit);
+    assert!(
+        !validate_explicit(Some(&c.explicit), &probe),
+        "存在但不可执行的绝对路径应判无效"
+    );
+    Ok(())
+}
+
+#[test]
 fn invalid_env_forge_cli_path_returns_none_without_fallback() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
@@ -448,6 +528,12 @@ fn invalid_env_forge_cli_path_returns_none_without_fallback() -> Result<(), Box<
     assert!(
         locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir)).is_none(),
         "不存在的 FORGE_CLI_PATH 应判无效并返回 None"
+    );
+    probe.set_var("FORGE_CLI_PATH", &c.env.to_string_lossy());
+    probe.strip_exec_bit(&c.env);
+    assert!(
+        locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir)).is_none(),
+        "存在但不可执行的 FORGE_CLI_PATH 应判无效并返回 None"
     );
     assert_never_probed(&probe, &[&c.root_bin, &c.studio_sibling, &c.path_hit]);
     Ok(())
@@ -496,4 +582,84 @@ fn forge_cli_path_is_bin_under_forge_root() {
 fn forge_cli_sibling_sits_beside_studio_executable() {
     let dir = Path::new("/studio/bin");
     assert_eq!(forge_cli_sibling(dir), dir.join(forge_file_name()));
+}
+
+#[test]
+fn pathext_candidates_default_to_windows_executable_extensions() {
+    let base = Path::new(r"C:\tools\forge");
+    assert_eq!(
+        pathext_candidates(base, None),
+        vec![
+            PathBuf::from(r"C:\tools\forge.COM"),
+            PathBuf::from(r"C:\tools\forge.EXE"),
+            PathBuf::from(r"C:\tools\forge.BAT"),
+            PathBuf::from(r"C:\tools\forge.CMD"),
+        ]
+    );
+    assert_eq!(
+        pathext_candidates(base, Some("   ")),
+        pathext_candidates(base, None),
+        "空白 PATHEXT 应按缺省补全"
+    );
+}
+
+#[test]
+fn pathext_candidates_follow_pathext_order_and_skip_blank_entries() {
+    let base = Path::new(r"C:\tools\forge");
+    assert_eq!(
+        pathext_candidates(base, Some(".CMD;;.EXE")),
+        vec![
+            PathBuf::from(r"C:\tools\forge.CMD"),
+            PathBuf::from(r"C:\tools\forge.EXE"),
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_user_candidates_complete_pathext() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    let shim_dir = tmp.path().join("shim");
+    let bare = shim_dir.join("forge");
+    let cmd = shim_dir.join("forge.CMD");
+    probe.mark_existing(&cmd);
+    let found = locate_forge_cli(Some(&bare), &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("无后缀的 explicit 应按 PATHEXT 补全命中");
+    assert_eq!(found.path, cmd);
+    assert_eq!(found.level, ForgeCliLevel::Explicit);
+    probe.set_var("FORGE_CLI_PATH", &bare.to_string_lossy());
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("无后缀的 FORGE_CLI_PATH 应按 PATHEXT 补全命中");
+    assert_eq!(found.path, cmd);
+    assert_eq!(found.level, ForgeCliLevel::EnvForgeCliPath);
+    assert_never_probed(&probe, &[&c.root_bin, &c.studio_sibling, &c.path_hit]);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_fixed_levels_only_accept_forge_exe() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.clear_var("FORGE_CLI_PATH");
+    for exe_only in [&c.root_bin, &c.studio_sibling, &c.path_hit] {
+        probe.forget(exe_only);
+    }
+    probe.mark_existing(&c.forge_home.join("bin").join("forge.cmd"));
+    probe.mark_existing(&c.studio_dir.join("forge.CMD"));
+    probe.mark_existing(&c.path_dir.join("forge.bat"));
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir));
+    assert!(
+        found.is_none(),
+        "第 3、4、5 级只认 forge.exe，不认 .cmd/.bat"
+    );
+    probe.mark_existing(&c.path_hit);
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("PATH 上的 forge.exe 应命中");
+    assert_eq!(found.path, c.path_hit);
+    assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+    Ok(())
 }
