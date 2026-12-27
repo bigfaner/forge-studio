@@ -1,4 +1,4 @@
-//! forge 根四级发现、Forge CLI 五级定位与 studio-settings 读写的契约测试。
+//! forge 根四级发现、Forge CLI 五级定位、studio-settings 读写与 ~/.zshrc PATH 开关的契约测试。
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use forge_infra::forge_home::settings::{self, FILE_NAME, StudioSettings};
+use forge_infra::forge_home::zshrc::{self, MARKER, ZshrcError};
 use forge_infra::forge_home::{
     ForgeCliLevel, FoundLevel, discover_forge_home, forge_cli_path, forge_cli_sibling,
     locate_forge_cli, pathext_candidates, validate_explicit,
@@ -793,5 +794,187 @@ fn settings_unknown_keys_are_ignored() -> Result<(), Box<dyn Error>> {
     let (settings, warning) = settings::load(tmp.path());
     assert_eq!(settings.forge_cli_path, Some(cli));
     assert_eq!(warning, None);
+    Ok(())
+}
+
+fn zshrc_probe(home: &Path) -> FakeProbe {
+    let mut probe = FakeProbe::with_home(home);
+    probe.set_var("HOME", &home.to_string_lossy());
+    probe
+}
+
+fn zshrc_file(home: &Path) -> PathBuf {
+    home.join(".zshrc")
+}
+
+#[test]
+fn zshrc_without_home_reports_home_missing_for_read_and_actions() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    assert!(matches!(
+        zshrc::is_enabled(&probe),
+        Err(ZshrcError::HomeMissing)
+    ));
+    assert!(matches!(
+        zshrc::enable(&probe, tmp.path()),
+        Err(ZshrcError::HomeMissing)
+    ));
+    assert!(matches!(
+        zshrc::disable(&probe),
+        Err(ZshrcError::HomeMissing)
+    ));
+    probe.set_var("HOME", "");
+    assert!(
+        matches!(zshrc::is_enabled(&probe), Err(ZshrcError::HomeMissing)),
+        "空 HOME 视同缺席"
+    );
+    Ok(())
+}
+
+#[test]
+fn zshrc_missing_reads_disabled_and_actions_refuse_without_creating() -> Result<(), Box<dyn Error>>
+{
+    let tmp = tempfile::tempdir()?;
+    let probe = zshrc_probe(tmp.path());
+    assert!(!zshrc::is_enabled(&probe)?, "缺失时开关应显示关");
+    let err = zshrc::enable(&probe, tmp.path()).expect_err("缺失时开启应拒绝");
+    assert!(matches!(err, ZshrcError::Missing));
+    let err = zshrc::disable(&probe).expect_err("缺失时关闭应拒绝");
+    assert!(matches!(err, ZshrcError::Missing));
+    assert!(
+        !zshrc_file(tmp.path()).exists(),
+        "缺失边界下不得创建 ~/.zshrc"
+    );
+    Ok(())
+}
+
+#[test]
+fn zshrc_readonly_reads_by_content_and_actions_refuse_without_rewrite() -> Result<(), Box<dyn Error>>
+{
+    let tmp = tempfile::tempdir()?;
+    let probe = zshrc_probe(tmp.path());
+    let file = zshrc_file(tmp.path());
+    let original = format!("# user\n{}\n", zshrc::path_line(tmp.path()));
+    fs::write(&file, &original)?;
+    let writable = fs::metadata(&file)?.permissions();
+    let mut permissions = writable.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions)?;
+    assert!(zshrc::is_enabled(&probe)?, "只读时仍按内容判定开关");
+    let err = zshrc::enable(&probe, tmp.path()).expect_err("只读时开启应拒绝");
+    assert!(matches!(err, ZshrcError::ReadOnly));
+    let err = zshrc::disable(&probe).expect_err("只读时关闭应拒绝");
+    assert!(matches!(err, ZshrcError::ReadOnly));
+    assert_eq!(
+        fs::read_to_string(&file)?,
+        original,
+        "只读边界下不得改写 ~/.zshrc"
+    );
+    fs::set_permissions(&file, writable)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn zshrc_symlink_reports_symlinked_for_read_and_actions() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let probe = zshrc_probe(tmp.path());
+    let target = tmp.path().join("dotfiles").join("zshrc");
+    fs::create_dir_all(target.parent().expect("dotfiles 目录有父目录"))?;
+    let original = format!("# user\n{}\n", zshrc::path_line(tmp.path()));
+    fs::write(&target, &original)?;
+    std::os::unix::fs::symlink(&target, zshrc_file(tmp.path()))?;
+    assert!(matches!(
+        zshrc::is_enabled(&probe),
+        Err(ZshrcError::Symlinked)
+    ));
+    assert!(matches!(
+        zshrc::enable(&probe, tmp.path()),
+        Err(ZshrcError::Symlinked)
+    ));
+    assert!(matches!(zshrc::disable(&probe), Err(ZshrcError::Symlinked)));
+    assert!(
+        fs::symlink_metadata(zshrc_file(tmp.path()))?
+            .file_type()
+            .is_symlink(),
+        "软链不得被替换为普通文件"
+    );
+    assert_eq!(fs::read_to_string(&target)?, original, "软链目标不得被改写");
+    Ok(())
+}
+
+#[test]
+fn zshrc_enable_appends_marker_line() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let probe = zshrc_probe(tmp.path());
+    fs::write(zshrc_file(tmp.path()), "# user")?;
+    assert!(!zshrc::is_enabled(&probe)?);
+    zshrc::enable(&probe, tmp.path())?;
+    let line = format!(
+        "export PATH=\"{}:$PATH\" # forge-studio",
+        tmp.path().join("bin").display()
+    );
+    assert_eq!(zshrc::path_line(tmp.path()), line);
+    assert_eq!(MARKER, "# forge-studio");
+    assert_eq!(
+        fs::read_to_string(zshrc_file(tmp.path()))?,
+        format!("# user\n{line}\n"),
+        "原内容缺行尾换行时先补换行再追加标记行"
+    );
+    assert!(zshrc::is_enabled(&probe)?);
+    Ok(())
+}
+
+#[test]
+fn zshrc_enable_twice_keeps_existing_marker_line() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let probe = zshrc_probe(tmp.path());
+    let original = "# user\nexport PATH=\"/old/forge/bin:$PATH\" # forge-studio\n";
+    fs::write(zshrc_file(tmp.path()), original)?;
+    zshrc::enable(&probe, tmp.path())?;
+    assert_eq!(
+        fs::read_to_string(zshrc_file(tmp.path()))?,
+        original,
+        "已有标记行则不动，不按新 forge 根改写"
+    );
+    zshrc::enable(&probe, tmp.path())?;
+    assert_eq!(
+        fs::read_to_string(zshrc_file(tmp.path()))?,
+        original,
+        "重复开启不得重复追加"
+    );
+    assert_eq!(
+        fs::read_to_string(zshrc_file(tmp.path()))?
+            .lines()
+            .filter(|line| line.contains(MARKER))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn zshrc_disable_removes_marker_line_with_its_newline() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let probe = zshrc_probe(tmp.path());
+    let line = zshrc::path_line(tmp.path());
+    fs::write(zshrc_file(tmp.path()), format!("# a\n{line}\n# b\n"))?;
+    zshrc::disable(&probe)?;
+    assert_eq!(fs::read_to_string(zshrc_file(tmp.path()))?, "# a\n# b\n");
+    assert!(!zshrc::is_enabled(&probe)?);
+    fs::write(zshrc_file(tmp.path()), format!("# a\n{line}"))?;
+    zshrc::disable(&probe)?;
+    assert_eq!(
+        fs::read_to_string(zshrc_file(tmp.path()))?,
+        "# a\n",
+        "文件末尾无换行的标记行整行移除"
+    );
+    let without_marker = fs::read_to_string(zshrc_file(tmp.path()))?;
+    zshrc::disable(&probe)?;
+    assert_eq!(
+        fs::read_to_string(zshrc_file(tmp.path()))?,
+        without_marker,
+        "无标记行时关闭不改写"
+    );
     Ok(())
 }

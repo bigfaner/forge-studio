@@ -1,5 +1,6 @@
 mod cli_locate;
 pub mod settings;
+pub mod zshrc;
 
 use std::fs;
 use std::io;
