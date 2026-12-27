@@ -99,7 +99,6 @@ pub struct InstallRequest<'a> {
     pub claude_command: Option<&'a str>,
     pub now_utc: DateTime<Utc>,
     pub eager_tool_names: &'a [&'a str],
-    /// `Some` 覆盖落点表的宿主默认重复策略；`None` 沿用宿主默认。
     pub duplicate_override: Option<DuplicatePolicy>,
     /// 调用方（capabilities 编排）列出的自定义条目；`run` 不读 forge 根。
     /// 安装只含已启用的、卸载含全部注入条目，取舍由调用方负责。
@@ -395,7 +394,6 @@ pub struct McpEnv<'a> {
     pub forge_home: &'a Path,
     pub claude_command: Option<&'a str>,
     pub eager_tool_names: &'a [&'a str],
-    /// `Some` 覆盖落点表的宿主默认重复策略；`None` 沿用宿主默认。
     pub duplicate_override: Option<DuplicatePolicy>,
 }
 
