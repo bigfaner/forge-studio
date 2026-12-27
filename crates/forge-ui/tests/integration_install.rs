@@ -418,11 +418,34 @@ fn registry_agent_without_claude_fails_explicitly_before_any_write() {
     assert_all_canonical_cleared(agent, &fixture);
 }
 
-use forge_ui::integration_page::{IntegrationPageEnv, build_with_env};
+use forge_ui::integration_page::{IntegrationPage, IntegrationPageEnv, build_with_env};
 use forge_ui::pages::PageSeed;
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, AppContext as _, TestAppContext, Window, WindowHandle};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, Render, Styled as _, TestAppContext,
+    Window, WindowHandle, div,
+};
+
+struct PageHost(Option<Entity<IntegrationPage>>);
+
+impl Render for PageHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        match &self.0 {
+            Some(page) => page.clone().into_any_element(),
+            None => div().size_full().into_any_element(),
+        }
+    }
+}
+
+fn page_host(window: &Window, cx: &App) -> Entity<PageHost> {
+    Root::read(window, cx)
+        .view()
+        .clone()
+        .downcast::<PageHost>()
+        .expect("host")
+}
+
 struct Actions {
     home: TempDir,
     user: TempDir,
@@ -450,16 +473,10 @@ impl Actions {
             project_name: Some("演示项目".into()),
             ..PageSeed::default()
         };
-        let env = IntegrationPageEnv {
-            forge_home: home.path().to_owned(),
-            user_root: user.path().to_owned(),
-            exe: Some(home.path().join("forge")),
-            claude_command: None,
-            runner: Arc::new(FakeRunner::default()),
-        };
+        let env = Self::env(home.path(), user.path());
         let window = cx.add_window(|window, cx| {
             let page = build_with_env(window, cx, &seed, None, env);
-            Root::new(page, window, cx)
+            Root::new(cx.new(|_| PageHost(Some(page))), window, cx)
         });
         cx.run_until_parked();
         Self {
@@ -467,6 +484,16 @@ impl Actions {
             user,
             project,
             window,
+        }
+    }
+
+    fn env(home: &Path, user: &Path) -> IntegrationPageEnv {
+        IntegrationPageEnv {
+            forge_home: home.to_owned(),
+            user_root: user.to_owned(),
+            exe: Some(home.join("forge")),
+            claude_command: None,
+            runner: Arc::new(FakeRunner::default()),
         }
     }
 
@@ -642,6 +669,155 @@ fn partial_batch_keeps_errors_and_retries_only_failures_from_both_actions(cx: &m
     Actions::expire(cx);
     assert!(!app.present(cx, "batch-retry"));
     assert!(app.update(cx, |w, cx| w.notifications(cx).is_empty()));
+}
+
+#[gpui_kit::test]
+fn batch_and_retry_keep_original_project_when_the_active_view_changes(cx: &mut TestAppContext) {
+    let app = Actions::new(cx);
+    let other = TempDir::new().expect("other project");
+    let first = app.skill(cx, "integration-row-0-entry", Scope::Project);
+    let second = app.skill(cx, "integration-row-1-entry", Scope::Project);
+    let blocker = second.parent().expect("skill parent");
+    fs::create_dir_all(blocker.parent().expect("skills")).expect("skills directory");
+    fs::write(blocker, b"locked").expect("entry blocked by file");
+    app.click(cx, "integration-row-0-check");
+    app.click(cx, "integration-row-1-check");
+    app.click(cx, "batch-install");
+    app.click(cx, "scope-choice-project");
+    app.update(cx, |window, cx| {
+        let host = page_host(window, cx);
+        let original = host.read(cx).0.clone().expect("original page");
+        window.click("batch-confirm-ok", cx);
+        assert!(original.read(cx).state().busy);
+        assert!(!first.exists());
+        let seed = PageSeed {
+            selected_agent: Some(Agent::Codex.definition().identity.display_name.into()),
+            project_root: Some(other.path().to_owned()),
+            project_name: Some("另一个项目".into()),
+            ..PageSeed::default()
+        };
+        let env = Actions::env(app.home.path(), app.user.path());
+        let page = build_with_env(window, cx, &seed, None, env);
+        host.update(cx, |host, cx| {
+            host.0 = Some(page);
+            cx.notify();
+        });
+    });
+    assert!(first.is_file() && !second.exists());
+    assert!(app.present(cx, "integration-row-0-project-act"));
+    assert!(!app.present(cx, "batch-retry"));
+    Actions::expire(cx);
+    assert!(app.present(cx, "batch-retry-toast-btn"));
+    fs::write(&first, b"preserve existing success").expect("marker");
+    fs::remove_file(blocker).expect("remove blocker");
+    app.update(cx, |window, cx| {
+        window.click("batch-retry-toast-btn", cx);
+        assert!(!second.exists());
+        page_host(window, cx).update(cx, |host, cx| {
+            host.0 = None;
+            cx.notify();
+        });
+    });
+    assert!(second.is_file());
+    assert_eq!(
+        fs::read(first).expect("first"),
+        b"preserve existing success"
+    );
+    assert_eq!(
+        fs::read_dir(other.path()).expect("other project").count(),
+        0
+    );
+    assert_eq!(fs::read_dir(app.user.path()).expect("user").count(), 0);
+}
+
+fn overall_action(app: &Actions, cx: &mut TestAppContext, scope: Scope, uninstall: bool) {
+    app.update(cx, Window::clear_notifications);
+    Actions::advance(cx, Duration::from_millis(500));
+    assert!(app.update(cx, |w, cx| w.notifications(cx).is_empty()));
+    app.click(
+        cx,
+        if uninstall {
+            "uninstall-from-agent"
+        } else {
+            "install-to-agent"
+        },
+    );
+    if scope == Scope::Project {
+        app.click(cx, "scope-choice-project");
+    }
+    app.click(
+        cx,
+        if uninstall {
+            "confirm-uninstall"
+        } else {
+            "confirm-install"
+        },
+    );
+    assert_eq!(app.update(cx, |w, cx| w.notifications(cx).len()), 1);
+}
+
+fn assert_custom_state(app: &Actions, scope: Scope, expected: EntryStatus) {
+    let root = if scope == Scope::User {
+        app.user.path()
+    } else {
+        app.project.path()
+    };
+    let cap = app.home.path().join("capabilities");
+    let records: capabilities::digests::DigestsFile =
+        serde_json::from_slice(&fs::read(cap.join("digests.json")).expect("records"))
+            .expect("digests");
+    for (kind, name, table) in [
+        (CapabilityKind::Skill, "custom-skill", &records.skills),
+        (CapabilityKind::Expert, "custom-expert", &records.experts),
+    ] {
+        assert_eq!(
+            capabilities::status(app.home.path(), kind, name, Agent::Codex, scope, root, true)
+                .status,
+            expected
+        );
+        let entry = &table[name];
+        let agent = Agent::Codex.definition().identity.cli_name;
+        let digest = match scope {
+            Scope::User => entry.agents.get(agent),
+            Scope::Project => entry
+                .projects
+                .values()
+                .next()
+                .and_then(|p| p.agents.get(agent)),
+        };
+        let actual = capabilities::on_disk_digest(kind, Agent::Codex, scope, root, name)
+            .expect("disk digest");
+        assert_eq!(digest.cloned().flatten(), actual);
+    }
+    assert_eq!(
+        capabilities::on_disk_digest(CapabilityKind::Skill, Agent::Codex, scope, root, "disabled")
+            .expect("disabled"),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn overall_actions_use_injected_home_and_track_each_scope(cx: &mut TestAppContext) {
+    let app = Actions::seeded(cx, |home, _, _| {
+        capabilities::create_skill(home, "custom-skill").expect("skill");
+        capabilities::save_expert(
+            home,
+            "custom-expert",
+            "---\nname: custom-expert\ndescription: Example\n---\nbody\n",
+        )
+        .expect("expert");
+        capabilities::create_skill(home, "disabled").expect("skill");
+        capabilities::set_enabled(home, CapabilityKind::Skill, "disabled", false).expect("disable");
+    });
+    for scope in [Scope::User, Scope::Project] {
+        overall_action(&app, cx, scope, false);
+        assert_custom_state(&app, scope, EntryStatus::Installed);
+    }
+    overall_action(&app, cx, Scope::Project, true);
+    assert_custom_state(&app, Scope::Project, EntryStatus::Missing);
+    assert_custom_state(&app, Scope::User, EntryStatus::Installed);
+    overall_action(&app, cx, Scope::User, true);
+    assert_custom_state(&app, Scope::User, EntryStatus::Missing);
 }
 
 fn save_custom_version(home: &Path, kind: CapabilityKind, version: &str) {

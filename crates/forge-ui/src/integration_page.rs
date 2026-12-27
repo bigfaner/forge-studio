@@ -127,6 +127,77 @@ impl IntegrationPageEnv {
             claude_command: claude_command(&install_env.path_entries),
         }
     }
+
+    fn run_overall(
+        &self,
+        agent_ix: usize,
+        uninstall: bool,
+        scope: Scope,
+        root: &Path,
+    ) -> RunOutcome {
+        let action = RunAction::of(uninstall);
+        let Some(exe) = &self.exe else {
+            return RunOutcome {
+                action,
+                error: Some("未找到 forge 可执行文件，安装未执行".into()),
+                lines: Vec::new(),
+            };
+        };
+        let claude = self
+            .claude_command
+            .as_ref()
+            .map(|path| path.to_string_lossy());
+        let mut request = InstallRequest::system(
+            scope,
+            &self.user_root,
+            root,
+            exe,
+            claude.as_deref(),
+            chrono::Utc::now(),
+            &forge_mcp::TOOL_NAMES,
+        );
+        request.uninstall = uninstall;
+        request.runner = self.runner.as_ref();
+        let (result, lines) = perform_request(agent_ix, &request, Some(&self.forge_home));
+        RunOutcome {
+            action,
+            error: result.err().map(|error| error.to_string()),
+            lines,
+        }
+    }
+}
+
+impl RunOutcome {
+    fn toast_text(
+        &self,
+        agent_ix: usize,
+        scope: Scope,
+        target_name: Option<&str>,
+        switchable: bool,
+    ) -> String {
+        let agent = AGENTS
+            .get(agent_ix)
+            .map_or("", |agent| agent.definition().identity.display_name);
+        let hints = AGENTS
+            .get(agent_ix)
+            .map_or(&[] as &[(forge_agents::HintScope, &'static str)], |agent| {
+                agent.definition().install.hints
+            });
+        let failure = self.error.as_deref();
+        let copy = catalog::ToastCopy {
+            capability: "全部技能与专家",
+            agent,
+            scope,
+            project_name: target_name,
+            uninstall: self.action == RunAction::Uninstall,
+            failure,
+            backed_up: catalog::emit_has_prefix(&self.lines, catalog::EMIT_BACKUP_PREFIX),
+            host_hint: failure.is_none() && catalog::emit_host_hint(&self.lines, hints, scope),
+            mcp_skipped: catalog::emit_has_prefix(&self.lines, catalog::EMIT_MCP_SKIP_PREFIX),
+            switch_hint: switchable && failure.is_none(),
+        };
+        catalog::toast_copy_with_output(&copy, &self.lines)
+    }
 }
 
 #[must_use]
@@ -152,40 +223,9 @@ pub fn perform(
     exe: &Path,
     claude_command: Option<&str>,
 ) -> (Result<(), InstallError>, Vec<(bool, String)>) {
-    perform_with_runner(
-        agent_ix,
-        uninstall,
-        scope,
-        project_root,
-        &env.home_root,
-        exe,
-        &forge_infra::ports::SystemRunner,
-        claude_command,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "安装请求与可注入的执行器需要同一套目标参数"
-)]
-fn perform_with_runner(
-    agent_ix: usize,
-    uninstall: bool,
-    scope: Scope,
-    project_root: &Path,
-    home_root: &Path,
-    exe: &Path,
-    runner: &dyn CommandRunner,
-    claude_command: Option<&str>,
-) -> (Result<(), InstallError>, Vec<(bool, String)>) {
-    let Some(agent) = AGENTS.get(agent_ix) else {
-        let text = format!("未知的 Agent 序号 {agent_ix}");
-        return (Err(InstallError::Io(io::Error::other(text))), Vec::new());
-    };
-    let mut lines = Vec::new();
     let mut request = InstallRequest::system(
         scope,
-        home_root,
+        &env.home_root,
         project_root,
         exe,
         claude_command,
@@ -193,12 +233,29 @@ fn perform_with_runner(
         &forge_mcp::TOOL_NAMES,
     );
     request.uninstall = uninstall;
-    request.runner = runner;
+    perform_request(agent_ix, &request, None)
+}
+
+fn perform_request(
+    agent_ix: usize,
+    request: &InstallRequest<'_>,
+    forge_home: Option<&Path>,
+) -> (Result<(), InstallError>, Vec<(bool, String)>) {
+    let Some(agent) = AGENTS.get(agent_ix) else {
+        let text = format!("未知的 Agent 序号 {agent_ix}");
+        return (Err(InstallError::Io(io::Error::other(text))), Vec::new());
+    };
+    let mut lines = Vec::new();
     let result = {
         let mut emit = |stdout: bool, text: &str| {
             lines.push((stdout, text.to_owned()));
         };
-        forge_agents::install::run(*agent, &request, &mut emit)
+        match forge_home {
+            Some(home) => {
+                forge_agents::install::run_with_enabled_custom(*agent, request, home, &mut emit)
+            }
+            None => forge_agents::install::run(*agent, request, &mut emit),
+        }
     };
     if let Err(error) = &result {
         lines.push((false, error.to_string()));
@@ -2738,46 +2795,15 @@ impl IntegrationPage {
         let Some(env) = self.env.clone() else {
             return;
         };
-        let exe = env.exe.clone();
-        let claude_command = env
-            .claude_command
-            .as_ref()
-            .map(|command| command.to_string_lossy().into_owned());
         let studio = self.studio.clone();
         let current_key = self.project_key.clone();
         cx.spawn(async move |page, cx| {
             let outcome = cx
-                .background_spawn(async move {
-                    match exe {
-                        Some(exe) => {
-                            let (result, lines) = perform_with_runner(
-                                agent_ix,
-                                uninstall,
-                                scope,
-                                &root,
-                                &env.user_root,
-                                &exe,
-                                env.runner.as_ref(),
-                                claude_command.as_deref(),
-                            );
-                            RunOutcome {
-                                action: RunAction::of(uninstall),
-                                error: result.err().map(|error| error.to_string()),
-                                lines,
-                            }
-                        }
-                        None => RunOutcome {
-                            action: RunAction::of(uninstall),
-                            error: Some("未找到 forge 可执行文件，安装未执行".into()),
-                            lines: Vec::new(),
-                        },
-                    }
-                })
+                .background_spawn(async move { env.run_overall(agent_ix, uninstall, scope, &root) })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 Self::push_run_toasts(
                     agent_ix,
-                    uninstall,
                     scope,
                     target_key.clone(),
                     target_name.as_deref(),
@@ -2805,7 +2831,6 @@ impl IntegrationPage {
     )]
     fn push_run_toasts(
         agent_ix: usize,
-        uninstall: bool,
         scope: Scope,
         target_key: Option<String>,
         target_name: Option<&str>,
@@ -2815,29 +2840,10 @@ impl IntegrationPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let agent = AGENTS
-            .get(agent_ix)
-            .map_or("", |agent| agent.definition().identity.display_name);
-        let hints = AGENTS
-            .get(agent_ix)
-            .map_or(&[] as &[(forge_agents::HintScope, &'static str)], |agent| {
-                agent.definition().install.hints
-            });
         let failure = outcome.error.as_deref();
         let switchable =
             toast_switchable(scope, target_key.as_deref(), current_key) && studio.is_some();
-        let text = catalog::toast_copy(&catalog::ToastCopy {
-            capability: "全部技能与专家",
-            agent,
-            scope,
-            project_name: target_name,
-            uninstall,
-            failure,
-            backed_up: catalog::emit_has_prefix(&outcome.lines, catalog::EMIT_BACKUP_PREFIX),
-            host_hint: failure.is_none() && catalog::emit_host_hint(&outcome.lines, hints, scope),
-            mcp_skipped: catalog::emit_has_prefix(&outcome.lines, catalog::EMIT_MCP_SKIP_PREFIX),
-            switch_hint: switchable && failure.is_none(),
-        });
+        let text = outcome.toast_text(agent_ix, scope, target_name, switchable);
         let note = if failure.is_some() {
             Notification::error(text)
         } else {
@@ -3227,6 +3233,54 @@ mod tests {
         assert_eq!(RunAction::of(false).label(), "安装");
         assert_eq!(RunAction::of(true), RunAction::Uninstall);
         assert_eq!(RunAction::of(true).label(), "卸载");
+    }
+
+    #[test]
+    fn overall_conflict_toast_reports_the_directory_containing_the_previous_skill() {
+        let home = tempdir().expect("forge");
+        let user = tempdir().expect("user");
+        let project = tempdir().expect("project");
+        let env = IntegrationPageEnv {
+            forge_home: home.path().to_owned(),
+            user_root: user.path().to_owned(),
+            runner: Arc::new(RefuseRunner),
+            exe: Some(home.path().join("forge")),
+            claude_command: None,
+        };
+        let agent_ix = agent_ix_of(Agent::Codex.definition().identity.display_name).expect("Codex");
+        let name = "backup-skill";
+        capabilities::create_skill(home.path(), name).expect("skill");
+        for (scope, root) in [(Scope::User, user.path()), (Scope::Project, project.path())] {
+            let first = env.run_overall(agent_ix, false, scope, root);
+            assert_eq!(first.error, None);
+            let rel = Path::new(name).join("SKILL.md");
+            let file = Agent::Codex
+                .definition()
+                .install
+                .layout(scope)
+                .skill_dir
+                .resolve(root)
+                .join(&rel);
+            fs::write(file, b"edited").expect("edit");
+            let run = env.run_overall(agent_ix, false, scope, root);
+            assert_eq!(run.error, None);
+            let dir = run
+                .lines
+                .iter()
+                .find_map(|(_, line)| line.strip_prefix(catalog::EMIT_BACKUP_PREFIX))
+                .expect("backup");
+            let base = match scope {
+                Scope::User => root.join("backup"),
+                Scope::Project => root.join(".forge").join("backup"),
+            };
+            assert!(Path::new(dir).starts_with(base));
+            assert_eq!(
+                fs::read(Path::new(dir).join("skills").join(&rel)).expect("backup copy"),
+                b"edited"
+            );
+            let text = run.toast_text(agent_ix, scope, Some("演示项目"), false);
+            assert!(text.contains(&format!("已备份到 {dir}")), "{text}");
+        }
     }
 
     #[test]
