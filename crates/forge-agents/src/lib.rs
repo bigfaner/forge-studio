@@ -77,8 +77,7 @@ mod tests {
             normalize;
         let _: fn(&AgentDefinition, Scope, &Path) -> PathBuf = agents_dir;
         let _: fn(&AgentDefinition, &Path, &str) -> bool = is_expert_file_installed;
-        let _: fn(&AgentDefinition, CapabilityKind, Scope, &Path, &str) -> EntryStatus =
-            builtin_status;
+        let _: fn(Agent, CapabilityKind, Scope, &Path, &str) -> EntryStatus = builtin_status;
         let _: fn(&AgentDefinition, &str) -> Result<String, RenderError> = render_expert;
         let _: fn(&AgentDefinition, &[&str]) -> Result<Option<String>, RenderError> =
             render_expert_tools;

@@ -547,7 +547,7 @@ fn scope_dirs(agent: Agent, env: &AssetEnv<'_>) -> (PathBuf, PathBuf) {
     )
 }
 
-fn builtin_content<'a>(
+pub(crate) fn builtin_content<'a>(
     table: &'a [(&'static str, &'static str)],
     name: &str,
     kind: &str,

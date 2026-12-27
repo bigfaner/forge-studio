@@ -933,18 +933,18 @@ fn agent_root_hint(definition: &AgentDefinition) -> String {
 }
 
 #[must_use]
-pub fn missing_count(definition: &AgentDefinition, root: &Path) -> usize {
+pub fn missing_count(agent: Agent, root: &Path) -> usize {
     let skill_missing = SKILLS
         .iter()
         .filter(|(name, _)| {
-            builtin_status(definition, CapabilityKind::Skill, Scope::User, root, name)
+            builtin_status(agent, CapabilityKind::Skill, Scope::User, root, name)
                 != EntryStatus::Installed
         })
         .count();
     let expert_missing = EXPERTS
         .iter()
         .filter(|(name, _)| {
-            builtin_status(definition, CapabilityKind::Expert, Scope::User, root, name)
+            builtin_status(agent, CapabilityKind::Expert, Scope::User, root, name)
                 != EntryStatus::Installed
         })
         .count();
@@ -967,7 +967,7 @@ pub fn agent_cards(root: &Path) -> Vec<AgentCard> {
             AgentCard {
                 display_name: definition.identity.display_name,
                 base_dir: user_base_dir(definition, root),
-                missing: missing_count(definition, root),
+                missing: missing_count(*agent, root),
             }
         })
         .collect()
@@ -4101,7 +4101,7 @@ mod tests {
             user.path(),
             Agent::Codex.definition().identity.display_name,
         );
-        // 扫描只按在场判定内置条目、不会给出「待更新」；这里把首行直接标成待更新来驱动更新动作。
+        // 直接把首行标成待更新，隔离扫描时序，只驱动更新与撤销路径。
         let mark_stale = |cx: &mut App| {
             page.update(cx, |page, cx| {
                 assert_eq!(page.all_rows[0].name, name);

@@ -363,7 +363,7 @@ fn builtin_entries(
         .map(|(name, source)| Entry {
             statuses: AGENTS
                 .iter()
-                .map(|agent| builtin_status(agent.definition(), kind, scope, scope_root, name))
+                .map(|agent| builtin_status(*agent, kind, scope, scope_root, name))
                 .collect(),
             name: (*name).to_string(),
             description: description(source).to_string(),
@@ -2420,15 +2420,19 @@ mod tests {
                     != install.layout(Scope::User).skill_dir.resolve(root.path())
             })
             .expect("at least one agent has distinct project/user skill_dir");
-        let skill_def = AGENTS[skill_agent_ix].definition();
-        let project_skill_dir = skill_def
-            .install
-            .layout(Scope::Project)
-            .skill_dir
-            .resolve(root.path())
-            .join(skill_name);
-        fs::create_dir_all(&project_skill_dir).expect("mkdir project skill");
-        fs::write(project_skill_dir.join("SKILL.md"), "# skill").expect("write project skill");
+        let project_env = forge_agents::install::AssetEnv {
+            scope: Scope::Project,
+            home_root: root.path(),
+            project_root: root.path(),
+            now_utc: chrono::Utc::now(),
+        };
+        forge_agents::install::install_skill(
+            AGENTS[skill_agent_ix],
+            &project_env,
+            &forge_agents::install::SkillRef::Builtin { name: skill_name },
+            &mut |_, _| {},
+        )
+        .expect("install project skill");
 
         let user_scan = rescan(home.path(), Scope::User, root.path());
         let project_scan = rescan(home.path(), Scope::Project, root.path());
@@ -2456,21 +2460,13 @@ mod tests {
                     != agents_dir(def, Scope::User, root.path())
             })
             .expect("at least one agent has distinct project/user agents_dir");
-        let expert_def = AGENTS[expert_agent_ix].definition();
-        let project_agents_dir = agents_dir(expert_def, Scope::Project, root.path());
-        let shape = expert_def.install.expert_file;
-        if let Some(nested) = shape.nested_file {
-            let dir = project_agents_dir.join(expert_name);
-            fs::create_dir_all(&dir).expect("mkdir project expert");
-            fs::write(dir.join(nested), "# expert").expect("write project nested expert");
-        } else {
-            fs::create_dir_all(&project_agents_dir).expect("mkdir project agents dir");
-            fs::write(
-                project_agents_dir.join(format!("{expert_name}.{}", shape.extension)),
-                "# expert",
-            )
-            .expect("write project flat expert");
-        }
+        forge_agents::install::install_expert(
+            AGENTS[expert_agent_ix],
+            &project_env,
+            &forge_agents::install::ExpertRef::Builtin { name: expert_name },
+            &mut |_, _| {},
+        )
+        .expect("install project expert");
 
         let user_scan = rescan(home.path(), Scope::User, root.path());
         let project_scan = rescan(home.path(), Scope::Project, root.path());

@@ -19,13 +19,12 @@ use thiserror::Error;
 use crate::digest::file_digest;
 use crate::install::write_atomic;
 use crate::install::{
-    AssetEnv, ExpertRef, InstallError, SkillRef, install_expert, install_skill, uninstall_expert,
-    uninstall_skill, write_tree_atomically,
+    AssetEnv, ExpertRef, InstallError, SkillRef, builtin_content, install_expert, install_skill,
+    uninstall_expert, uninstall_skill, write_tree_atomically,
 };
+use crate::render::render_skill_files;
 use crate::render_expert;
-use crate::{
-    AGENTS, Agent, AgentDefinition, RenderError, Scope, agents_dir, is_expert_file_installed,
-};
+use crate::{AGENTS, Agent, RenderError, Scope, agents_dir};
 
 #[derive(Debug, Error)]
 pub enum CapabilityError {
@@ -1063,32 +1062,83 @@ fn recorded_digest(
     file.lookup(kind, name, agent, scope, &project_digest_key(scope_root))
 }
 
+/// 内置条目按随包正本的渲染结果比对：落点缺 SKILL.md / 专家文件为 Missing，
+/// 托管清单内文件与渲染结果摘要一致为 Installed，否则为 Stale；安装时保留的非托管文件不参与比对。
 #[must_use]
 pub fn builtin_status(
-    definition: &AgentDefinition,
+    agent: Agent,
     kind: CapabilityKind,
     scope: Scope,
     scope_root: &Path,
     name: &str,
 ) -> EntryStatus {
-    let installed = match kind {
-        CapabilityKind::Skill => definition
-            .install
-            .layout(scope)
-            .skill_dir
-            .resolve(scope_root)
-            .join(name)
-            .join("SKILL.md")
-            .is_file(),
+    builtin_status_checked(agent, kind, scope, scope_root, name).unwrap_or(EntryStatus::Unknown)
+}
+
+fn builtin_status_checked(
+    agent: Agent,
+    kind: CapabilityKind,
+    scope: Scope,
+    scope_root: &Path,
+    name: &str,
+) -> Result<EntryStatus, CapabilityError> {
+    let definition = agent.definition();
+    let (rendered, on_disk) = match kind {
+        CapabilityKind::Skill => {
+            let managed =
+                render_skill_files(definition, builtin_content(crate::SKILLS, name, "技能")?)?
+                    .into_iter()
+                    .map(|(rel, text)| (rel, text.into_bytes()))
+                    .collect::<BTreeMap<_, _>>();
+            (
+                tree_digest(&managed),
+                managed_tree_digest(agent, scope, scope_root, name, &managed)?,
+            )
+        }
         CapabilityKind::Expert => {
-            is_expert_file_installed(definition, &agents_dir(definition, scope, scope_root), name)
+            let rendered =
+                render_expert(definition, builtin_content(crate::EXPERTS, name, "专家")?)?;
+            (
+                file_digest(rendered.as_bytes()),
+                on_disk_digest(kind, agent, scope, scope_root, name)?,
+            )
         }
     };
-    if installed {
-        EntryStatus::Installed
-    } else {
-        EntryStatus::Missing
+    Ok(match on_disk {
+        None => EntryStatus::Missing,
+        Some(on_disk) if on_disk == rendered => EntryStatus::Installed,
+        Some(_) => EntryStatus::Stale,
+    })
+}
+
+fn managed_tree_digest(
+    agent: Agent,
+    scope: Scope,
+    scope_root: &Path,
+    name: &str,
+    managed: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<Option<String>, CapabilityError> {
+    let dir = agent
+        .definition()
+        .install
+        .layout(scope)
+        .skill_dir
+        .resolve(scope_root)
+        .join(name);
+    if !dir.join("SKILL.md").is_file() {
+        return Ok(None);
     }
+    let mut files = BTreeMap::new();
+    for rel in managed.keys() {
+        match fs::read(dir.join(rel)) {
+            Ok(bytes) => {
+                files.insert(rel.clone(), bytes);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(Some(tree_digest(&files)))
 }
 
 #[must_use]
@@ -1167,8 +1217,7 @@ mod tests {
             &mut |_, _| {},
         )
         .expect("update");
-        let rendered =
-            crate::render::render_skill_files(agent.definition(), source).expect("render");
+        let rendered = render_skill_files(agent.definition(), source).expect("render");
         assert_eq!(
             fs::read_to_string(dir.join("SKILL.md")).expect("新技能"),
             rendered[Path::new("SKILL.md")]
@@ -1877,109 +1926,140 @@ mod tests {
         );
     }
 
+    fn user_env(root: &Path) -> AssetEnv<'_> {
+        AssetEnv {
+            scope: Scope::User,
+            home_root: root,
+            project_root: root,
+            now_utc: chrono::Utc::now(),
+        }
+    }
+
+    fn project_env<'a>(home_root: &'a Path, project_root: &'a Path) -> AssetEnv<'a> {
+        AssetEnv {
+            scope: Scope::Project,
+            home_root,
+            project_root,
+            now_utc: chrono::Utc::now(),
+        }
+    }
+
     #[test]
-    fn builtin_status_follows_skill_and_expert_layouts_across_scopes() {
+    fn builtin_skill_status_tracks_bundled_rendering() {
         let user_root = tempdir().expect("user root");
-        let project_root = tempdir().expect("project root");
         let skill_name = crate::SKILLS[0].0;
-        let expert_name = crate::EXPERTS[0].0;
+        let env = user_env(user_root.path());
 
         for agent in AGENTS {
-            let def = agent.definition();
-            assert_eq!(
-                builtin_status(
-                    def,
-                    CapabilityKind::Skill,
-                    Scope::User,
-                    user_root.path(),
-                    skill_name
-                ),
-                EntryStatus::Missing
-            );
-            let skill_dir = def
+            let skill_dir = agent
+                .definition()
                 .install
                 .layout(Scope::User)
                 .skill_dir
                 .resolve(user_root.path())
                 .join(skill_name);
-            fs::create_dir_all(&skill_dir).expect("mkdir user skill");
-            assert_eq!(
+            let status = || {
                 builtin_status(
-                    def,
+                    agent,
                     CapabilityKind::Skill,
                     Scope::User,
                     user_root.path(),
-                    skill_name
-                ),
-                EntryStatus::Missing
-            );
-            fs::write(skill_dir.join("SKILL.md"), "# 技能").expect("write user skill");
+                    skill_name,
+                )
+            };
+            assert_eq!(status(), EntryStatus::Missing);
+
+            install_skill(
+                agent,
+                &env,
+                &SkillRef::Builtin { name: skill_name },
+                &mut |_, _| {},
+            )
+            .expect("install builtin skill");
+            assert_eq!(status(), EntryStatus::Installed);
+
+            fs::create_dir_all(skill_dir.join("notes")).expect("mkdir unmanaged");
+            fs::write(skill_dir.join("notes").join("keep.txt"), "keep").expect("unmanaged file");
             assert_eq!(
-                builtin_status(
-                    def,
-                    CapabilityKind::Skill,
-                    Scope::User,
-                    user_root.path(),
-                    skill_name
-                ),
-                EntryStatus::Installed
+                status(),
+                EntryStatus::Installed,
+                "non-managed files must not count as stale"
             );
+
+            fs::write(skill_dir.join("SKILL.md"), "# 手改").expect("edit skill");
+            assert_eq!(status(), EntryStatus::Stale);
+
+            fs::remove_file(skill_dir.join("SKILL.md")).expect("remove skill");
+            assert_eq!(status(), EntryStatus::Missing);
         }
+    }
 
-        let codex = Agent::Codex.definition();
-        let project_skill_dir = codex
-            .install
-            .layout(Scope::Project)
-            .skill_dir
-            .resolve(project_root.path())
-            .join(skill_name);
-        fs::create_dir_all(&project_skill_dir).expect("mkdir project skill");
-        fs::write(project_skill_dir.join("SKILL.md"), "# 技能").expect("write project skill");
-        assert_eq!(
-            builtin_status(
-                codex,
-                CapabilityKind::Skill,
-                Scope::Project,
-                project_root.path(),
-                skill_name
-            ),
-            EntryStatus::Installed
-        );
+    #[test]
+    fn builtin_expert_status_tracks_bundled_rendering() {
+        let user_root = tempdir().expect("user root");
+        let project_root = tempdir().expect("project root");
+        let expert_name = crate::EXPERTS[0].0;
 
-        let claude = Agent::ClaudeCode.definition();
-        let claude_agents = agents_dir(claude, Scope::User, user_root.path());
-        fs::create_dir_all(&claude_agents).expect("mkdir claude agents");
-        fs::write(claude_agents.join(format!("{expert_name}.md")), "md").expect("write flat");
-        assert_eq!(
+        let claude = Agent::ClaudeCode;
+        let user = user_env(user_root.path());
+        install_expert(
+            claude,
+            &user,
+            &ExpertRef::Builtin { name: expert_name },
+            &mut |_, _| {},
+        )
+        .expect("install flat expert");
+        let flat_status = || {
             builtin_status(
                 claude,
                 CapabilityKind::Expert,
                 Scope::User,
                 user_root.path(),
-                expert_name
-            ),
-            EntryStatus::Installed
-        );
+                expert_name,
+            )
+        };
+        assert_eq!(flat_status(), EntryStatus::Installed);
 
-        let agy = Agent::Antigravity.definition();
-        let agy_agents = agents_dir(agy, Scope::Project, project_root.path());
-        let nested_file = agy
-            .install
-            .expert_file
-            .nested_file
-            .expect("antigravity uses nested expert file");
-        fs::create_dir_all(agy_agents.join(expert_name)).expect("mkdir nested");
-        fs::write(agy_agents.join(expert_name).join(nested_file), "md").expect("write nested");
-        assert_eq!(
+        let flat = agents_dir(claude.definition(), Scope::User, user_root.path())
+            .join(format!("{expert_name}.md"));
+        fs::write(&flat, "# 手改").expect("edit flat expert");
+        assert_eq!(flat_status(), EntryStatus::Stale);
+        fs::remove_file(&flat).expect("remove flat expert");
+        assert_eq!(flat_status(), EntryStatus::Missing);
+
+        let agy = Agent::Antigravity;
+        let project = project_env(user_root.path(), project_root.path());
+        install_expert(
+            agy,
+            &project,
+            &ExpertRef::Builtin { name: expert_name },
+            &mut |_, _| {},
+        )
+        .expect("install nested expert");
+        let nested_status = || {
             builtin_status(
                 agy,
                 CapabilityKind::Expert,
                 Scope::Project,
                 project_root.path(),
-                expert_name
-            ),
-            EntryStatus::Installed
-        );
+                expert_name,
+            )
+        };
+        assert_eq!(nested_status(), EntryStatus::Installed);
+
+        let nested_file = agy
+            .definition()
+            .install
+            .expert_file
+            .nested_file
+            .expect("antigravity uses nested expert file");
+        let nested = agents_dir(agy.definition(), Scope::Project, project_root.path())
+            .join(expert_name)
+            .join(nested_file);
+        fs::write(&nested, "# 手改").expect("edit nested expert");
+        assert_eq!(nested_status(), EntryStatus::Stale);
+        fs::remove_file(&nested).expect("remove nested expert");
+        assert_eq!(nested_status(), EntryStatus::Missing);
     }
 
     #[cfg(unix)]
