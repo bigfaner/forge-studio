@@ -1,4 +1,5 @@
 mod cli_locate;
+pub mod settings;
 
 use std::fs;
 use std::io;

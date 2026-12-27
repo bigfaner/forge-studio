@@ -1,4 +1,4 @@
-//! forge 根四级发现与 Forge CLI 五级定位契约测试：假探针按级命中驱动。
+//! forge 根四级发现、Forge CLI 五级定位与 studio-settings 读写的契约测试。
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -6,11 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use forge_infra::forge_home::settings::{self, FILE_NAME, StudioSettings};
 use forge_infra::forge_home::{
     ForgeCliLevel, FoundLevel, discover_forge_home, forge_cli_path, forge_cli_sibling,
     locate_forge_cli, pathext_candidates, validate_explicit,
 };
 use forge_infra::ports::EnvProbe;
+use serde_json::json;
 
 struct FakeProbe {
     vars: BTreeMap<&'static str, String>,
@@ -661,5 +663,135 @@ fn windows_fixed_levels_only_accept_forge_exe() -> Result<(), Box<dyn Error>> {
         .expect("PATH 上的 forge.exe 应命中");
     assert_eq!(found.path, c.path_hit);
     assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+    Ok(())
+}
+
+fn dir_entries(dir: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn read_settings_json(root: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
+    let text = fs::read_to_string(root.join(FILE_NAME))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+#[test]
+fn settings_missing_file_reads_default_without_warning() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let (settings, warning) = settings::load(tmp.path());
+    assert_eq!(settings, StudioSettings::default());
+    assert_eq!(settings.forge_cli_path, None);
+    assert_eq!(warning, None);
+    Ok(())
+}
+
+#[test]
+fn settings_store_writes_single_pretty_key_and_loads_back_without_tmp_residue()
+-> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let cli = tmp.path().join("bin").join("forge");
+    settings::store(
+        tmp.path(),
+        &StudioSettings {
+            forge_cli_path: Some(cli.clone()),
+        },
+    )?;
+    assert_eq!(FILE_NAME, "studio-settings.json");
+    assert_eq!(
+        read_settings_json(tmp.path())?,
+        json!({"forge_cli_path": cli})
+    );
+    assert_eq!(dir_entries(tmp.path())?, vec![FILE_NAME.to_owned()]);
+    let (settings, warning) = settings::load(tmp.path());
+    assert_eq!(settings.forge_cli_path, Some(cli));
+    assert_eq!(warning, None);
+    Ok(())
+}
+
+#[test]
+fn settings_store_none_writes_null_and_drops_previous_keys() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    fs::write(
+        tmp.path().join(FILE_NAME),
+        r#"{"forge_cli_path": "/old/forge", "legacy_key": 1}"#,
+    )?;
+    settings::store(tmp.path(), &StudioSettings::default())?;
+    assert_eq!(
+        read_settings_json(tmp.path())?,
+        json!({"forge_cli_path": null})
+    );
+    assert_eq!(dir_entries(tmp.path())?, vec![FILE_NAME.to_owned()]);
+    let (settings, warning) = settings::load(tmp.path());
+    assert_eq!(settings, StudioSettings::default());
+    assert_eq!(warning, None);
+    Ok(())
+}
+
+#[test]
+fn settings_store_replaces_corrupt_file() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let cli = tmp.path().join("forge");
+    fs::write(tmp.path().join(FILE_NAME), b"{ not json")?;
+    settings::store(
+        tmp.path(),
+        &StudioSettings {
+            forge_cli_path: Some(cli.clone()),
+        },
+    )?;
+    assert_eq!(
+        read_settings_json(tmp.path())?,
+        json!({"forge_cli_path": cli})
+    );
+    assert_eq!(dir_entries(tmp.path())?, vec![FILE_NAME.to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn settings_invalid_json_falls_back_to_default_with_warning() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    fs::write(tmp.path().join(FILE_NAME), b"{ not json")?;
+    let (settings, warning) = settings::load(tmp.path());
+    assert_eq!(settings, StudioSettings::default());
+    let warning = warning.expect("非法 JSON 应回默认并给出警告");
+    assert!(
+        warning.starts_with("studio-settings.json 非法，视为默认："),
+        "实际警告：{warning}"
+    );
+    Ok(())
+}
+
+#[test]
+fn settings_type_mismatch_falls_back_to_default_with_warning() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    fs::write(tmp.path().join(FILE_NAME), br#"{"forge_cli_path": 42}"#)?;
+    let (settings, warning) = settings::load(tmp.path());
+    assert_eq!(settings, StudioSettings::default());
+    let warning = warning.expect("类型不符应回默认并给出警告");
+    assert!(
+        warning.starts_with("studio-settings.json 非法，视为默认："),
+        "实际警告：{warning}"
+    );
+    Ok(())
+}
+
+#[test]
+fn settings_unknown_keys_are_ignored() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let cli = tmp.path().join("forge");
+    fs::write(
+        tmp.path().join(FILE_NAME),
+        format!(
+            r#"{{"future_key": {{"nested": [1, 2]}}, "forge_cli_path": {}}}"#,
+            serde_json::to_string(&cli)?
+        ),
+    )?;
+    let (settings, warning) = settings::load(tmp.path());
+    assert_eq!(settings.forge_cli_path, Some(cli));
+    assert_eq!(warning, None);
     Ok(())
 }
