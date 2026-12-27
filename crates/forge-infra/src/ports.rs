@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -27,6 +29,9 @@ pub struct RunError {
 pub trait EnvProbe: Send + Sync {
     fn env_var(&self, name: &str) -> Option<String>;
     fn path_exists(&self, path: &Path) -> bool;
+    fn path_is_executable(&self, path: &Path) -> bool {
+        self.path_exists(path)
+    }
     fn cwd(&self) -> PathBuf;
 }
 
@@ -152,6 +157,11 @@ impl EnvProbe for SystemProbe {
 
     fn path_exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+
+    #[cfg(unix)]
+    fn path_is_executable(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
     }
 
     fn cwd(&self) -> PathBuf {
