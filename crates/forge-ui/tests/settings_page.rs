@@ -253,6 +253,199 @@ fn settings_page_saves_new_path_and_integration_rescans(cx: &mut TestAppContext)
     );
 }
 
+mod path_validation {
+    use gpui_kit::base::test_support::ElementSnapshot;
+
+    use super::*;
+
+    const SAVE_ID: &str = "settings-forge-cli-save";
+    const ERROR_ID: &str = "settings-forge-cli-path-error";
+    const EFFECTIVE_ID: &str = "settings-forge-cli-effective";
+
+    fn open_settings(
+        forge_root: &Path,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Root>, Entity<SettingsPage>) {
+        let (window, studio) = open_studio(forge_root, cx);
+        navigate(&studio, window, cx, NavTarget::Settings);
+        let page = page_view::<SettingsPage>(&studio, window, cx, PageId::Settings);
+        (window, page)
+    }
+
+    fn wait_check_settled(
+        page: &Entity<SettingsPage>,
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+    ) {
+        for _ in 0..20 {
+            let settled = page.read_with(cx, |page, _| {
+                page.path_error().is_some() || page.save_enabled()
+            });
+            render(window, cx);
+            if settled {
+                return;
+            }
+        }
+        panic!("路径校验未返回");
+    }
+
+    fn find(
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+        id: &'static str,
+    ) -> Option<ElementSnapshot> {
+        cx.update_window(window.into(), |_, window, _| window.try_find(id))
+            .expect("查找元素")
+    }
+
+    fn save_disabled(window: WindowHandle<Root>, cx: &mut TestAppContext) -> Option<bool> {
+        find(window, cx, SAVE_ID).expect("保存按钮在场").disabled()
+    }
+
+    fn settings_file(forge_root: &Path) -> Option<Vec<u8>> {
+        std::fs::read(forge_root.join(settings::FILE_NAME)).ok()
+    }
+
+    #[gpui_kit::test]
+    fn missing_path_shows_error_disables_save_and_keeps_stored_value(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().expect("forge 根");
+        let home = home.path();
+        let saved = home.join("custom").join("forge-cli");
+        write_executable(&saved);
+        settings::store(
+            home,
+            &StudioSettings {
+                forge_cli_path: Some(saved.clone()),
+            },
+        )
+        .expect("预置设置");
+        let before = settings_file(home);
+
+        let (window, page) = open_settings(home, cx);
+        wait_forge_cli_ready(&page, cx);
+        let missing = home.join("custom").join("missing-cli");
+        set_input(&page, window, cx, &missing.display().to_string());
+        wait_check_settled(&page, window, cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_error()),
+            Some("路径不存在")
+        );
+        assert!(
+            find(window, cx, ERROR_ID).is_some_and(|snapshot| snapshot.visible()),
+            "校验失败时值列下一行显示「路径不存在」错误行"
+        );
+        assert!(
+            find(window, cx, EFFECTIVE_ID).is_none(),
+            "错误行取代「当前生效」"
+        );
+        assert_eq!(save_disabled(window, cx), Some(true), "校验失败时保存禁用");
+        assert_eq!(
+            page.read_with(cx, SettingsPage::path_input_value),
+            missing.display().to_string(),
+            "输入保留，不清空不回滚"
+        );
+
+        click(window, cx, SAVE_ID);
+        cx.run_until_parked();
+        assert_eq!(settings_file(home), before, "studio-settings.json 未变");
+        assert_eq!(
+            settings::load(home).0.forge_cli_path,
+            Some(saved.clone()),
+            "旧值仍在磁盘"
+        );
+        assert_eq!(
+            page.read_with(cx, SettingsPage::path_input_value),
+            missing.display().to_string(),
+            "触发保存后输入仍保留"
+        );
+
+        set_input(&page, window, cx, &saved.display().to_string());
+        wait_check_settled(&page, window, cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_error()),
+            None,
+            "修正后提示消失"
+        );
+        assert!(find(window, cx, ERROR_ID).is_none(), "错误行消失");
+        assert!(
+            find(window, cx, EFFECTIVE_ID).is_some_and(|snapshot| snapshot.visible()),
+            "次行回到「当前生效」"
+        );
+        assert!(
+            page.read_with(cx, |page, _| page.save_enabled()),
+            "修正后保存可用"
+        );
+        assert_ne!(save_disabled(window, cx), Some(true), "保存按钮不再禁用");
+    }
+
+    #[gpui_kit::test]
+    fn relative_path_shows_error_and_never_writes(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().expect("forge 根");
+        let home = home.path();
+        let before = settings_file(home);
+
+        let (window, page) = open_settings(home, cx);
+        wait_forge_cli_ready(&page, cx);
+        set_input(&page, window, cx, "bin/forge");
+        wait_check_settled(&page, window, cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_error()),
+            Some("请填绝对路径")
+        );
+        assert!(
+            find(window, cx, ERROR_ID).is_some_and(|snapshot| snapshot.visible()),
+            "相对路径显示「请填绝对路径」错误行"
+        );
+        assert_eq!(save_disabled(window, cx), Some(true), "相对路径时保存禁用");
+
+        click(window, cx, SAVE_ID);
+        cx.run_until_parked();
+        assert_eq!(settings_file(home), before, "相对路径不落盘");
+        assert_eq!(
+            page.read_with(cx, SettingsPage::path_input_value),
+            "bin/forge",
+            "输入保留"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn existing_non_executable_path_saves_and_effective_reports_not_found(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().expect("forge 根");
+        let home = home.path();
+        let plain = home.join("custom").join("forge-cli");
+        std::fs::create_dir_all(plain.parent().expect("父目录")).expect("建目录");
+        std::fs::write(&plain, "not executable").expect("写普通文件");
+
+        let (window, page) = open_settings(home, cx);
+        wait_forge_cli_ready(&page, cx);
+        set_input(&page, window, cx, &plain.display().to_string());
+        wait_check_settled(&page, window, cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_error()),
+            None,
+            "存在性不查执行位"
+        );
+        assert!(find(window, cx, ERROR_ID).is_none(), "无错误行");
+        assert!(
+            page.read_with(cx, |page, _| page.save_enabled()),
+            "存在但不可执行的文件允许保存"
+        );
+
+        click(window, cx, SAVE_ID);
+        cx.run_until_parked();
+        assert_eq!(
+            settings::load(home).0.forge_cli_path,
+            Some(plain.clone()),
+            "新值落盘"
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.effective_path_label()),
+            "当前生效：未找到",
+            "解析器 fail-closed 显示「未找到」"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod path_toggle {
     use forge_infra::forge_home::zshrc::{self, MARKER};

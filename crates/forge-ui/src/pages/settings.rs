@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use forge_infra::forge_home::settings::{self, StudioSettings};
+use forge_infra::ports::{EnvProbe as _, SystemProbe};
 #[cfg(target_os = "macos")]
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,8 +10,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
-use gpui_kit::component::{ActiveTheme as _, ThemeMode};
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, ThemeMode, h_flex};
+use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -33,6 +34,48 @@ use crate::studio_read::studio_forge_root;
 const PATH_PLACEHOLDER: &str = "留空则自动探测";
 const PATH_ROW_LABEL: &str = "将 Forge CLI 加入 PATH";
 const PATH_LINE_ID: &str = "settings-path-line";
+const PATH_ERROR_ID: &str = "settings-forge-cli-path-error";
+const PATH_ERROR_NOT_FOUND: &str = "路径不存在";
+const PATH_ERROR_NOT_ABSOLUTE: &str = "请填绝对路径";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathError {
+    NotFound,
+    NotAbsolute,
+}
+
+impl PathError {
+    fn text(self) -> &'static str {
+        match self {
+            Self::NotFound => PATH_ERROR_NOT_FOUND,
+            Self::NotAbsolute => PATH_ERROR_NOT_ABSOLUTE,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PathCheck {
+    seq: u64,
+    in_flight: Option<u64>,
+    error: Option<PathError>,
+}
+
+impl PathCheck {
+    fn settle(&mut self, error: Option<PathError>) {
+        self.in_flight = None;
+        self.error = error;
+    }
+
+    fn settle_unless_stale(&mut self, seq: u64, error: Option<PathError>) {
+        if self.seq == seq {
+            self.settle(error);
+        }
+    }
+
+    fn is_settled_valid(&self) -> bool {
+        self.in_flight.is_none() && self.error.is_none()
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub use zshrc_toggle::ZshrcHomeOverride;
@@ -248,6 +291,7 @@ pub struct SettingsPage {
     path_input: Entity<InputState>,
     snapshot: Option<ForgeCliSnapshot>,
     saving: bool,
+    path_check: PathCheck,
     _path_events: Subscription,
     #[cfg(target_os = "macos")]
     path_enabled: Option<bool>,
@@ -269,12 +313,21 @@ pub fn build(
     let forge_root = studio_forge_root(cx);
     let path_input = cx.new(|cx| InputState::new(window, cx).placeholder(PATH_PLACEHOLDER));
     cx.new(|cx| {
-        let path_events = cx.subscribe(&path_input, |_, _, _: &InputEvent, cx| cx.notify());
+        let path_events = cx.subscribe(
+            &path_input,
+            |page: &mut SettingsPage, _, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    return;
+                }
+                page.validate_path(cx);
+            },
+        );
         let page = SettingsPage {
             forge_root,
             path_input,
             snapshot: None,
             saving: false,
+            path_check: PathCheck::default(),
             _path_events: path_events,
             #[cfg(target_os = "macos")]
             path_enabled: None,
@@ -297,6 +350,45 @@ impl SettingsPage {
     pub fn set_path_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.path_input
             .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.validate_path(cx);
+    }
+
+    /// 当前显示的校验错误；`None` 表示输入为空或已通过校验。
+    #[must_use]
+    pub fn path_error(&self) -> Option<&'static str> {
+        self.path_check.error.map(PathError::text)
+    }
+
+    #[must_use]
+    pub fn save_enabled(&self) -> bool {
+        self.snapshot.is_some() && !self.saving && self.path_check.is_settled_valid()
+    }
+
+    fn validate_path(&mut self, cx: &mut Context<Self>) {
+        let raw = self.path_input.read(cx).value().trim().to_owned();
+        self.path_check.seq += 1;
+        let seq = self.path_check.seq;
+        let error = match PathBuf::from(&raw) {
+            path if !path.is_absolute() => (!raw.is_empty()).then_some(PathError::NotAbsolute),
+            path => {
+                self.path_check.in_flight = Some(seq);
+                cx.notify();
+                cx.spawn(async move |page, cx| {
+                    let exists = cx
+                        .background_spawn(async move { SystemProbe.path_exists(&path) })
+                        .await;
+                    let _ = page.update(cx, |page, cx| {
+                        page.path_check
+                            .settle_unless_stale(seq, (!exists).then_some(PathError::NotFound));
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return;
+            }
+        };
+        self.path_check.settle(error);
+        cx.notify();
     }
 
     #[must_use]
@@ -338,6 +430,7 @@ impl SettingsPage {
             let _ = page.update_in(cx, |page, window, cx| {
                 page.snapshot = Some(snapshot);
                 page.sync_path_input(window, cx);
+                page.validate_path(cx);
                 #[cfg(target_os = "macos")]
                 page.apply_zshrc_read(zshrc);
                 cx.notify();
@@ -442,7 +535,7 @@ impl SettingsPage {
     }
 
     fn save_forge_cli_path(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if !self.save_enabled() {
             return;
         }
         let raw = self.path_input.read(cx).value().to_string();
@@ -454,9 +547,15 @@ impl SettingsPage {
         let settings = StudioSettings {
             forge_cli_path: next_path.clone(),
         };
+        let check_path = next_path.clone();
         cx.spawn(async move |page, cx| {
             let saved = cx
                 .background_spawn(async move {
+                    if let Some(path) = &check_path
+                        && !SystemProbe.path_exists(path)
+                    {
+                        return (Err(std::io::Error::other(PATH_ERROR_NOT_FOUND)), None);
+                    }
                     let stored = settings::store(&forge_root, &settings);
                     let effective = stored.as_ref().ok().and_then(|()| {
                         catalog::forge_cli_location(&forge_root).map(|location| location.path)
@@ -466,6 +565,9 @@ impl SettingsPage {
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.saving = false;
+                if saved.0.is_err() && next_path.is_some() {
+                    page.path_check.error = Some(PathError::NotFound);
+                }
                 page.finish_save(saved, next_path, restoring, window, cx);
                 cx.notify();
             });
@@ -498,9 +600,7 @@ impl SettingsPage {
     }
 
     fn forge_cli_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let ready = self.snapshot.is_some();
-        let effective_found = self.effective_path().is_some();
         let mut row = h_flex()
             .w_full()
             .flex_1()
@@ -519,7 +619,7 @@ impl SettingsPage {
                 Button::new("settings-forge-cli-save")
                     .small()
                     .primary()
-                    .disabled(self.saving)
+                    .disabled(!self.save_enabled())
                     .label("保存")
                     .on_click(cx.listener(|page, _, _, cx| {
                         page.save_forge_cli_path(cx);
@@ -529,22 +629,36 @@ impl SettingsPage {
         let body = v_flex()
             .gap(px(4.))
             .child(kv_row_w(cx, 108., "Forge CLI 可执行文件路径", row))
-            .child(kv_row_w(
-                cx,
-                108.,
-                "",
-                div()
-                    .id("settings-forge-cli-effective")
-                    .test_support()
-                    .text_size(px(12.5))
-                    .text_color(if effective_found {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(self.effective_path_label()),
-            ));
+            .child(kv_row_w(cx, 108., "", self.path_status_value(cx)));
         self.path_rows(cx, body)
+    }
+
+    /// 值列下一行：校验失败时为错误行（`form::Field::error` 同形），否则为「当前生效」。
+    fn path_status_value(&self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        if let Some(error) = self.path_check.error {
+            return h_flex()
+                .id(PATH_ERROR_ID)
+                .test_support()
+                .min_w_0()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(Icon::new(IconName::CircleX).xsmall())
+                .child(div().min_w_0().child(error.text()))
+                .into_any_element();
+        }
+        div()
+            .id("settings-forge-cli-effective")
+            .test_support()
+            .text_size(px(12.5))
+            .text_color(if self.effective_path().is_some() {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
+            .child(self.effective_path_label())
+            .into_any_element()
     }
 
     fn path_rows(&self, cx: &mut Context<Self>, body: Div) -> Div {
