@@ -1,8 +1,12 @@
+mod cli_locate;
+
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
 use crate::ports::EnvProbe;
+
+pub use cli_locate::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundLevel {
