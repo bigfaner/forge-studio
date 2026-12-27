@@ -374,7 +374,7 @@ flowchart LR
 | 9 能力管理与分发余项 | 能力包、其余技能短桩、专家定义、项目级托管块、适配表、核对与对账、Antigravity 链路；`install` 子命令与技能短桩已随轻量级路线交付 | 目标 10 | chore + public-api |
 | 10 知识库 | 索引、检索、写入闸、归并、召回与热度 | 轮到时写 | ui + public-api + function |
 | 11 项目与 worktree | 项目增改查、路径归属、每任务一个工作目录；并行在此之后才开 | 轮到时写 | ui + public-api + internal-api + function |
-| 12 Windows 打包 | 可直接运行的程序包 | 目标 11 | chore |
+| 12 Windows 打包 | 可直接运行的程序包；打包带 forge、安装器写用户 PATH；macOS/Linux 打包同口径 | 目标 11 | chore |
 | 13 无人值守（后置） | 来源、触发、评估与授权，主动干活必须有据；效果队列、定时趟、重启后队列恢复；起各 agent 的无头进程当工人、事件流解析、结构化报告代提交、终态映射 | 目标 6、8 中留给无人值守的部分 | 后置 |
 
 节点的 spec 轮到时再写。目标 4、6、8 已指向 task-kernel、task-dispatch；其余目标由上表的节点承接。
