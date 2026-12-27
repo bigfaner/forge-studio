@@ -441,7 +441,7 @@ fn hook_views_for(
 impl HooksPage {
     /// 装配期与失效回流的统一读入口：两级 HookView 进后台 Task 一次算好，
     /// 完成后重建状态与下拉；render 与事件处理器只读快照，零读盘。
-    fn reload_hook_views(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_hook_views(&mut self, cx: &mut Context<Self>) {
         let user_root = catalog::user_root();
         let project_root = self.project_root.clone();
         let forge_home = studio_forge_root(cx);

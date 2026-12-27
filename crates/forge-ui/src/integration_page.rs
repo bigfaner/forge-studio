@@ -1418,6 +1418,7 @@ pub struct IntegrationPage {
     all_rows: Vec<IntegrationRow>,
     custom_error: Option<String>,
     scanning: bool,
+    relocate_exe: bool,
     scan_generation: u64,
     status_filter: StatusFilter,
     highlighted_entry: Option<String>,
@@ -1568,6 +1569,7 @@ fn build_page(
             custom_error: None,
             scanning: true,
             scan_generation: 0,
+            relocate_exe: false,
             status_filter: StatusFilter::All,
             highlighted_entry: highlight,
             search_input,
@@ -1761,6 +1763,16 @@ impl IntegrationPage {
         cx.notify();
     }
 
+    #[must_use]
+    pub fn env_exe(&self) -> Option<PathBuf> {
+        self.env.as_ref().and_then(|env| env.exe.clone())
+    }
+
+    pub fn rescan_after_forge_cli_change(&mut self, cx: &mut Context<Self>) {
+        self.relocate_exe = true;
+        self.spawn_rescan(cx);
+    }
+
     fn spawn_rescan(&mut self, cx: &mut Context<Self>) {
         let Some(agent_ix) = self.selected_agent_ix() else {
             return;
@@ -1771,10 +1783,15 @@ impl IntegrationPage {
         let env = self.env.clone();
         let forge_root = self.forge_root.clone();
         let project_root = self.project_root.clone();
+        let relocate_exe = std::mem::take(&mut self.relocate_exe);
         cx.spawn(async move |page, cx| {
             let (env, snapshot, enabled_custom_count) = cx
                 .background_spawn(async move {
-                    let env = env.unwrap_or_else(|| IntegrationPageEnv::system(&forge_root));
+                    let mut env = env.unwrap_or_else(|| IntegrationPageEnv::system(&forge_root));
+                    if relocate_exe {
+                        env.exe = catalog::forge_cli_location(&env.forge_home)
+                            .map(|location| location.path);
+                    }
                     let rows = catalog::scan_integration_rows(
                         agent_ix,
                         &env.forge_home,

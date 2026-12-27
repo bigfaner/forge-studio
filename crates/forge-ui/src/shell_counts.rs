@@ -8,6 +8,7 @@ pub enum ShellStatus {
     BugCard { bug_id: String },
     SpecDetailCard { slug: String },
     SelectAgent(String),
+    ForgeCliChanged,
 }
 
 impl ShellStatus {
@@ -17,7 +18,7 @@ impl ShellStatus {
             Self::Pending | Self::Workers => Some(crate::read_cache::ReadKind::ShellStatus),
             Self::BugCard { .. } => Some(crate::read_cache::ReadKind::BugCard),
             Self::SpecDetailCard { .. } => Some(crate::read_cache::ReadKind::SpecDetailCard),
-            Self::Crumb { .. } | Self::SelectAgent(_) => None,
+            Self::Crumb { .. } | Self::SelectAgent(_) | Self::ForgeCliChanged => None,
         }
     }
 }

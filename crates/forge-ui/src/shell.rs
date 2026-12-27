@@ -323,6 +323,7 @@ impl Studio {
             ShellStatus::SelectAgent(agent) => {
                 self.selected_agent = Some(agent);
             }
+            ShellStatus::ForgeCliChanged => self.invalidate_forge_cli_views(cx),
         }
     }
 
@@ -363,6 +364,29 @@ impl Studio {
                 .downcast::<crate::pages::project::spec_detail::SpecDetailPage>()
         {
             page.update(cx, |page, cx| page.invalidate_bug(bug_id, cx));
+        }
+    }
+
+    fn invalidate_forge_cli_views(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.views.get(&PageId::Integration)
+            && let Ok(page) = view
+                .clone()
+                .downcast::<crate::integration_page::IntegrationPage>()
+        {
+            page.update(
+                cx,
+                crate::integration_page::IntegrationPage::rescan_after_forge_cli_change,
+            );
+        }
+        if let Some(view) = self.views.get(&PageId::Mcp)
+            && let Ok(page) = view.clone().downcast::<crate::mcp_page::McpPage>()
+        {
+            page.update(cx, crate::mcp_page::McpPage::reload_views);
+        }
+        if let Some(view) = self.views.get(&PageId::Hooks)
+            && let Ok(page) = view.clone().downcast::<crate::hooks_page::HooksPage>()
+        {
+            page.update(cx, crate::hooks_page::HooksPage::reload_hook_views);
         }
     }
 

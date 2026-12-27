@@ -341,7 +341,7 @@ impl McpPage {
     }
 
     /// 装配期后台 Task：两级视图一次算好存快照；render 只读快照，零读盘。
-    fn reload_views(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_views(&mut self, cx: &mut Context<Self>) {
         let user_root = self.user_root.clone();
         let project_root = self.project_root.clone();
         let forge_home = studio_forge_root(cx);
