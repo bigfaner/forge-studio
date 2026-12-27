@@ -712,7 +712,7 @@ fn register_mcp(
         McpFormat::Registry => Some(if uninstall {
             registry::uninstall(mcp.runner, mcp.claude_command)?
         } else {
-            registry::install(mcp.runner, mcp.exe, mcp.claude_command)?
+            registry::install(mcp.runner, mcp.exe, mcp.claude_command, mcp.forge_home)?
         }),
         McpFormat::JsonEntry => {
             install_mcpjson(

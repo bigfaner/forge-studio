@@ -65,7 +65,7 @@ pub fn mcp_registration(
     let layout = definition.install.layout(scope);
     let hints = scoped_hints(definition.install.hints, scope);
     if let McpFormat::Registry = layout.mcp.format {
-        return registry_registration(layout, exe, hints);
+        return registry_registration(layout, exe, forge_home, hints);
     }
     McpRegistration {
         format: layout.mcp.format,
@@ -207,6 +207,7 @@ fn file_face(layout: crate::Layout, root: &Path) -> PathBuf {
 fn registry_registration(
     layout: crate::Layout,
     exe: Option<&Path>,
+    forge_home: &Path,
     hints: Vec<&'static str>,
 ) -> McpRegistration {
     McpRegistration {
@@ -215,7 +216,7 @@ fn registry_registration(
         duplicate: layout.mcp.duplicate,
         entry_text: None,
         manual: exe.map(|exe| McpManualCommands {
-            register: registry::add_command(exe),
+            register: registry::add_command(exe, forge_home),
             remove: registry::remove_command(),
         }),
         hints,
@@ -303,7 +304,7 @@ mod tests {
         assert_eq!(
             reg.manual,
             Some(McpManualCommands {
-                register: registry::add_command(&exe()),
+                register: registry::add_command(&exe(), Path::new("HOME")),
                 remove: registry::remove_command(),
             })
         );

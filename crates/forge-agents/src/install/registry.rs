@@ -8,6 +8,7 @@ use forge_infra::ports::CommandRunner;
 
 pub(crate) const SERVICE: &str = "forge";
 const MCP_ARG: &str = "mcp";
+const ENV_FORGE_HOME: &str = "FORGE_HOME";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -37,9 +38,10 @@ impl fmt::Display for RegistryError {
 }
 
 /// 可复制的手工登记命令全文。
-pub(crate) fn add_command(exe: &Path) -> String {
+pub(crate) fn add_command(exe: &Path, forge_home: &Path) -> String {
     format!(
-        "claude mcp add --scope user {SERVICE} -- {} {MCP_ARG}",
+        "claude mcp add --scope user {SERVICE} -e \"{ENV_FORGE_HOME}={}\" -- \"{}\" {MCP_ARG}",
+        forge_home.display(),
         exe.display()
     )
 }
@@ -53,19 +55,23 @@ pub(crate) fn install(
     runner: &dyn CommandRunner,
     exe: &Path,
     claude_command: Option<&str>,
+    forge_home: &Path,
 ) -> Result<Outcome, RegistryError> {
     let exe_text = exe.to_string_lossy().into_owned();
+    let forge_home_env = format!("{ENV_FORGE_HOME}={}", forge_home.to_string_lossy());
     let args = [
         "mcp",
         "add",
         "--scope",
         "user",
         SERVICE,
+        "-e",
+        forge_home_env.as_str(),
         "--",
         exe_text.as_str(),
         MCP_ARG,
     ];
-    dispatch(runner, claude_command, &args, &add_command(exe))
+    dispatch(runner, claude_command, &args, &add_command(exe, forge_home))
 }
 
 pub(crate) fn uninstall(
@@ -136,11 +142,15 @@ mod tests {
     fn missing_claude_errors_and_prints_copyable_command() {
         let runner = RecordingRunner { fail_message: None };
         let exe = std::env::current_exe().expect("测试进程应有可执行路径");
-        match install(&runner, Path::new(&exe), None) {
+        let forge_home = Path::new("/tmp/forge root");
+        match install(&runner, Path::new(&exe), None, forge_home) {
             Err(RegistryError::ClaudeMissing { manual_command }) => {
                 assert_eq!(
                     manual_command,
-                    format!("claude mcp add --scope user forge -- {} mcp", exe.display()),
+                    format!(
+                        "claude mcp add --scope user forge -e \"FORGE_HOME=/tmp/forge root\" -- \"{}\" mcp",
+                        exe.display()
+                    ),
                     "可复制的完整登记命令"
                 );
             }
@@ -160,7 +170,12 @@ mod tests {
     #[test]
     fn runner_failure_surfaces_as_registry_error() {
         let runner = RecordingRunner::failing("spawn 失败");
-        let outcome = install(&runner, Path::new("forge.exe"), Some("claude"));
+        let outcome = install(
+            &runner,
+            Path::new("forge.exe"),
+            Some("claude"),
+            Path::new("/tmp/forge"),
+        );
         assert!(
             matches!(outcome, Err(RegistryError::Failed(_))),
             "命令执行失败应原样上抛"

@@ -249,7 +249,11 @@ fn claude_user_registry_form_is_described_without_disk_or_commands() {
     let manual = reg.manual.expect("注册表形态应附手工命令");
     assert_eq!(
         manual.register,
-        format!("claude mcp add --scope user forge -- {} mcp", exe.display()),
+        format!(
+            "claude mcp add --scope user forge -e \"FORGE_HOME={}\" -- \"{}\" mcp",
+            home.path().display(),
+            exe.display()
+        ),
         "手工登记命令与 registry::add_command 的输出生成一致"
     );
     assert_eq!(

@@ -993,7 +993,22 @@ fn single_mcp_handles_registry_json_permissions_and_toml_fidelity() {
     let calls = runner.calls.lock().expect("lock");
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, "claude");
-    assert_eq!(calls[0].1[0..4], ["mcp", "add", "--scope", "user"]);
+    assert_eq!(
+        calls[0].1,
+        [
+            "mcp",
+            "add",
+            "--scope",
+            "user",
+            "forge",
+            "-e",
+            &format!("FORGE_HOME={}", env.home.path().display()),
+            "--",
+            "/tmp/forge",
+            "mcp",
+        ],
+        "-e 与 FORGE_HOME 键值作为独立参数传给 claude，位置在 -- 之前"
+    );
     assert_eq!(calls[1].1, ["mcp", "remove", "forge"]);
     drop(calls);
 
@@ -1101,6 +1116,40 @@ fn single_mcp_handles_registry_json_permissions_and_toml_fidelity() {
     assert_eq!(
         fs::read_to_string(&codex_toml).expect("read toml"),
         original_toml
+    );
+}
+
+#[test]
+fn registry_manual_command_quotes_exe_and_forge_home_with_spaces() {
+    let env = Env::new();
+    let spaced_root = env.home.path().join("Application Support");
+    fs::create_dir_all(&spaced_root).expect("mkdir");
+    let exe = spaced_root.join("bin").join("forge cli");
+
+    let err = install_mcp(
+        Agent::ClaudeCode,
+        &McpEnv {
+            scope: Scope::User,
+            root: env.home.path(),
+            exe: &exe,
+            forge_home: &spaced_root,
+            claude_command: None,
+            eager_tool_names: &[],
+            duplicate_override: None,
+        },
+        &CaptureRunner::default(),
+        &mut |_, _| {},
+    )
+    .expect_err("claude 缺席应显式报错");
+
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "claude 不在 PATH 上，MCP 未登记；请手工执行：claude mcp add --scope user forge -e \"FORGE_HOME={}\" -- \"{}\" mcp",
+            spaced_root.display(),
+            exe.display()
+        ),
+        "手工命令的 exe 与 env 值各自整体加双引号，路径含空格时手抄可用"
     );
 }
 

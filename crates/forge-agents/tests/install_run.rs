@@ -278,6 +278,7 @@ fn claude_user_roundtrip() {
     let layout = def.install.user;
     let root = home.path();
     let exe_text = exe.to_string_lossy().into_owned();
+    let home_forge_env = format!("FORGE_HOME={}", root.display());
 
     let lines = env
         .drive(agent, Scope::User, false, Some("claude"))
@@ -300,6 +301,8 @@ fn claude_user_roundtrip() {
                 "--scope",
                 "user",
                 "forge",
+                "-e",
+                home_forge_env.as_str(),
                 "--",
                 exe_text.as_str(),
                 "mcp"
@@ -961,7 +964,8 @@ fn claude_user_install_errors_when_claude_missing_before_any_write() {
     assert_eq!(
         err.to_string(),
         format!(
-            "claude 不在 PATH 上，MCP 未登记；请手工执行：claude mcp add --scope user forge -- {} mcp",
+            "claude 不在 PATH 上，MCP 未登记；请手工执行：claude mcp add --scope user forge -e \"FORGE_HOME={}\" -- \"{}\" mcp",
+            home.path().display(),
             exe.display()
         ),
         "错误文案应携带可复制的完整手工命令"
