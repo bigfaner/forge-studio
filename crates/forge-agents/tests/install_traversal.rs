@@ -58,6 +58,7 @@ impl Env {
         let request = InstallRequest {
             scope: Scope::Project,
             uninstall,
+            forge_home: self.forge_root.path(),
             home_root: self.forge_root.path(),
             project_root: self.install_root.path(),
             exe: &exe,
@@ -65,6 +66,7 @@ impl Env {
             claude_command: None,
             now_utc: fixed_now(),
             eager_tool_names: &[],
+            duplicate_override: None,
             custom_skills: skills,
             custom_experts: experts,
         };

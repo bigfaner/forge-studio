@@ -41,6 +41,7 @@ pub(crate) fn drive(
     let request = InstallRequest {
         scope,
         uninstall,
+        forge_home: home,
         home_root: home,
         project_root: project,
         exe,
@@ -48,6 +49,7 @@ pub(crate) fn drive(
         claude_command: None,
         now_utc: fixed_now(),
         eager_tool_names: EAGER_TOOLS,
+        duplicate_override: None,
         custom_skills: &[],
         custom_experts: &[],
     };

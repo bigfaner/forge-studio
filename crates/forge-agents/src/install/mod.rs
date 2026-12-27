@@ -84,12 +84,13 @@ impl From<io::Error> for InstallError {
     }
 }
 
-/// 编排的环境输入：作用域、落点根、本可执行文件路径、命令执行器、
+/// 编排的环境输入：作用域、forge 根、落点根、本可执行文件路径、命令执行器、
 /// claude 启动命令解析值、时钟与 eager 工具清单，全部由调用方注入。
 #[derive(Clone, Copy)]
 pub struct InstallRequest<'a> {
     pub scope: Scope,
     pub uninstall: bool,
+    pub forge_home: &'a Path,
     pub home_root: &'a Path,
     pub project_root: &'a Path,
     pub exe: &'a Path,
@@ -98,6 +99,8 @@ pub struct InstallRequest<'a> {
     pub claude_command: Option<&'a str>,
     pub now_utc: DateTime<Utc>,
     pub eager_tool_names: &'a [&'a str],
+    /// `Some` 覆盖落点表的宿主默认重复策略；`None` 沿用宿主默认。
+    pub duplicate_override: Option<DuplicatePolicy>,
     /// 调用方（capabilities 编排）列出的自定义条目；`run` 不读 forge 根。
     /// 安装只含已启用的、卸载含全部注入条目，取舍由调用方负责。
     pub custom_skills: &'a [CustomSkill<'a>],
@@ -125,8 +128,13 @@ pub struct CustomAssets<'a> {
 impl<'a> InstallRequest<'a> {
     /// 生产装配入口：执行器取 forge-infra 的 SystemRunner，调用方无需认识机制层。
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "装配入口逐项承载全部注入值，与字面量构造同形"
+    )]
     pub fn system(
         scope: Scope,
+        forge_home: &'a Path,
         home_root: &'a Path,
         project_root: &'a Path,
         exe: &'a Path,
@@ -137,6 +145,7 @@ impl<'a> InstallRequest<'a> {
         Self {
             scope,
             uninstall: false,
+            forge_home,
             home_root,
             project_root,
             exe,
@@ -144,6 +153,7 @@ impl<'a> InstallRequest<'a> {
             claude_command,
             now_utc,
             eager_tool_names,
+            duplicate_override: None,
             custom_skills: &[],
             custom_experts: &[],
         }
@@ -382,8 +392,11 @@ pub struct McpEnv<'a> {
     pub scope: Scope,
     pub root: &'a Path,
     pub exe: &'a Path,
+    pub forge_home: &'a Path,
     pub claude_command: Option<&'a str>,
     pub eager_tool_names: &'a [&'a str],
+    /// `Some` 覆盖落点表的宿主默认重复策略；`None` 沿用宿主默认。
+    pub duplicate_override: Option<DuplicatePolicy>,
 }
 
 pub fn install_mcp(
@@ -397,8 +410,10 @@ pub fn install_mcp(
     let mcp = McpStep {
         runner,
         exe: env.exe,
+        forge_home: env.forge_home,
         claude_command: env.claude_command,
         eager_tool_names: env.eager_tool_names,
+        duplicate_override: env.duplicate_override,
     };
     let registry_outcome = register_mcp(&mcp, &layout, &paths, false, emit)?;
     if let Some(settings) = paths.permissions_file.as_deref() {
@@ -424,8 +439,10 @@ pub fn uninstall_mcp(
     let mcp = McpStep {
         runner,
         exe: Path::new(""),
+        forge_home: Path::new(""),
         claude_command,
         eager_tool_names: &[],
+        duplicate_override: None,
     };
     let registry_outcome = register_mcp(&mcp, &layout, &paths, true, emit)?;
     if let Some(settings) = paths.permissions_file.as_deref() {
@@ -614,6 +631,7 @@ pub fn run(
     let InstallRequest {
         scope,
         uninstall,
+        forge_home,
         home_root,
         project_root,
         exe,
@@ -621,6 +639,7 @@ pub fn run(
         claude_command,
         now_utc,
         eager_tool_names,
+        duplicate_override,
         custom_skills,
         custom_experts,
     } = *request;
@@ -645,8 +664,10 @@ pub fn run(
     let mcp = McpStep {
         runner,
         exe,
+        forge_home,
         claude_command,
         eager_tool_names,
+        duplicate_override,
     };
     let registry_outcome = register_mcp(&mcp, &layout, &paths, uninstall, emit)?;
     let custom = CustomAssets {
@@ -673,8 +694,11 @@ pub fn run(
 struct McpStep<'a> {
     runner: &'a dyn CommandRunner,
     exe: &'a Path,
+    #[expect(dead_code, reason = "仅透传，现有 MCP 写径不读取 forge 根")]
+    forge_home: &'a Path,
     claude_command: Option<&'a str>,
     eager_tool_names: &'a [&'a str],
+    duplicate_override: Option<DuplicatePolicy>,
 }
 
 fn register_mcp(
@@ -685,7 +709,7 @@ fn register_mcp(
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<Option<registry::Outcome>, InstallError> {
     let format = layout.mcp.format;
-    let duplicate = layout.mcp.duplicate;
+    let duplicate = mcp.duplicate_override.unwrap_or(layout.mcp.duplicate);
     let outcome = match format {
         McpFormat::Registry => Some(if uninstall {
             registry::uninstall(mcp.runner, mcp.claude_command)?
@@ -940,8 +964,10 @@ fn report_registry(outcome: &registry::Outcome, emit: &mut dyn FnMut(bool, &str)
 mod tests {
     use std::path::Path;
 
+    use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+
     use super::{McpFileOutcome, mcpjson, mcptoml, report_mcp};
-    use crate::{Agent, CapabilityKind, EntryStatus, Scope, capabilities};
+    use crate::{Agent, CapabilityKind, DuplicatePolicy, EntryStatus, Scope, capabilities};
 
     fn verify_custom_target(
         home: &Path,
@@ -998,6 +1024,7 @@ mod tests {
         std::fs::create_dir_all(broken).expect("broken skill without SKILL.md");
         let request = super::InstallRequest::system(
             Scope::Project,
+            home.path(),
             user.path(),
             project.path(),
             &exe,
@@ -1046,6 +1073,7 @@ mod tests {
         let run = |scope, uninstall| {
             let mut request = super::InstallRequest::system(
                 scope,
+                home.path(),
                 user.path(),
                 project.path(),
                 &exe,
@@ -1094,6 +1122,86 @@ mod tests {
         verify(Scope::User, user.path(), EntryStatus::Installed);
         run(Scope::User, true);
         verify(Scope::User, user.path(), EntryStatus::Missing);
+    }
+
+    struct RefuseRunner;
+
+    impl CommandRunner for RefuseRunner {
+        fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+            Err(RunError {
+                message: "JSON 落点登记不得发起外部命令".to_owned(),
+                timed_out: false,
+            })
+        }
+    }
+
+    fn seed_skip_host(file: &Path) {
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            file,
+            r#"{"mcpServers":{"forge":{"command":"/old/forge","args":["mcp"]}}}"#,
+        )
+        .expect("seed");
+    }
+
+    fn registered_command(file: &Path) -> String {
+        let root: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file).expect("mcp file")).expect("json");
+        root["mcpServers"]["forge"]["command"]
+            .as_str()
+            .expect("command")
+            .to_owned()
+    }
+
+    #[test]
+    fn duplicate_override_overrides_host_default_skip_policy() {
+        let home = tempfile::tempdir().expect("home");
+        let project = tempfile::tempdir().expect("project");
+        let exe = home.path().join("forge");
+        let agent = Agent::ClaudeCode;
+        let file = agent
+            .definition()
+            .install
+            .project
+            .mcp_file
+            .expect("claude project .mcp.json")
+            .resolve(project.path());
+
+        seed_skip_host(&file);
+        let mut request = super::InstallRequest::system(
+            Scope::Project,
+            home.path(),
+            home.path(),
+            project.path(),
+            &exe,
+            None,
+            chrono::Utc::now(),
+            &[],
+        );
+        super::run(agent, &request, &mut |_, _| {}).expect("run");
+        assert_eq!(registered_command(&file), "/old/forge");
+
+        request.duplicate_override = Some(DuplicatePolicy::Overwrite);
+        super::run(agent, &request, &mut |_, _| {}).expect("run");
+        assert_eq!(registered_command(&file), exe.to_string_lossy());
+
+        seed_skip_host(&file);
+        super::install_mcp(
+            agent,
+            &super::McpEnv {
+                scope: Scope::Project,
+                root: project.path(),
+                exe: &exe,
+                forge_home: home.path(),
+                claude_command: None,
+                eager_tool_names: &[],
+                duplicate_override: Some(DuplicatePolicy::Overwrite),
+            },
+            &RefuseRunner,
+            &mut |_, _| {},
+        )
+        .expect("install_mcp");
+        assert_eq!(registered_command(&file), exe.to_string_lossy());
     }
 
     fn report_lines<O: McpFileOutcome>(file: &Path, outcome: &O) -> Vec<(bool, String)> {

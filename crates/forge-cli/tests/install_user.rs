@@ -72,6 +72,7 @@ mod install {
         let request = InstallRequest {
             scope,
             uninstall: args.uninstall,
+            forge_home: home_root,
             home_root,
             project_root,
             exe: &exe,
@@ -79,6 +80,7 @@ mod install {
             claude_command,
             now_utc,
             eager_tool_names: &forge_mcp::tools::TOOL_NAMES,
+            duplicate_override: None,
             custom_skills: &[],
             custom_experts: &[],
         };

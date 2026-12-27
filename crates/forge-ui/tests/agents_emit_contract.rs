@@ -87,6 +87,7 @@ fn run_backup_and_mcp_skip_emits_match_catalog_parsing_contract() {
     let request = InstallRequest {
         scope: Scope::User,
         uninstall: false,
+        forge_home: home.path(),
         home_root: home.path(),
         project_root: project.path(),
         exe: &exe,
@@ -94,6 +95,7 @@ fn run_backup_and_mcp_skip_emits_match_catalog_parsing_contract() {
         claude_command: Some("claude"),
         now_utc: Utc::now(),
         eager_tool_names: &[],
+        duplicate_override: None,
         custom_skills: &[],
         custom_experts: &[],
     };
@@ -154,6 +156,7 @@ fn run_host_hints_emit_matches_catalog_scope_filter() {
     let user_req = InstallRequest {
         scope: Scope::User,
         uninstall: false,
+        forge_home: home.path(),
         home_root: home.path(),
         project_root: project.path(),
         exe: &exe,
@@ -161,6 +164,7 @@ fn run_host_hints_emit_matches_catalog_scope_filter() {
         claude_command: Some("claude"),
         now_utc: Utc::now(),
         eager_tool_names: &[],
+        duplicate_override: None,
         custom_skills: &[],
         custom_experts: &[],
     };

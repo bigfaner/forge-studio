@@ -77,6 +77,7 @@ impl Fixture {
         let request = InstallRequest {
             scope: Scope::User,
             uninstall,
+            forge_home: self.home.path(),
             home_root: self.home.path(),
             project_root: self.project.path(),
             exe: &self.exe,
@@ -84,6 +85,7 @@ impl Fixture {
             claude_command,
             now_utc: chrono::Utc::now(),
             eager_tool_names: eager_tools(),
+            duplicate_override: None,
             custom_skills: &[],
             custom_experts: &[],
         };

@@ -63,6 +63,7 @@ pub(crate) fn run_with_reporter_at(
     let request = InstallRequest {
         scope: kernel_scope(args.scope),
         uninstall: args.uninstall,
+        forge_home: Path::new(""),
         home_root,
         project_root,
         exe: &exe,
@@ -70,6 +71,7 @@ pub(crate) fn run_with_reporter_at(
         claude_command,
         now_utc,
         eager_tool_names: &forge_mcp::tools::TOOL_NAMES,
+        duplicate_override: None,
         custom_skills: &custom_skills,
         custom_experts: &custom_experts,
     };

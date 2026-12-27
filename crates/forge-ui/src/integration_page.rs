@@ -150,6 +150,7 @@ impl IntegrationPageEnv {
             .map(|path| path.to_string_lossy());
         let mut request = InstallRequest::system(
             scope,
+            &self.forge_home,
             &self.user_root,
             root,
             exe,
@@ -731,8 +732,10 @@ fn execute_config_op(
                 scope: ctx.scope,
                 root: scope_root,
                 exe,
+                forge_home: &ctx.forge_home,
                 claude_command: claude_cmd.as_deref(),
                 eager_tool_names: &forge_mcp::TOOL_NAMES,
+                duplicate_override: None,
             };
             install_mcp(ctx.agent, &mcp_env, &*ctx.runner, emit).map_err(|e| e.to_string())?;
         }
@@ -3160,10 +3163,15 @@ mod tests {
     use super::*;
     use crate::catalog::IntegrationOrigin;
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "夹具逐项注入根、环境与命令参数，保持调用处直白"
+    )]
     fn perform(
         agent_ix: usize,
         uninstall: bool,
         scope: Scope,
+        forge_home: &Path,
         project_root: &Path,
         env: &InstallEnv,
         exe: &Path,
@@ -3171,6 +3179,7 @@ mod tests {
     ) -> (Result<(), InstallError>, Vec<(bool, String)>) {
         let mut request = InstallRequest::system(
             scope,
+            forge_home,
             &env.home_root,
             project_root,
             exe,
@@ -3477,6 +3486,7 @@ mod tests {
             agent_ix,
             false,
             Scope::User,
+            home.path(),
             project.path(),
             &env,
             &exe,
@@ -3513,6 +3523,7 @@ mod tests {
             agent_ix,
             false,
             Scope::Project,
+            home.path(),
             project.path(),
             &env,
             &exe,
@@ -3540,6 +3551,7 @@ mod tests {
             agent_ix,
             true,
             Scope::Project,
+            home.path(),
             project.path(),
             &env,
             &exe,
@@ -3564,6 +3576,7 @@ mod tests {
             agent_ix,
             false,
             Scope::User,
+            home.path(),
             project.path(),
             &env,
             &exe,
@@ -3574,6 +3587,7 @@ mod tests {
             agent_ix,
             true,
             Scope::User,
+            home.path(),
             project.path(),
             &env,
             &exe,
@@ -3610,6 +3624,7 @@ mod tests {
             agent_ix,
             false,
             Scope::User,
+            home.path(),
             project.path(),
             &env,
             &exe,
@@ -3633,6 +3648,7 @@ mod tests {
             AGENTS.len(),
             false,
             Scope::User,
+            Path::new("."),
             Path::new("."),
             &env,
             Path::new("forge"),

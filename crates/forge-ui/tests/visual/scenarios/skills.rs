@@ -279,6 +279,7 @@ fn badge_agent_install(agent: Agent, scope: Scope) {
     let request = InstallRequest {
         scope,
         uninstall: false,
+        forge_home: &home,
         home_root: &home,
         project_root: &home.join("project"),
         exe: &exe,
@@ -286,6 +287,7 @@ fn badge_agent_install(agent: Agent, scope: Scope) {
         claude_command: claude.as_deref(),
         now_utc: Utc::now(),
         eager_tool_names: &forge_mcp::TOOL_NAMES,
+        duplicate_override: None,
         custom_skills: &[],
         custom_experts: &[],
     };

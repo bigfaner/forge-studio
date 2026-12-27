@@ -39,6 +39,7 @@ fn user_scope_install_backs_up_hand_modified_skill_and_reports() {
     let request = InstallRequest::system(
         forge_agents::Scope::User,
         home.path(),
+        home.path(),
         project.path(),
         &exe,
         None,

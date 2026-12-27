@@ -74,6 +74,7 @@ impl Env<'_> {
         let request = InstallRequest {
             scope,
             uninstall,
+            forge_home: self.home,
             home_root: self.home,
             project_root: self.project,
             exe: self.exe,
@@ -81,6 +82,7 @@ impl Env<'_> {
             claude_command,
             now_utc: fixed_now(),
             eager_tool_names: EAGER_TOOLS,
+            duplicate_override: None,
             custom_skills: &[],
             custom_experts: &[],
         };
@@ -882,6 +884,7 @@ fn system_constructor_matches_literal_injection() {
         &InstallRequest::system(
             scope,
             home_system.path(),
+            home_system.path(),
             project_system.path(),
             &exe,
             Some("claude"),
@@ -894,6 +897,7 @@ fn system_constructor_matches_literal_injection() {
         &InstallRequest {
             scope,
             uninstall: false,
+            forge_home: home_literal.path(),
             home_root: home_literal.path(),
             project_root: project_literal.path(),
             exe: &exe,
@@ -901,6 +905,7 @@ fn system_constructor_matches_literal_injection() {
             claude_command: Some("claude"),
             now_utc: fixed_now(),
             eager_tool_names,
+            duplicate_override: None,
             custom_skills: &[],
             custom_experts: &[],
         },
