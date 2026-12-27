@@ -38,10 +38,14 @@ use crate::Studio;
 use crate::catalog::{
     self, CellState, IntegrationKind, IntegrationOrigin, IntegrationRow, ScopeCell, StatusFilter,
 };
-use crate::common::labels;
+use crate::common::labels::FORGE_CLI_PLACEHOLDER;
 use crate::common::widgets;
 use crate::pages::{NavEvent, NavTarget, PageId, PageSeed, SelectionKind};
 use crate::studio_read::studio_forge_root;
+
+const CLI_MISSING_BANNER: &str = "未找到 Forge CLI，去设置指定路径";
+const CLI_MISSING_NO_RUN: &str = "未找到 Forge CLI，操作未执行";
+const CLI_PLACEHOLDER_TIP: &str = "未找到 Forge CLI，此为占位，不是真实路径";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunAction {
@@ -1104,6 +1108,25 @@ impl IntegrationDelegate {
         let full_summary = reason
             .cloned()
             .or_else(|| has_cmd_summary.then(|| row.summary.clone()));
+        let is_placeholder = has_cmd_summary && row.summary.contains(FORGE_CLI_PLACEHOLDER);
+        let placeholder_tip = is_placeholder.then(|| CLI_PLACEHOLDER_TIP.to_owned());
+        let summary_span = is_placeholder.then(|| {
+            div()
+                .id(SharedString::from(format!(
+                    "integration-row-{row_ix}-placeholder"
+                )))
+                .test_support()
+                .italic()
+                .child(row.summary.clone())
+                .when_some(placeholder_tip, |el, tip| {
+                    el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
+                .into_any_element()
+        });
+        let meta_prefix = match (&summary_span, meta.rfind(&row.summary)) {
+            (Some(_), Some(at)) => meta[..at].to_owned(),
+            _ => meta.clone(),
+        };
         v_flex()
             .id(SharedString::from(format!(
                 "integration-row-{row_ix}-entry"
@@ -1130,8 +1153,9 @@ impl IntegrationDelegate {
                         muted
                     })
                     .text_ellipsis()
-                    .child(meta)
-                    .when_some(full_summary, |el, tip| {
+                    .child(meta_prefix)
+                    .children(summary_span)
+                    .when_some(full_summary.filter(|_| !is_placeholder), |el, tip| {
                         el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     }),
             )
@@ -1889,6 +1913,10 @@ impl IntegrationPage {
         let Some(ctx) = self.single_action_context(agent, scope) else {
             return;
         };
+        if ctx.exe.is_none() {
+            window.push_notification(Notification::error(CLI_MISSING_NO_RUN).autohide(false), cx);
+            return;
+        }
         let cell = match scope {
             Scope::User => &row.user,
             Scope::Project => &row.project,
@@ -3011,8 +3039,7 @@ impl IntegrationPage {
 
     fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let forge_found = self.env.as_ref().is_some_and(|env| env.exe.is_some());
+        let forge_found = self.forge_found();
         let filter_ix = self.status_filter.index();
         h_flex()
             .flex_shrink_0()
@@ -3067,17 +3094,6 @@ impl IntegrationPage {
                         "integration-search-input",
                     )),
             )
-            .when(!forge_found && !self.scanning, |row| {
-                row.child(
-                    div()
-                        .id("integration-no-forge-cli")
-                        .test_support()
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .child(labels::FORGE_CLI_NOT_FOUND_LABEL)
-                        .child("，部分操作不可用"),
-                )
-            })
     }
 }
 
@@ -3164,8 +3180,56 @@ impl Render for IntegrationPage {
                     widgets::AgentPickerVariant::Full,
                 ),
             ))
+            .children(self.cli_missing_banner(cx))
             .child(self.render_toolbar(cx))
             .child(main_pane)
+    }
+}
+
+impl IntegrationPage {
+    fn forge_found(&self) -> bool {
+        self.env.as_ref().is_some_and(|env| env.exe.is_some())
+    }
+
+    fn cli_missing_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.forge_found() || self.scanning {
+            return None;
+        }
+        let theme = cx.theme();
+        let on_go_settings = cx.listener(|_, _, _, cx| {
+            cx.emit(NavEvent {
+                target: NavTarget::Settings,
+                selection: None,
+            });
+        });
+        Some(
+            h_flex()
+                .id("integration-no-forge-cli")
+                .test_support()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .px(px(16.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .id("integration-no-forge-cli-text")
+                        .test_support()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .test_text(CLI_MISSING_BANNER)
+                        .child(CLI_MISSING_BANNER),
+                )
+                .child(
+                    Button::new("integration-go-settings")
+                        .small()
+                        .label("去设置")
+                        .on_click(on_go_settings),
+                )
+                .into_any_element(),
+        )
     }
 }
 

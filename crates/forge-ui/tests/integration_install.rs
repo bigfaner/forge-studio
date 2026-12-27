@@ -26,12 +26,24 @@ fn eager_tools() -> &'static [&'static str] {
     &forge_mcp::TOOL_NAMES
 }
 
+type RunnerCalls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
 #[derive(Default)]
 struct FakeRunner {
-    calls: Mutex<Vec<(String, Vec<String>)>>,
+    calls: RunnerCalls,
 }
 
 impl FakeRunner {
+    fn shared() -> (Arc<dyn CommandRunner>, RunnerCalls) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        (
+            Arc::new(Self {
+                calls: Arc::clone(&calls),
+            }),
+            calls,
+        )
+    }
+
     fn calls(&self) -> Vec<(String, Vec<String>)> {
         self.calls.lock().expect("调用记录锁").clone()
     }
@@ -421,7 +433,7 @@ fn registry_agent_without_claude_fails_explicitly_before_any_write() {
 }
 
 use forge_ui::integration_page::{IntegrationPage, IntegrationPageEnv, build_with_env};
-use forge_ui::pages::PageSeed;
+use forge_ui::pages::{NavEvent, NavTarget, PageSeed};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -603,13 +615,47 @@ fn page_assembles_with_injected_forge_exe_without_real_forge_cli(cx: &mut TestAp
     );
 }
 
+fn snapshot_root(root: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).expect("read dir") {
+            let path = entry.expect("entry").path();
+            out.push(
+                path.strip_prefix(root)
+                    .expect("under root")
+                    .display()
+                    .to_string(),
+            );
+            if path.is_dir() {
+                walk(root, &path, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+static NAV_EVENTS: Mutex<Vec<NavEvent>> = Mutex::new(Vec::new());
+thread_local! {
+    static NAV_SUBSCRIPTION: std::cell::RefCell<Option<gpui_kit::Subscription>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 #[gpui_kit::test]
-fn page_assembles_without_forge_exe_and_marks_cli_missing(cx: &mut TestAppContext) {
+fn page_assembles_without_forge_exe_and_shows_banner(cx: &mut TestAppContext) {
     let app = Actions::seeded_with(
         cx,
         |_, _, _| {},
         |home, user| Actions::env_with_exe(home, user, None),
     );
+    app.update(cx, |window, cx| {
+        let page = page_host(window, cx).read(cx).0.clone().expect("page");
+        let subscription = cx.subscribe(&page, |_, event: &NavEvent, _| {
+            NAV_EVENTS.lock().expect("nav events").push(event.clone());
+        });
+        NAV_SUBSCRIPTION.with(|slot| *slot.borrow_mut() = Some(subscription));
+    });
 
     let debug = app.page_debug(cx);
     assert!(debug.contains("exe: None"), "{debug}");
@@ -619,7 +665,111 @@ fn page_assembles_without_forge_exe_and_marks_cli_missing(cx: &mut TestAppContex
     );
     assert!(
         app.present(cx, "integration-no-forge-cli"),
-        "exe 为 None 时工具栏应提示未找到 Forge CLI"
+        "exe 为 None 时页头下应有未找到 Forge CLI 横幅"
+    );
+    assert_eq!(
+        app.text(cx, "integration-no-forge-cli-text"),
+        "未找到 Forge CLI，去设置指定路径",
+        "横幅文案逐字"
+    );
+    app.click(cx, "integration-go-settings");
+    assert_eq!(
+        *NAV_EVENTS.lock().expect("nav events"),
+        vec![NavEvent {
+            target: NavTarget::Settings,
+            selection: None,
+        }],
+        "「去设置」应经 NavEvent 跳转设置页"
+    );
+}
+
+#[gpui_kit::test]
+fn page_with_forge_exe_hides_banner(cx: &mut TestAppContext) {
+    let bin = TempDir::new().expect("bin");
+    let exe = bin.path().join("forge");
+    fs::write(&exe, "").expect("write forge placeholder");
+    let app = Actions::seeded_with(
+        cx,
+        |_, _, _| {},
+        |home, user| Actions::env_with_exe(home, user, Some(exe.clone())),
+    );
+
+    assert!(
+        !app.present(cx, "integration-no-forge-cli"),
+        "exe 注入后横幅应消失"
+    );
+    assert!(
+        !app.present(cx, "integration-go-settings"),
+        "「去设置」随横幅一起消失"
+    );
+}
+
+#[gpui_kit::test]
+fn mcp_row_summary_shows_placeholder_without_forge_exe(cx: &mut TestAppContext) {
+    let app = Actions::seeded_with(
+        cx,
+        |_, _, _| {},
+        |home, user| Actions::env_with_exe(home, user, None),
+    );
+    app.click(cx, "integration-search-input");
+    app.update(cx, |window, cx| window.input("\" mcp", cx));
+    cx.run_until_parked();
+
+    let meta = app.text(cx, "integration-row-0-entry");
+    assert!(meta.contains("|MCP · Forge 内置 · "), "{meta}");
+    let summary = meta.rsplit_once("· ").expect("summary").1;
+    assert!(
+        summary.starts_with("\"<") && summary.ends_with(">\" mcp"),
+        "未找到 Forge CLI 时命令摘要应以尖括号占位：{summary}"
+    );
+    assert!(
+        app.present(cx, "integration-row-0-placeholder"),
+        "占位摘要应作为独立元素渲染"
+    );
+}
+
+#[gpui_kit::test]
+fn without_forge_exe_no_action_writes_anything(cx: &mut TestAppContext) {
+    let (runner, runner_calls) = FakeRunner::shared();
+    let app = Actions::seeded_with(
+        cx,
+        |home, _, _| {
+            capabilities::create_skill(home, "enabled-item").expect("skill");
+        },
+        |home, user| IntegrationPageEnv {
+            forge_home: home.to_owned(),
+            user_root: user.to_owned(),
+            exe: None,
+            claude_command: None,
+            runner,
+        },
+    );
+    let user_before = snapshot_root(app.user.path());
+    let project_before = snapshot_root(app.project.path());
+
+    assert!(
+        app.update(cx, |window, _| window.find("install-to-agent").disabled()) == Some(true),
+        "未找到 Forge CLI 时「整体安装」保持禁用"
+    );
+    app.click(cx, "install-to-agent");
+    assert!(!app.present(cx, "overall-blocks"), "禁用按钮不应打开对话框");
+    app.click(cx, "integration-row-0-user-act");
+    app.click(cx, "integration-row-0-project-act");
+    cx.run_until_parked();
+
+    assert!(
+        runner_calls.lock().expect("调用记录锁").is_empty(),
+        "exe 为 None 时命令执行器零调用"
+    );
+    assert_eq!(
+        snapshot_root(app.user.path()),
+        user_before,
+        "用户目录零写入"
+    );
+    assert_eq!(
+        snapshot_root(app.project.path()),
+        project_before,
+        "项目目录零写入"
     );
 }
 
