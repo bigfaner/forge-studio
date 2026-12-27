@@ -28,6 +28,7 @@ use gpui_kit::{
 };
 
 use crate::catalog;
+use crate::common::bug_read::{ReadDiagSink, report_degraded};
 use crate::common::crumbs::{self, CrumbNode};
 use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
 use crate::common::widgets::{self, PillVariant, crumbs_bar, pill_preset, segmented};
@@ -48,6 +49,7 @@ use crate::studio_read::{
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color};
 use forge_dispatch::studio_read::ReadError;
+use forge_infra::forge_home::{PlaceError, forge_cli_sibling, place_forge_cli};
 use forge_infra::ports::SystemClock;
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
@@ -180,6 +182,16 @@ impl std::fmt::Debug for Studio {
     }
 }
 
+fn report_placement_failure(sink: &ReadDiagSink, error: &PlaceError) {
+    report_degraded(
+        sink,
+        "forge-cli-placement",
+        "-",
+        error.code.as_str(),
+        &format!("{}：{}", error.path.display(), error.source),
+    );
+}
+
 impl Studio {
     #[must_use]
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -201,21 +213,23 @@ impl Studio {
         )
     }
 
-    /// 测试组合根注入项目清单与单项目计数读入口的构造入口。
+    /// 生产装配入口：注入读入口后在后台落位 Forge CLI（`with_loaders_at` 不落位）。
     pub fn with_loaders(
         load_counts: CountsLoader,
         load_projects: ProjectListSource,
         load_project: ProjectCountsLoader,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_loaders_at(
+        let studio = Self::with_loaders_at(
             &catalog::forge_home(),
             load_counts,
             load_projects,
             load_project,
             Arc::new(|reader, key| load_tree_rail(reader, key, stderr_diag_sink())),
             cx,
-        )
+        );
+        studio.spawn_forge_cli_placement(cx);
+        studio
     }
 
     /// 同 `with_loaders`，但显式指定 forge 根：集成测试隔离环境用，
@@ -275,6 +289,22 @@ impl Studio {
         };
         studio.reload_projects(cx);
         studio
+    }
+
+    /// Studio 启动后在后台把与可执行文件同目录的 `forge` 落位到 forge 根；
+    /// 首屏不等待该 Task，任何落位结果都不改变界面状态，失败只进诊断。
+    fn spawn_forge_cli_placement(&self, cx: &mut Context<Self>) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let source = forge_cli_sibling(exe.parent().unwrap_or(&exe));
+        let forge_home = self.forge_root.clone();
+        cx.background_spawn(async move {
+            if let Err(error) = place_forge_cli(&source, &forge_home) {
+                report_placement_failure(stderr_diag_sink(), &error);
+            }
+        })
+        .detach();
     }
 
     /// 壳级计数只在写径失效或项目切换后重读一次（无定时器、无周期刷新）；
@@ -3765,5 +3795,45 @@ mod tests {
             assert_eq!(studio.project_key.as_deref(), Some("proj-a"));
             assert!(!skills_view.read(cx).is_editing());
         });
+    }
+
+    #[test]
+    fn report_placement_failure_emits_one_line_per_error_code() {
+        use std::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink: ReadDiagSink = Arc::new({
+            let lines = Arc::clone(&lines);
+            move |line: &str| lines.lock().expect("诊断捕获锁").push(line.to_owned())
+        });
+        for (code, expected_code) in [
+            (
+                forge_infra::forge_home::PlaceErrorCode::RootNotWritable,
+                "root-not-writable",
+            ),
+            (
+                forge_infra::forge_home::PlaceErrorCode::SourceRead,
+                "source-read",
+            ),
+            (forge_infra::forge_home::PlaceErrorCode::Digest, "digest"),
+            (forge_infra::forge_home::PlaceErrorCode::Replace, "replace"),
+        ] {
+            let error = PlaceError {
+                code,
+                path: Path::new("/forge-home/bin").join("forge"),
+                source: std::io::Error::other("disk full"),
+            };
+            report_placement_failure(&sink, &error);
+            let lines = lines.lock().expect("诊断捕获锁");
+            let last = lines.last().expect("每个错误码恰记一条");
+            assert_eq!(
+                last,
+                &format!(
+                    "studio-read degraded: face=forge-cli-placement project=- code={expected_code} detail={}：disk full\n",
+                    error.path.display()
+                )
+            );
+        }
+        assert_eq!(lines.lock().expect("诊断捕获锁").len(), 4);
     }
 }

@@ -205,6 +205,43 @@ fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAp
     });
 }
 
+#[gpui_kit::test]
+fn shell_first_screen_does_not_wait_for_forge_cli_placement(cx: &mut gpui_kit::TestAppContext) {
+    let home = tempfile::tempdir().expect("临时 FORGE_HOME");
+    let home = Arc::new(home);
+    forge_compose::open_forge_db(home.path(), &WallClock).expect("建临时库");
+    let calls = Arc::new(AtomicU64::new(0));
+    let loader = counting_real_loader(&calls, Arc::clone(&home));
+    let project_calls = Arc::new(AtomicU64::new(0));
+    let project_loader = counting_project_loader(&project_calls);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        forge_ui::apply_studio_theme(cx);
+    });
+    let mut entity = None;
+    let _window = cx.add_window(|_, cx| {
+        let studio = Studio::with_loaders_at(
+            home.path(),
+            loader,
+            Arc::new(|root, reader| list_projects(root, &reader, stderr_diag_sink())),
+            project_loader,
+            Arc::new(|r, k| load_tree_rail(r, k, stderr_diag_sink())),
+            cx,
+        );
+        entity = Some(cx.entity());
+        studio
+    });
+    let studio = entity.expect("壳实体应在开窗时构造");
+    cx.run_until_parked();
+    studio_assert(&studio, cx, |studio, _| {
+        assert_eq!(studio.reload_count(), 1, "挂壳首屏读一次，不等待落位");
+    });
+    assert!(
+        !home.path().join("bin").exists(),
+        "测试组合根 with_loaders_at 不装配 Forge CLI 落位"
+    );
+}
+
 fn studio_assert(
     studio: &gpui_kit::Entity<Studio>,
     cx: &mut gpui_kit::TestAppContext,
