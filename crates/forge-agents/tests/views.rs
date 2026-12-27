@@ -15,7 +15,7 @@ use forge_agents::{
     Agent, AgentDefinition, ExpertFormat, FieldSpec, HookEntry, HookEntryView, HookFieldDoc,
     HooksShape, MCP_DESCRIPTION, MCP_DISPLAY_NAME, MCP_SERVICE_NAME, Scope, ViewStatus,
     entry_preview, expert_file, expert_view, hook_view,
-    install::{McpRegistered, mcp_registered, mcp_registration},
+    install::{McpRegistered, McpRegisteredEntry, mcp_registered, mcp_registration},
     installed_entries, mcp_view, render_expert, render_skill_files, skill_view,
 };
 
@@ -304,27 +304,38 @@ fn mcp_view_matches_read_face_for_each_file_form() {
         let exe = exe_of(&home);
         drive(agent, scope, false, home.path(), project.path(), &exe);
 
-        let view = mcp_view(agent, scope, home.path(), project.path(), &exe, EAGER_TOOLS);
+        let view = mcp_view(
+            agent,
+            scope,
+            home.path(),
+            project.path(),
+            Some(&exe),
+            home.path(),
+            EAGER_TOOLS,
+        );
         assert_eq!(view.service_name, MCP_SERVICE_NAME);
         assert_eq!(view.display_name, MCP_DISPLAY_NAME);
         assert_eq!(view.description, MCP_DESCRIPTION);
         assert_eq!(view.scope, scope);
-        assert_eq!(view.command, format!("\"{}\" mcp", exe.display()));
+        assert_eq!(view.command, Some(format!("\"{}\" mcp", exe.display())));
         assert_eq!(
             view.registration,
-            mcp_registration(agent, scope, root, &exe, EAGER_TOOLS),
+            mcp_registration(agent, scope, root, Some(&exe), home.path(), EAGER_TOOLS),
             "登记描述应与读面逐字段相等"
         );
         assert_eq!(
             view.registered,
-            Ok(mcp_registered(agent, scope, root).expect("读状态应成功")),
+            Ok(mcp_registered(agent, scope, root, Some(&exe), home.path()).expect("读状态应成功")),
             "登记状态应与读面一致"
         );
         assert_eq!(view.status, ViewStatus::Ready);
         assert_eq!(
             view.registered,
-            Ok(McpRegistered::Registered),
-            "安装后应为已登记"
+            Ok(McpRegistered::Registered(McpRegisteredEntry {
+                command: Some(exe.to_string_lossy().into_owned()),
+                forge_home: Some(home.path().to_string_lossy().into_owned()),
+            })),
+            "安装后应为已登记并带登记事实"
         );
 
         let file = mcp_file_of(agent, scope, root);
@@ -354,7 +365,15 @@ fn mcp_view_matches_read_face_for_each_file_form() {
         }
 
         drive(agent, scope, true, home.path(), project.path(), &exe);
-        let view_after = mcp_view(agent, scope, home.path(), project.path(), &exe, EAGER_TOOLS);
+        let view_after = mcp_view(
+            agent,
+            scope,
+            home.path(),
+            project.path(),
+            Some(&exe),
+            home.path(),
+            EAGER_TOOLS,
+        );
         assert_eq!(view_after.registered, Ok(McpRegistered::Absent));
         assert_eq!(view_after.status, ViewStatus::Ready);
     }
@@ -372,8 +391,23 @@ fn mcp_view_registry_form_matches_read_face_without_disk() {
     let scope = Scope::User;
     let exe = exe_of(&home);
 
-    let view = mcp_view(agent, scope, home.path(), home.path(), &exe, EAGER_TOOLS);
-    let registration = mcp_registration(agent, scope, home.path(), &exe, EAGER_TOOLS);
+    let view = mcp_view(
+        agent,
+        scope,
+        home.path(),
+        home.path(),
+        Some(&exe),
+        home.path(),
+        EAGER_TOOLS,
+    );
+    let registration = mcp_registration(
+        agent,
+        scope,
+        home.path(),
+        Some(&exe),
+        home.path(),
+        EAGER_TOOLS,
+    );
     assert_eq!(view.registration, registration);
     assert!(view.registration.entry_text.is_none());
     assert!(
@@ -407,7 +441,8 @@ fn mcp_view_folds_invalid_file_into_invalid_state_with_filename_prefix() {
             Scope::User,
             home.path(),
             project.path(),
-            &exe_of(&home),
+            Some(&exe_of(&home)),
+            home.path(),
             EAGER_TOOLS,
         );
         let name = file
@@ -417,7 +452,14 @@ fn mcp_view_folds_invalid_file_into_invalid_state_with_filename_prefix() {
             .to_string();
         assert_eq!(
             view.registered,
-            Ok(mcp_registered(agent, Scope::User, home.path()).expect("读状态应成功")),
+            Ok(mcp_registered(
+                agent,
+                Scope::User,
+                home.path(),
+                Some(&exe_of(&home)),
+                home.path()
+            )
+            .expect("读状态应成功")),
             "登记状态应与读面一致"
         );
         assert!(
@@ -452,7 +494,8 @@ fn mcp_view_reports_unavailable_when_file_is_unreadable() {
         Scope::User,
         home.path(),
         project.path(),
-        &exe_of(&home),
+        Some(&exe_of(&home)),
+        home.path(),
         EAGER_TOOLS,
     );
     assert!(
@@ -691,4 +734,41 @@ fn expert_view_target_file_follows_project_scope_layout() {
         )
         .target_file
     );
+}
+
+#[test]
+fn mcp_view_reports_stale_and_registered_facts() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let exe = exe_of(&home);
+    let agent = Agent::Codex;
+    drive(agent, Scope::User, false, home.path(), project.path(), &exe);
+    let entry = McpRegisteredEntry {
+        command: Some(exe.to_string_lossy().into_owned()),
+        forge_home: Some(home.path().to_string_lossy().into_owned()),
+    };
+
+    let stale = mcp_view(
+        agent,
+        Scope::User,
+        home.path(),
+        project.path(),
+        Some(&exe),
+        project.path(),
+        EAGER_TOOLS,
+    );
+    assert_eq!(stale.registered, Ok(McpRegistered::Stale(entry.clone())));
+
+    let unlocated = mcp_view(
+        agent,
+        Scope::User,
+        home.path(),
+        project.path(),
+        None,
+        project.path(),
+        EAGER_TOOLS,
+    );
+    assert_eq!(unlocated.registered, Ok(McpRegistered::Registered(entry)));
+    assert_eq!(unlocated.command, None);
+    assert_eq!(unlocated.registration.entry_text, None);
 }

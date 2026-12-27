@@ -13,7 +13,7 @@ use toml_edit::DocumentMut;
 
 use forge_agents::{
     Agent, DuplicatePolicy, HintScope, McpFormat, Scope,
-    install::{McpRegistered, McpTarget, mcp_registered, mcp_registration},
+    install::{McpRegistered, McpRegisteredEntry, McpTarget, mcp_registered, mcp_registration},
 };
 
 mod common;
@@ -65,6 +65,17 @@ fn assert_common_file_registration(
     assert_eq!(reg.hints, hint_texts(agent, scope));
 }
 
+fn registered_entry(exe: &Path, forge_home: &Path) -> McpRegistered {
+    McpRegistered::Registered(entry_of(exe, forge_home))
+}
+
+fn entry_of(exe: &Path, forge_home: &Path) -> McpRegisteredEntry {
+    McpRegisteredEntry {
+        command: Some(exe.to_string_lossy().into_owned()),
+        forge_home: Some(forge_home.to_string_lossy().into_owned()),
+    }
+}
+
 fn parse_json_entry_text(text: &str) -> Value {
     serde_json::from_str(text).expect("读面条目文本应为合法 JSON")
 }
@@ -85,7 +96,7 @@ fn claude_project_json_entry_roundtrip() {
     let exe = home.path().join("bin").join("forge");
     drive(agent, scope, false, home.path(), root, &exe);
 
-    let reg = mcp_registration(agent, scope, root, &exe, EAGER_TOOLS);
+    let reg = mcp_registration(agent, scope, root, Some(&exe), home.path(), EAGER_TOOLS);
     assert_common_file_registration(
         &reg,
         agent,
@@ -101,13 +112,18 @@ fn claude_project_json_entry_roundtrip() {
         "读面条目文本与文件内 forge 条目解析后相等"
     );
     assert_eq!(
-        mcp_registered(agent, scope, root).expect("读状态应成功"),
-        McpRegistered::Registered
+        parse_json_entry_text(&entry_text)["env"]["FORGE_HOME"],
+        json!(home.path().to_string_lossy()),
+        "条目文本应带 env.FORGE_HOME"
+    );
+    assert_eq!(
+        mcp_registered(agent, scope, root, Some(&exe), home.path()).expect("读状态应成功"),
+        registered_entry(&exe, home.path())
     );
 
     drive(agent, scope, true, home.path(), root, &exe);
     assert_eq!(
-        mcp_registered(agent, scope, root).expect("读状态应成功"),
+        mcp_registered(agent, scope, root, Some(&exe), root).expect("读状态应成功"),
         McpRegistered::Absent,
         "卸载后应为未登记"
     );
@@ -123,7 +139,7 @@ fn antigravity_user_eager_roundtrip() {
     let exe = home.path().join("bin").join("forge");
     drive(agent, scope, false, root, project.path(), &exe);
 
-    let reg = mcp_registration(agent, scope, root, &exe, EAGER_TOOLS);
+    let reg = mcp_registration(agent, scope, root, Some(&exe), root, EAGER_TOOLS);
     assert_common_file_registration(
         &reg,
         agent,
@@ -139,21 +155,26 @@ fn antigravity_user_eager_roundtrip() {
         .collect();
     assert_eq!(
         parse_json_entry_text(&entry_text),
-        json!({ "command": exe.to_string_lossy(), "args": ["mcp"], "tools": tools }),
-        "读面条目文本应带 eager 工具清单"
+        json!({
+            "command": exe.to_string_lossy(),
+            "args": ["mcp"],
+            "env": { "FORGE_HOME": root.to_string_lossy() },
+            "tools": tools,
+        }),
+        "读面条目文本应带 env.FORGE_HOME 与 eager 工具清单"
     );
     assert_eq!(
         parse_json_entry_text(&entry_text),
         file_forge_entry(&mcp_file_of(agent, scope, root))
     );
     assert_eq!(
-        mcp_registered(agent, scope, root).expect("读状态应成功"),
-        McpRegistered::Registered
+        mcp_registered(agent, scope, root, Some(&exe), root).expect("读状态应成功"),
+        registered_entry(&exe, root)
     );
 
     drive(agent, scope, true, root, project.path(), &exe);
     assert_eq!(
-        mcp_registered(agent, scope, root).expect("读状态应成功"),
+        mcp_registered(agent, scope, root, Some(&exe), root).expect("读状态应成功"),
         McpRegistered::Absent
     );
 }
@@ -168,7 +189,7 @@ fn codex_user_toml_roundtrip() {
     let exe = home.path().join("bin").join("forge");
     drive(agent, scope, false, root, project.path(), &exe);
 
-    let reg = mcp_registration(agent, scope, root, &exe, EAGER_TOOLS);
+    let reg = mcp_registration(agent, scope, root, Some(&exe), root, EAGER_TOOLS);
     assert_common_file_registration(
         &reg,
         agent,
@@ -190,13 +211,13 @@ fn codex_user_toml_roundtrip() {
         "文件内 forge 表与读面表段解析后相等"
     );
     assert_eq!(
-        mcp_registered(agent, scope, root).expect("读状态应成功"),
-        McpRegistered::Registered
+        mcp_registered(agent, scope, root, Some(&exe), root).expect("读状态应成功"),
+        registered_entry(&exe, root)
     );
 
     drive(agent, scope, true, root, project.path(), &exe);
     assert_eq!(
-        mcp_registered(agent, scope, root).expect("读状态应成功"),
+        mcp_registered(agent, scope, root, Some(&exe), root).expect("读状态应成功"),
         McpRegistered::Absent
     );
 }
@@ -208,7 +229,14 @@ fn claude_user_registry_form_is_described_without_disk_or_commands() {
     let scope = Scope::User;
     let exe = home.path().join("bin").join("forge");
 
-    let reg = mcp_registration(agent, scope, home.path(), &exe, EAGER_TOOLS);
+    let reg = mcp_registration(
+        agent,
+        scope,
+        home.path(),
+        Some(&exe),
+        home.path(),
+        EAGER_TOOLS,
+    );
     assert_eq!(reg.format, McpFormat::Registry);
     assert_eq!(
         reg.target,
@@ -230,9 +258,14 @@ fn claude_user_registry_form_is_described_without_disk_or_commands() {
     );
 
     assert_eq!(
-        mcp_registered(agent, scope, home.path()).expect("读状态应成功"),
+        mcp_registered(agent, scope, home.path(), Some(&exe), home.path()).expect("读状态应成功"),
         McpRegistered::RegistryForm,
         "注册表形态不读盘，直接返回注册表形态状态"
+    );
+    assert_eq!(
+        mcp_registered(agent, scope, home.path(), None, home.path()).expect("读状态应成功"),
+        McpRegistered::RegistryForm,
+        "exe 未定位时注册表形态仍不比对"
     );
     assert!(!home.path().join(".claude").exists(), "读面不落盘");
 }
@@ -247,7 +280,8 @@ fn invalid_files_return_prefixed_invalid_without_writing() {
     let broken = "{ not json";
     fs::write(&file, broken).expect("种入非法 JSON");
 
-    let state = mcp_registered(agent, scope, home.path()).expect("非法文件应折叠为 Invalid 状态");
+    let state = mcp_registered(agent, scope, home.path(), None, home.path())
+        .expect("非法文件应折叠为 Invalid 状态");
     assert!(
         matches!(&state, McpRegistered::Invalid(reason)
             if reason.starts_with("mcp_config.json ") && reason.contains("JSON 解析失败")),
@@ -264,7 +298,8 @@ fn invalid_files_return_prefixed_invalid_without_writing() {
     fs::create_dir_all(codex_file.parent().expect("父目录")).expect("建目录");
     let broken_toml = "[mcp_servers\ncommand = ";
     fs::write(&codex_file, broken_toml).expect("种入非法 TOML");
-    let state = mcp_registered(codex, Scope::User, home.path()).expect("非法文件应折叠为 Invalid");
+    let state = mcp_registered(codex, Scope::User, home.path(), None, home.path())
+        .expect("非法文件应折叠为 Invalid");
     assert!(
         matches!(&state, McpRegistered::Invalid(reason)
             if reason.starts_with("config.toml ") && reason.contains("TOML 解析失败")),
@@ -282,14 +317,14 @@ fn missing_and_blank_files_report_absent() {
     let home = TempDir::new().expect("临时 HOME");
     let agent = Agent::Antigravity;
     assert_eq!(
-        mcp_registered(agent, Scope::User, home.path()).expect("缺失文件应成功"),
+        mcp_registered(agent, Scope::User, home.path(), None, home.path()).expect("缺失文件应成功"),
         McpRegistered::Absent
     );
     let file = mcp_file_of(agent, Scope::User, home.path());
     fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
     fs::write(&file, "  \n").expect("种入空白文件");
     assert_eq!(
-        mcp_registered(agent, Scope::User, home.path()).expect("空白文件应成功"),
+        mcp_registered(agent, Scope::User, home.path(), None, home.path()).expect("空白文件应成功"),
         McpRegistered::Absent
     );
     assert_eq!(
@@ -306,10 +341,24 @@ fn registration_is_pure_and_independent_of_disk_state() {
     let agent = Agent::Codex;
     let scope = Scope::User;
     let exe = home.path().join("bin").join("forge");
-    let reg = mcp_registration(agent, scope, home.path(), &exe, EAGER_TOOLS);
+    let reg = mcp_registration(
+        agent,
+        scope,
+        home.path(),
+        Some(&exe),
+        home.path(),
+        EAGER_TOOLS,
+    );
 
     drive(agent, scope, false, home.path(), project.path(), &exe);
-    let reg_after = mcp_registration(agent, scope, home.path(), &exe, EAGER_TOOLS);
+    let reg_after = mcp_registration(
+        agent,
+        scope,
+        home.path(),
+        Some(&exe),
+        home.path(),
+        EAGER_TOOLS,
+    );
     assert_eq!(reg, reg_after, "登记描述是纯函数，安装前后输出不变");
 }
 
@@ -322,7 +371,8 @@ fn non_object_json_root_reports_invalid_with_prefix() {
     fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
     fs::write(&file, "[1, 2]\n").expect("种入非对象 JSON");
 
-    let state = mcp_registered(agent, scope, project.path()).expect("应折叠为 Invalid");
+    let state = mcp_registered(agent, scope, project.path(), None, project.path())
+        .expect("应折叠为 Invalid");
     assert!(
         matches!(&state, McpRegistered::Invalid(reason)
             if reason.starts_with(".mcp.json ") && reason.contains("顶层不是 JSON 对象")),
@@ -333,4 +383,90 @@ fn non_object_json_root_reports_invalid_with_prefix() {
         "[1, 2]\n",
         "读面零写入"
     );
+}
+
+#[test]
+fn file_form_entries_expose_command_and_forge_home() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let root = home.path();
+    let exe = home.path().join("bin").join("forge");
+    for (agent, scope, scope_root) in [
+        (Agent::ClaudeCode, Scope::Project, project.path()),
+        (Agent::Antigravity, Scope::User, root),
+        (Agent::Codex, Scope::User, root),
+    ] {
+        drive(agent, scope, false, root, project.path(), &exe);
+        assert_eq!(
+            mcp_registered(agent, scope, scope_root, Some(&exe), root).expect("读状态应成功"),
+            registered_entry(&exe, root),
+            "{agent:?} {scope:?} 应暴露登记的 command 与 env.FORGE_HOME"
+        );
+    }
+}
+
+#[test]
+fn mismatched_command_or_forge_home_reports_stale() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let root = home.path();
+    let exe = home.path().join("bin").join("forge");
+    let other_exe = home.path().join("other").join("forge");
+    for (agent, scope, scope_root) in [
+        (Agent::ClaudeCode, Scope::Project, project.path()),
+        (Agent::Antigravity, Scope::User, root),
+        (Agent::Codex, Scope::User, root),
+    ] {
+        drive(agent, scope, false, root, project.path(), &exe);
+
+        assert_eq!(
+            mcp_registered(agent, scope, scope_root, Some(&other_exe), root).expect("读状态应成功"),
+            McpRegistered::Stale(entry_of(&exe, root)),
+            "{agent:?} command 不一致应为 Stale 并带登记事实"
+        );
+        assert_eq!(
+            mcp_registered(agent, scope, scope_root, Some(&exe), project.path())
+                .expect("读状态应成功"),
+            McpRegistered::Stale(entry_of(&exe, root)),
+            "{agent:?} FORGE_HOME 不一致应为 Stale 并带登记事实"
+        );
+        assert_eq!(
+            mcp_registered(agent, scope, scope_root, Some(&exe), root).expect("读状态应成功"),
+            registered_entry(&exe, root),
+            "{agent:?} 一致应为 Registered"
+        );
+    }
+}
+
+#[test]
+fn unlocated_exe_keeps_registered_even_when_forge_home_differs() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let root = home.path();
+    let exe = home.path().join("bin").join("forge");
+    for agent in [Agent::Antigravity, Agent::Codex] {
+        drive(agent, Scope::User, false, root, project.path(), &exe);
+        assert_eq!(
+            mcp_registered(agent, Scope::User, root, None, project.path()).expect("读状态应成功"),
+            registered_entry(&exe, root),
+            "{agent:?} exe 未定位时不比对 env，维持 Registered"
+        );
+    }
+}
+
+#[test]
+fn registration_without_exe_has_no_entry_text_or_manual() {
+    let home = TempDir::new().expect("临时 HOME");
+    for agent in [Agent::ClaudeCode, Agent::Codex] {
+        let reg = mcp_registration(
+            agent,
+            Scope::User,
+            home.path(),
+            None,
+            home.path(),
+            EAGER_TOOLS,
+        );
+        assert_eq!(reg.entry_text, None, "{agent:?} 未定位时无条目文本");
+        assert_eq!(reg.manual, None, "{agent:?} 未定位时无手工命令");
+    }
 }

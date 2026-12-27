@@ -36,10 +36,16 @@ pub struct McpRegistration {
     pub hints: Vec<&'static str>,
 }
 
-/// 登记状态：已登记判定 = 服务键存在，不校验条目的 command 是否与当前 exe 一致。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpRegisteredEntry {
+    pub command: Option<String>,
+    pub forge_home: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpRegistered {
-    Registered,
+    Registered(McpRegisteredEntry),
+    Stale(McpRegisteredEntry),
     Absent,
     RegistryForm,
     Invalid(String),
@@ -51,7 +57,8 @@ pub fn mcp_registration(
     agent: Agent,
     scope: Scope,
     root: &Path,
-    exe: &Path,
+    exe: Option<&Path>,
+    forge_home: &Path,
     eager_tool_names: &[&str],
 ) -> McpRegistration {
     let definition = agent.definition();
@@ -64,26 +71,61 @@ pub fn mcp_registration(
         format: layout.mcp.format,
         target: McpTarget::File(file_face(layout, root)),
         duplicate: layout.mcp.duplicate,
-        entry_text: entry_text_of(layout.mcp.format, exe, eager_tool_names),
+        entry_text: exe
+            .map(|exe| entry_text_of(layout.mcp.format, exe, forge_home, eager_tool_names)),
         manual: None,
         hints,
     }
 }
 
-/// 登记状态的读面：读盘判定服务键存在与否，不写盘。
-pub fn mcp_registered(agent: Agent, scope: Scope, root: &Path) -> io::Result<McpRegistered> {
+/// 登记状态的读面：读盘取服务条目的 command 与 env.FORGE_HOME，与当前比对判定是否过期；
+/// `exe` 未定位时不比对、维持已登记。不写盘。
+pub fn mcp_registered(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    exe: Option<&Path>,
+    forge_home: &Path,
+) -> io::Result<McpRegistered> {
     let layout = agent.definition().install.layout(scope);
     if let McpFormat::Registry = layout.mcp.format {
         return Ok(McpRegistered::RegistryForm);
     }
     let file = file_face(layout, root);
-    registered_state(match layout.mcp.format {
-        McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
-            mcpjson::read_servers(&file).map(|(_, servers)| servers.contains_key(mcpjson::SERVICE))
-        }
-        McpFormat::Toml => mcptoml::service_registered(&file),
-        McpFormat::Registry => Ok(false),
-    })
+    registered_state(
+        match layout.mcp.format {
+            McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
+                mcpjson::read_servers(&file)
+                    .map(|(_, servers)| servers.get(mcpjson::SERVICE).map(json_entry_fields))
+            }
+            McpFormat::Toml => mcptoml::service_entry_fields(&file).map(|fields| {
+                fields.map(|(command, forge_home)| McpRegisteredEntry {
+                    command,
+                    forge_home,
+                })
+            }),
+            McpFormat::Registry => Ok(None),
+        },
+        exe,
+        forge_home,
+    )
+}
+
+fn json_entry_fields(entry: &serde_json::Value) -> McpRegisteredEntry {
+    let field = |key: &str| {
+        entry
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    McpRegisteredEntry {
+        command: field("command"),
+        forge_home: entry
+            .get("env")
+            .and_then(|env| env.get(mcptoml::ENV_KEY))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    }
 }
 
 pub(crate) fn external_mcps(
@@ -164,7 +206,7 @@ fn file_face(layout: crate::Layout, root: &Path) -> PathBuf {
 
 fn registry_registration(
     layout: crate::Layout,
-    exe: &Path,
+    exe: Option<&Path>,
     hints: Vec<&'static str>,
 ) -> McpRegistration {
     McpRegistration {
@@ -172,7 +214,7 @@ fn registry_registration(
         target: McpTarget::Registry(REGISTRY_TARGET.to_owned()),
         duplicate: layout.mcp.duplicate,
         entry_text: None,
-        manual: Some(McpManualCommands {
+        manual: exe.map(|exe| McpManualCommands {
             register: registry::add_command(exe),
             remove: registry::remove_command(),
         }),
@@ -180,32 +222,51 @@ fn registry_registration(
     }
 }
 
-fn entry_text_of(format: McpFormat, exe: &Path, eager_tool_names: &[&str]) -> Option<String> {
+fn entry_text_of(
+    format: McpFormat,
+    exe: &Path,
+    forge_home: &Path,
+    eager_tool_names: &[&str],
+) -> String {
     match format {
-        McpFormat::Registry => None,
-        McpFormat::JsonEntry => Some(mcpjson::entry_text(&mcpjson::service_entry(
+        McpFormat::Registry => String::new(),
+        McpFormat::JsonEntry => mcpjson::entry_text(&mcpjson::service_entry(exe, forge_home)),
+        McpFormat::JsonEntryWithEagerTools => mcpjson::entry_text(&mcpjson::eager_tools_entry(
             exe,
-            Path::new(""),
-        ))),
-        McpFormat::JsonEntryWithEagerTools => Some(mcpjson::entry_text(
-            &mcpjson::eager_tools_entry(exe, Path::new(""), eager_tool_names),
+            forge_home,
+            eager_tool_names,
         )),
-        McpFormat::Toml => Some(mcptoml::forge_table_text(exe, Path::new(""))),
+        McpFormat::Toml => mcptoml::forge_table_text(exe, forge_home),
     }
 }
 
-fn registered_state(result: io::Result<bool>) -> io::Result<McpRegistered> {
+fn registered_state(
+    result: io::Result<Option<McpRegisteredEntry>>,
+    exe: Option<&Path>,
+    forge_home: &Path,
+) -> io::Result<McpRegistered> {
     match result {
-        Ok(registered) => Ok(if registered {
-            McpRegistered::Registered
+        Ok(None) => Ok(McpRegistered::Absent),
+        Ok(Some(entry)) => Ok(if is_current(&entry, exe, forge_home) {
+            McpRegistered::Registered(entry)
         } else {
-            McpRegistered::Absent
+            McpRegistered::Stale(entry)
         }),
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             Ok(McpRegistered::Invalid(e.to_string()))
         }
         Err(e) => Err(e),
     }
+}
+
+fn is_current(entry: &McpRegisteredEntry, exe: Option<&Path>, forge_home: &Path) -> bool {
+    let Some(exe) = exe else {
+        return true;
+    };
+    let same = |registered: &Option<String>, current: &Path| {
+        registered.as_deref() == Some(current.to_string_lossy().as_ref())
+    };
+    same(&entry.command, exe) && same(&entry.forge_home, forge_home)
 }
 
 fn scoped_hints(hints: &'static [(HintScope, &'static str)], scope: Scope) -> Vec<&'static str> {
@@ -232,7 +293,8 @@ mod tests {
             Agent::ClaudeCode,
             Scope::User,
             Path::new("HOME"),
-            &exe(),
+            Some(&exe()),
+            Path::new("HOME"),
             &[],
         );
         assert_eq!(reg.format, McpFormat::Registry);
@@ -253,7 +315,8 @@ mod tests {
             Agent::ClaudeCode,
             Scope::Project,
             Path::new("PROJ"),
-            &exe(),
+            Some(&exe()),
+            Path::new("HOME"),
             &[],
         );
         assert_eq!(reg.format, McpFormat::JsonEntry);
@@ -265,7 +328,7 @@ mod tests {
             reg.entry_text,
             Some(mcpjson::entry_text(&mcpjson::service_entry(
                 &exe(),
-                Path::new("")
+                Path::new("HOME")
             )))
         );
         assert_eq!(reg.manual, None);
@@ -273,7 +336,14 @@ mod tests {
 
     #[test]
     fn toml_registration_text_matches_forge_table_text() {
-        let reg = mcp_registration(Agent::Codex, Scope::User, Path::new("HOME"), &exe(), &[]);
+        let reg = mcp_registration(
+            Agent::Codex,
+            Scope::User,
+            Path::new("HOME"),
+            Some(&exe()),
+            Path::new(""),
+            &[],
+        );
         assert_eq!(
             reg.entry_text,
             Some(mcptoml::forge_table_text(&exe(), Path::new("")))
@@ -284,22 +354,38 @@ mod tests {
     fn hints_keep_project_only_only_for_project_scope() {
         let codex = Agent::Codex;
         let all = codex.definition().install.hints.len();
-        let user = mcp_registration(codex, Scope::User, Path::new("H"), &exe(), &[]).hints;
-        let project = mcp_registration(codex, Scope::Project, Path::new("P"), &exe(), &[]).hints;
+        let user = mcp_registration(
+            codex,
+            Scope::User,
+            Path::new("H"),
+            Some(&exe()),
+            Path::new(""),
+            &[],
+        )
+        .hints;
+        let project = mcp_registration(
+            codex,
+            Scope::Project,
+            Path::new("P"),
+            Some(&exe()),
+            Path::new(""),
+            &[],
+        )
+        .hints;
         assert_eq!(user.len(), 2);
         assert_eq!(project.len(), all);
     }
 
     #[test]
     fn registered_states_fold_invalid_data_into_invalid() {
-        let absent = registered_state(Ok(false)).expect("Ok(false) 应为 Absent");
+        let absent =
+            registered_state(Ok(None), None, Path::new("H")).expect("Ok(None) 应为 Absent");
         assert_eq!(absent, McpRegistered::Absent);
-        let registered = registered_state(Ok(true)).expect("Ok(true) 应为 Registered");
-        assert_eq!(registered, McpRegistered::Registered);
-        let invalid =
-            registered_state(Err(invalid_data("x 坏了"))).expect("InvalidData 应折叠为 Invalid");
+        let invalid = registered_state(Err(invalid_data("x 坏了")), None, Path::new("H"))
+            .expect("InvalidData 应折叠为 Invalid");
         assert_eq!(invalid, McpRegistered::Invalid("x 坏了".to_owned()));
-        let other = registered_state(Err(other_io())).expect_err("规格外 IO 失败应原样上抛");
+        let other = registered_state(Err(other_io()), None, Path::new("H"))
+            .expect_err("规格外 IO 失败应原样上抛");
         assert_eq!(other.kind(), io::ErrorKind::PermissionDenied);
     }
 

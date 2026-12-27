@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::definition::{Agent, AgentDefinition, FieldKind, HookEntry};
 use crate::format::ExpertFormat;
 use crate::hooks_config::{Entry, command, entry_preview, event_name, installed_entries};
-pub use crate::install::{McpManualCommands, McpRegistered, McpRegistration, McpTarget};
+pub use crate::install::{
+    McpManualCommands, McpRegistered, McpRegisteredEntry, McpRegistration, McpTarget,
+};
 use crate::install::{mcp_registered, mcp_registration};
 use crate::layout::Scope;
 use crate::render::{
@@ -89,7 +91,7 @@ pub struct McpView {
     pub display_name: &'static str,
     pub description: &'static str,
     pub scope: Scope,
-    pub command: String,
+    pub command: Option<String>,
     pub registration: McpRegistration,
     pub registered: Result<McpRegistered, String>,
     pub status: ViewStatus,
@@ -346,15 +348,16 @@ pub fn mcp_view(
     scope: Scope,
     home_root: &Path,
     project_root: &Path,
-    exe: &Path,
+    exe: Option<&Path>,
+    forge_home: &Path,
     eager_tool_names: &[&str],
 ) -> McpView {
     let root = match scope {
         Scope::User => home_root,
         Scope::Project => project_root,
     };
-    let registration = mcp_registration(agent, scope, root, exe, eager_tool_names);
-    let (registered, status) = match mcp_registered(agent, scope, root) {
+    let registration = mcp_registration(agent, scope, root, exe, forge_home, eager_tool_names);
+    let (registered, status) = match mcp_registered(agent, scope, root, exe, forge_home) {
         Ok(state) => (Ok(state), ViewStatus::Ready),
         Err(e) => (Err(e.to_string()), ViewStatus::Unavailable(e.to_string())),
     };
@@ -363,7 +366,7 @@ pub fn mcp_view(
         display_name: MCP_DISPLAY_NAME,
         description: MCP_DESCRIPTION,
         scope,
-        command: format!("\"{}\" mcp", exe.display()),
+        command: exe.map(|exe| format!("\"{}\" mcp", exe.display())),
         registration,
         registered,
         status,

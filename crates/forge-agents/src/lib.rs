@@ -51,9 +51,9 @@ pub use render::{
 };
 pub use views::{
     ExpertView, ExternalHook, ExternalMcp, HookEntryView, HookFieldDoc, HookView, MCP_DESCRIPTION,
-    MCP_DISPLAY_NAME, MCP_SERVICE_NAME, McpManualCommands, McpRegistered, McpRegistration,
-    McpTarget, McpView, SkillFileView, SkillView, ViewStatus, expert_view, external_hooks,
-    external_mcps, hook_view, mcp_view, skill_view,
+    MCP_DISPLAY_NAME, MCP_SERVICE_NAME, McpManualCommands, McpRegistered, McpRegisteredEntry,
+    McpRegistration, McpTarget, McpView, SkillFileView, SkillView, ViewStatus, expert_view,
+    external_hooks, external_mcps, hook_view, mcp_view, skill_view,
 };
 
 #[cfg(test)]
@@ -89,7 +89,8 @@ mod tests {
         let _: fn(&AgentDefinition, Scope, &Path, &str, &str) -> SkillView = skill_view;
         let _: fn(&AgentDefinition, Scope, &Path, &str, &str) -> ExpertView = expert_view;
         let _: fn(Agent, &Path, &Path) -> HookView = hook_view;
-        let _: fn(Agent, Scope, &Path, &Path, &Path, &[&str]) -> McpView = mcp_view;
+        #[expect(clippy::type_complexity, reason = "签名级再导出断言须写全参数列表")]
+        let _: fn(Agent, Scope, &Path, &Path, Option<&Path>, &Path, &[&str]) -> McpView = mcp_view;
         let _: fn(Agent, Scope, &Path) -> Result<Vec<ExternalHook>, String> = external_hooks;
         let _: fn(Agent, Scope, &Path) -> Result<Vec<ExternalMcp>, String> = external_mcps;
     }

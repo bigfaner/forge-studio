@@ -181,7 +181,9 @@ pub fn mcp_entry_status(
         return EntryStatus::Unknown;
     }
     match registered {
-        Ok(McpRegistered::Registered | McpRegistered::RegistryForm) => EntryStatus::Installed,
+        Ok(
+            McpRegistered::Registered(_) | McpRegistered::Stale(_) | McpRegistered::RegistryForm,
+        ) => EntryStatus::Installed,
         Ok(McpRegistered::Absent) => EntryStatus::Missing,
         Ok(McpRegistered::Invalid(_)) | Err(_) => EntryStatus::Unknown,
     }
@@ -442,14 +444,18 @@ pub fn mcp_view(
     scope: Scope,
     user_root: &Path,
     project_root: &Path,
+    forge_home: &Path,
 ) -> forge_agents::McpView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
+    let exe = forge_exe();
+    let exe = forge_exe_located().then_some(exe.as_path());
     forge_agents::mcp_view(
         agent,
         scope,
         user_root,
         project_root,
-        &forge_exe(),
+        exe,
+        forge_home,
         &forge_mcp::TOOL_NAMES,
     )
 }
@@ -1435,7 +1441,6 @@ pub(crate) fn scan_integration_with_exe(
     project_root: Option<&Path>,
     exe: Option<&Path>,
 ) -> IntegrationSnapshot {
-    let exe = exe.unwrap_or_else(|| Path::new(FORGE_EXE_PLACEHOLDER));
     let Some(&agent) = AGENTS.get(agent_ix) else {
         return IntegrationSnapshot::default();
     };
@@ -1463,8 +1468,9 @@ pub(crate) fn scan_integration_with_exe(
         &mut rows,
         &mut errors,
     );
-    collect_hook_rows(agent, user_root, project_root, exe, &mut rows);
-    let mcp = managed_mcp_row(agent, user_root, project_root, exe);
+    let exe_for_display = exe.unwrap_or_else(|| Path::new(FORGE_EXE_PLACEHOLDER));
+    collect_hook_rows(agent, user_root, project_root, exe_for_display, &mut rows);
+    let mcp = managed_mcp_row(agent, forge_home, user_root, project_root, exe);
     let files = (mcp.user.path.clone(), mcp.project.path.clone());
     rows.push(mcp);
     collect_external_capability_rows(
@@ -1681,9 +1687,10 @@ fn mcp_scope_cell(view: &forge_agents::McpView, root: &Path) -> ScopeCell {
 
 fn managed_mcp_row(
     agent: Agent,
+    forge_home: &Path,
     user_root: &Path,
     project_root: Option<&Path>,
-    exe: &Path,
+    exe: Option<&Path>,
 ) -> IntegrationRow {
     let view = |scope| {
         forge_agents::mcp_view(
@@ -1692,6 +1699,7 @@ fn managed_mcp_row(
             user_root,
             project_root.unwrap_or(user_root),
             exe,
+            forge_home,
             &forge_mcp::TOOL_NAMES,
         )
     };
@@ -1708,7 +1716,10 @@ fn managed_mcp_row(
         kind: IntegrationKind::Mcp,
         origin: IntegrationOrigin::Builtin,
         name: user_mv.service_name.to_owned(),
-        summary: user_mv.command,
+        summary: user_mv
+            .command
+            .clone()
+            .unwrap_or_else(|| format!("\"{FORGE_EXE_PLACEHOLDER}\" mcp")),
         hook_entry: None,
         user,
         project,
@@ -3315,9 +3326,14 @@ mod merge_tests {
 
     #[test]
     fn mcp_entry_status_maps_registration_reads() {
-        use forge_agents::{McpRegistered, ViewStatus};
+        use forge_agents::{McpRegistered, McpRegisteredEntry, ViewStatus};
+        let entry = || McpRegisteredEntry {
+            command: Some("forge".to_string()),
+            forge_home: None,
+        };
         let read = |registered| mcp_entry_status(&registered, &ViewStatus::Ready);
-        assert_eq!(read(Ok(McpRegistered::Registered)), Installed);
+        assert_eq!(read(Ok(McpRegistered::Registered(entry()))), Installed);
+        assert_eq!(read(Ok(McpRegistered::Stale(entry()))), Installed);
         assert_eq!(read(Ok(McpRegistered::RegistryForm)), Installed);
         assert_eq!(read(Ok(McpRegistered::Absent)), Missing);
         assert_eq!(
@@ -3326,7 +3342,7 @@ mod merge_tests {
         );
         assert_eq!(read(Err("无法读取".to_string())), Unknown);
         let unavailable = mcp_entry_status(
-            &Ok(McpRegistered::Registered),
+            &Ok(McpRegistered::Registered(entry())),
             &ViewStatus::Unavailable("读盘失败".to_string()),
         );
         assert_eq!(unavailable, Unknown);

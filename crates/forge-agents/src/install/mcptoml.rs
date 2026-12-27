@@ -13,7 +13,7 @@ pub(crate) const SERVICE: &str = "forge";
 const SERVERS_KEY: &str = "mcp_servers";
 const MCP_ARG: &str = "mcp";
 const APPROVAL_MODE: &str = "approve";
-const ENV_KEY: &str = "FORGE_HOME";
+pub(crate) const ENV_KEY: &str = "FORGE_HOME";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -141,16 +141,29 @@ pub(crate) fn forge_table_text(exe: &Path, forge_home: &Path) -> String {
     text
 }
 
-/// 服务键是否已登记：与 `uninstall` 的 `remove(SERVICE)` 同一层键判定。
-pub(crate) fn service_registered(file: &Path) -> Result<bool, io::Error> {
+pub(crate) type ServiceEntryFields = Option<(Option<String>, Option<String>)>;
+
+/// 服务条目的 command 与 env.FORGE_HOME：与 `uninstall` 的 `remove(SERVICE)` 同一层键判定。
+pub(crate) fn service_entry_fields(file: &Path) -> Result<ServiceEntryFields, io::Error> {
     let Some(doc) = read_doc(file)? else {
-        return Ok(false);
+        return Ok(None);
     };
     match doc.get(SERVERS_KEY) {
-        None => Ok(false),
+        None => Ok(None),
         Some(item) => item
             .as_table()
-            .map(|servers| servers.contains_key(SERVICE))
+            .map(|servers| {
+                servers.get(SERVICE).map(|entry| {
+                    let field =
+                        |key: &str| entry.get(key).and_then(Item::as_str).map(str::to_owned);
+                    let forge_home = entry
+                        .get("env")
+                        .and_then(|env| env.get(ENV_KEY))
+                        .and_then(Item::as_str)
+                        .map(str::to_owned);
+                    (field("command"), forge_home)
+                })
+            })
             .ok_or_else(|| invalid(file, "的 mcp_servers 不是表")),
     }
 }

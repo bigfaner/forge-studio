@@ -21,6 +21,7 @@ use crate::catalog::{self, MergeInput, MergedStatus};
 use crate::common::widgets::{self, PillVariant};
 use crate::pages::{NavEvent, NavTarget, PageSeed};
 use crate::shell_counts::ShellStatus;
+use crate::studio_read::studio_forge_root;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpStatus {
@@ -147,7 +148,7 @@ pub fn card_status(view: &McpView) -> McpStatus {
         return McpStatus::Unavailable;
     }
     match &view.registered {
-        Ok(McpRegistered::Registered) => McpStatus::Ready,
+        Ok(McpRegistered::Registered(_) | McpRegistered::Stale(_)) => McpStatus::Ready,
         Ok(McpRegistered::Absent) => McpStatus::Absent,
         Ok(McpRegistered::RegistryForm) => McpStatus::RegistryForm,
         Ok(McpRegistered::Invalid(_)) | Err(_) => McpStatus::Invalid,
@@ -304,12 +305,13 @@ fn count_text(cx: &App, text: Option<String>) -> impl IntoElement {
 fn two_level_mcp_views(
     user_root: &Path,
     project_root: Option<&Path>,
+    forge_home: &Path,
 ) -> Vec<(McpView, Option<McpView>)> {
     (0..catalog::agent_display_names().len())
         .map(|ix| {
-            let user = catalog::mcp_view(ix, Scope::User, user_root, user_root);
-            let project =
-                project_root.map(|root| catalog::mcp_view(ix, Scope::Project, user_root, root));
+            let user = catalog::mcp_view(ix, Scope::User, user_root, user_root, forge_home);
+            let project = project_root
+                .map(|root| catalog::mcp_view(ix, Scope::Project, user_root, root, forge_home));
             (user, project)
         })
         .collect()
@@ -326,10 +328,11 @@ impl McpPage {
     fn reload_views(&mut self, cx: &mut Context<Self>) {
         let user_root = self.user_root.clone();
         let project_root = self.project_root.clone();
+        let forge_home = studio_forge_root(cx);
         cx.spawn(async move |page, cx| {
             let views = cx
                 .background_spawn(async move {
-                    two_level_mcp_views(&user_root, project_root.as_deref())
+                    two_level_mcp_views(&user_root, project_root.as_deref(), &forge_home)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
@@ -724,7 +727,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use forge_agents::views::{McpManualCommands, McpRegistration};
+    use forge_agents::views::{McpManualCommands, McpRegisteredEntry, McpRegistration};
     use forge_agents::{DuplicatePolicy, ViewStatus};
 
     use super::*;
@@ -741,13 +744,20 @@ mod tests {
         }
     }
 
+    fn registered() -> McpRegistered {
+        McpRegistered::Registered(McpRegisteredEntry {
+            command: None,
+            forge_home: None,
+        })
+    }
+
     fn view(format: McpFormat, registered: Result<McpRegistered, String>) -> McpView {
         McpView {
             service_name: "forge",
             display_name: "Forge MCP",
             description: "Forge Studio MCP 服务",
             scope: Scope::User,
-            command: "forge mcp serve".to_string(),
+            command: Some("forge mcp serve".to_string()),
             registration: registration(format),
             registered,
             status: ViewStatus::Ready,
@@ -756,10 +766,7 @@ mod tests {
 
     fn initial_state() -> McpState {
         let views = vec![
-            (
-                view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)),
-                None,
-            ),
+            (view(McpFormat::JsonEntry, Ok(registered())), None),
             (view(McpFormat::Toml, Ok(McpRegistered::Absent)), None),
             (
                 view(McpFormat::Registry, Ok(McpRegistered::RegistryForm)),
@@ -818,7 +825,7 @@ mod tests {
     #[test]
     fn status_maps_registered_read_to_ready() {
         assert_eq!(
-            card_status(&view(McpFormat::JsonEntry, Ok(McpRegistered::Registered))),
+            card_status(&view(McpFormat::JsonEntry, Ok(registered()))),
             McpStatus::Ready
         );
         assert_eq!(
@@ -973,12 +980,7 @@ mod tests {
     fn initial_state_zips_agent_names_with_views_in_order() {
         let names = catalog::agent_display_names();
         let views: Vec<_> = (0..names.len())
-            .map(|_ix| {
-                (
-                    view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)),
-                    None,
-                )
-            })
+            .map(|_ix| (view(McpFormat::JsonEntry, Ok(registered())), None))
             .collect();
         let state = McpState::merged(MergeInput::Effective, &views);
         let card_names: Vec<&str> = state.agents.iter().map(|card| card.display_name).collect();
@@ -989,7 +991,7 @@ mod tests {
     fn effective_view_prefers_registered_project_level() {
         let views = vec![(
             view(McpFormat::Toml, Ok(McpRegistered::Absent)),
-            Some(view(McpFormat::JsonEntry, Ok(McpRegistered::Registered))),
+            Some(view(McpFormat::JsonEntry, Ok(registered()))),
         )];
         let state = McpState::merged(MergeInput::Effective, &views);
         let card = &state.agents[0];
@@ -1013,7 +1015,7 @@ mod tests {
     #[test]
     fn project_level_view_shows_user_badge_when_user_registered_project_absent() {
         let views = vec![(
-            view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)),
+            view(McpFormat::JsonEntry, Ok(registered())),
             Some(view(McpFormat::Toml, Ok(McpRegistered::Absent))),
         )];
         let state = McpState::merged(MergeInput::ProjectLevel, &views);
@@ -1066,7 +1068,7 @@ mod tests {
     fn user_level_view_ignores_project_level() {
         let views = vec![(
             view(McpFormat::Toml, Ok(McpRegistered::Absent)),
-            Some(view(McpFormat::JsonEntry, Ok(McpRegistered::Registered))),
+            Some(view(McpFormat::JsonEntry, Ok(registered()))),
         )];
         let state = McpState::merged(MergeInput::UserLevel, &views);
         let card = &state.agents[0];
@@ -1082,7 +1084,7 @@ mod tests {
     #[test]
     fn displayed_view_selects_level_by_input_and_installation() {
         let user = view(McpFormat::Toml, Ok(McpRegistered::Absent));
-        let project = view(McpFormat::JsonEntry, Ok(McpRegistered::Registered));
+        let project = view(McpFormat::JsonEntry, Ok(registered()));
         let absent_project = view(
             McpFormat::JsonEntryWithEagerTools,
             Ok(McpRegistered::Absent),
