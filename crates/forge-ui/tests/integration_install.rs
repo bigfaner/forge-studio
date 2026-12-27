@@ -332,6 +332,8 @@ fn registry_agent_records_mcp_through_injected_runner_only() {
                 "--scope".into(),
                 "user".into(),
                 SERVICE.to_owned(),
+                "-e".into(),
+                format!("FORGE_HOME={}", fixture.home.path().display()),
                 "--".into(),
                 fixture.exe.to_string_lossy().into_owned(),
                 "mcp".into(),

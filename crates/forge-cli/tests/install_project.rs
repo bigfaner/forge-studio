@@ -297,6 +297,8 @@ fn user_install_calls_claude_mcp_add_with_expected_arguments() {
             "--scope".to_owned(),
             "user".to_owned(),
             "forge".to_owned(),
+            "-e".to_owned(),
+            format!("FORGE_HOME={}", home.path().display()),
             "--".to_owned(),
             exe.clone(),
             "mcp".to_owned(),
