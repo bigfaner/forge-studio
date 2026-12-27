@@ -643,7 +643,7 @@ impl SettingsPage {
                 .min_w_0()
                 .gap_1()
                 .text_xs()
-                .text_color(theme.danger)
+                .text_color(theme.danger_foreground)
                 .child(Icon::new(IconName::CircleX).xsmall())
                 .child(div().min_w_0().child(error.text()))
                 .into_any_element();

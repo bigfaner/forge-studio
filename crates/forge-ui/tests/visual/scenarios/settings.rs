@@ -10,11 +10,14 @@ use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::pages::PageId;
 use forge_ui::pages::settings::SettingsPage;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Size, Window, px, size};
 
 use super::support::{click, expect_viewport, page_of, scenario};
-use crate::harness::{Scenario, Step, id, settle_stable, settle_when};
+use crate::harness::{
+    Scenario, Step, color_near, element_pixel_rect, id, record_failure, settle_stable, settle_when,
+};
 
 const SETTINGS_VIEWPORT: Size<Pixels> = size(px(1280.), px(820.));
 
@@ -45,6 +48,43 @@ fn visible(window: &Window, name: &'static str) -> bool {
 
 fn bounds_of(window: &Window, name: &'static str) -> gpui_kit::Bounds<Pixels> {
     window.find(ElementId::from(name)).bounds()
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "已 clamp 到 0..=255 再取整，转 u8 不截断"
+)]
+fn channel_to_u8(channel: f32) -> u8 {
+    (channel * 255.).round().clamp(0., 255.) as u8
+}
+
+/// 错误行文字与图标须以 `danger_foreground` 落屏：行内任一像素命中该色即通过。
+/// 文字与图标经抗锯齿混合，单点采样不稳，故在行 bounds 内逐像素找命中。
+fn expect_error_foreground(window: &mut Window, cx: &mut App) {
+    let bounds = bounds_of(window, ERROR_ID);
+    let rgba = cx.theme().danger_foreground.to_rgb();
+    let expected = (
+        channel_to_u8(rgba.r),
+        channel_to_u8(rgba.g),
+        channel_to_u8(rgba.b),
+    );
+    let image = window.render_to_image().expect("错误行前景取证渲染失败");
+    let Some((x0, y0, x1, y1)) = element_pixel_rect(&image, window.viewport_size(), bounds) else {
+        record_failure(format!("错误行 bounds {bounds:?} 无有效像素区域"));
+        return;
+    };
+    let hit = (y0..y1).any(|y| {
+        (x0..x1).any(|x| {
+            color_near(*image.get_pixel(x, y), expected)
+        })
+    });
+    if !hit {
+        record_failure(format!(
+            "错误行 {bounds:?} 内无像素命中 danger_foreground {expected:?}（实测左上 {:?}）",
+            image.get_pixel(x0, y0).0
+        ));
+    }
 }
 
 fn settings_file() -> PathBuf {
@@ -264,6 +304,10 @@ fn missing_path_scenario() -> Scenario {
             "校验失败时错误行取代「当前生效」行"
         );
     })));
+    steps.push(Step::Act {
+        describe: "错误行前景色取证：danger_foreground 须落屏",
+        action: Box::new(|_, window, cx| expect_error_foreground(window, cx)),
+    });
     steps.push(Step::Snapshot("missing"));
     steps.push(click("点击禁用的保存", id(SAVE_ID)));
     steps.push(settle_stable("保存按钮稳态", SAVE_ID));
