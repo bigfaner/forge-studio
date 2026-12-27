@@ -9,8 +9,8 @@ use forge_agents::install::{
     uninstall_expert, uninstall_hook_entry, uninstall_mcp, uninstall_skill,
 };
 use forge_agents::{
-    AGENTS, Agent, AgentDefinition, CapabilityKind, CommandRunner, EXPERTS, EntryStatus, HookEntry,
-    SKILLS, Scope, capabilities,
+    AGENTS, Agent, AgentDefinition, CapabilityKind, CommandRunner, DuplicatePolicy, EXPERTS,
+    EntryStatus, HookEntry, SKILLS, Scope, capabilities,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
@@ -160,6 +160,7 @@ impl IntegrationPageEnv {
             &forge_mcp::TOOL_NAMES,
         );
         request.uninstall = uninstall;
+        request.duplicate_override = (!uninstall).then_some(DuplicatePolicy::Overwrite);
         request.runner = self.runner.as_ref();
         let (result, lines) = perform_request(agent_ix, &request, Some(&self.forge_home));
         RunOutcome {
@@ -731,7 +732,8 @@ fn execute_config_op(
                 forge_home: &ctx.forge_home,
                 claude_command: claude_cmd.as_deref(),
                 eager_tool_names: &forge_mcp::TOOL_NAMES,
-                duplicate_override: None,
+                duplicate_override: (item.op == SingleOp::Update)
+                    .then_some(DuplicatePolicy::Overwrite),
             };
             install_mcp(ctx.agent, &mcp_env, &*ctx.runner, emit).map_err(|e| e.to_string())?;
         }

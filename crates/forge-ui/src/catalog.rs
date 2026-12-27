@@ -172,7 +172,7 @@ pub fn hook_entry_status(installed: &Result<bool, String>) -> EntryStatus {
 }
 
 /// MCP 登记读数 → EntryStatus 薄适配（MCP 页两级合并共用）：注册表登记按
-/// 已装，读失败与解析失败按 Unknown。
+/// 已装，已登记但内容过期为待更新，读失败与解析失败按 Unknown。
 #[must_use]
 pub fn mcp_entry_status(
     registered: &Result<McpRegistered, String>,
@@ -182,9 +182,8 @@ pub fn mcp_entry_status(
         return EntryStatus::Unknown;
     }
     match registered {
-        Ok(
-            McpRegistered::Registered(_) | McpRegistered::Stale(_) | McpRegistered::RegistryForm,
-        ) => EntryStatus::Installed,
+        Ok(McpRegistered::Registered(_) | McpRegistered::RegistryForm) => EntryStatus::Installed,
+        Ok(McpRegistered::Stale(_)) => EntryStatus::Stale,
         Ok(McpRegistered::Absent) => EntryStatus::Missing,
         Ok(McpRegistered::Invalid(_)) | Err(_) => EntryStatus::Unknown,
     }
@@ -3298,7 +3297,8 @@ mod merge_tests {
         };
         let read = |registered| mcp_entry_status(&registered, &ViewStatus::Ready);
         assert_eq!(read(Ok(McpRegistered::Registered(entry()))), Installed);
-        assert_eq!(read(Ok(McpRegistered::Stale(entry()))), Installed);
+        assert_eq!(read(Ok(McpRegistered::Stale(entry()))), Stale);
+        assert!(super::level_installed(&Stale));
         assert_eq!(read(Ok(McpRegistered::RegistryForm)), Installed);
         assert_eq!(read(Ok(McpRegistered::Absent)), Missing);
         assert_eq!(

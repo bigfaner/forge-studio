@@ -440,6 +440,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, Render, Styled as _, TestAppContext,
     Window, WindowHandle, div,
 };
+use gpui_kit::{ElementId, px, size};
 
 struct PageHost(Option<Entity<IntegrationPage>>);
 
@@ -481,6 +482,15 @@ impl Actions {
         seed_data: impl FnOnce(&Path, &Path, &Path),
         env: impl FnOnce(&Path, &Path) -> IntegrationPageEnv,
     ) -> Self {
+        Self::seeded_for_agent(cx, Agent::Codex, seed_data, env)
+    }
+
+    fn seeded_for_agent(
+        cx: &mut TestAppContext,
+        agent: Agent,
+        seed_data: impl FnOnce(&Path, &Path, &Path),
+        env: impl FnOnce(&Path, &Path) -> IntegrationPageEnv,
+    ) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
             forge_ui::apply_studio_theme(cx);
@@ -490,7 +500,7 @@ impl Actions {
         let project = TempDir::new().expect("project");
         seed_data(home.path(), user.path(), project.path());
         let seed = PageSeed {
-            selected_agent: Some(Agent::Codex.definition().identity.display_name.into()),
+            selected_agent: Some(agent.definition().identity.display_name.into()),
             project_root: Some(project.path().to_owned()),
             project_name: Some("演示项目".into()),
             ..PageSeed::default()
@@ -534,7 +544,7 @@ impl Actions {
         result
     }
 
-    fn click(&self, cx: &mut TestAppContext, id: &'static str) {
+    fn click(&self, cx: &mut TestAppContext, id: impl Into<ElementId>) {
         self.update(cx, |window, cx| window.click(id, cx));
     }
 
@@ -1231,4 +1241,167 @@ fn undo_project_expert_update_restores_rendered_file(cx: &mut TestAppContext) {
         Scope::Project,
         "integration-row-0-project-act",
     );
+}
+
+fn seed_stale_claude_project_mcp(project: &Path) {
+    fs::write(
+        project.join(".mcp.json"),
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                SERVICE: {
+                    "command": "/old/bin/forge",
+                    "args": ["mcp"],
+                    "env": { "FORGE_HOME": "/old/forge-home" }
+                }
+            }
+        }))
+        .expect("序列化过期条目"),
+    )
+    .expect("种入 Claude 项目级 .mcp.json");
+}
+
+fn claude_project_mcp_entry(project: &Path) -> Value {
+    let text = fs::read_to_string(project.join(".mcp.json")).expect("读取 .mcp.json");
+    serde_json::from_str::<Value>(&text).expect("解析 .mcp.json")
+}
+
+fn row_text(app: &Actions, cx: &mut TestAppContext, id: &str) -> Option<String> {
+    let id = ElementId::Name(id.to_owned().into());
+    app.update(cx, |window, _| {
+        gpui_kit::base::test_support::texts(window)
+            .iter()
+            .find(|snapshot| snapshot.path().last() == Some(&id))
+            .map(|snapshot| snapshot.text().to_owned())
+    })
+}
+
+fn reveal_all_rows(app: &Actions, cx: &mut TestAppContext) {
+    gpui_kit::VisualTestContext::from_window(app.window.into(), cx)
+        .simulate_resize(size(px(1280.), px(2400.)));
+    cx.run_until_parked();
+}
+
+fn mcp_row_ix(app: &Actions, cx: &mut TestAppContext) -> usize {
+    (0..64)
+        .find(|ix| {
+            row_text(app, cx, &format!("integration-row-{ix}-entry"))
+                .is_some_and(|text| text.starts_with(&format!("{SERVICE}|")))
+        })
+        .expect("MCP 行")
+}
+
+fn assert_mcp_row_rewritten_as_current(app: &Actions) {
+    let exe = app.home.path().join("forge");
+    let entry = claude_project_mcp_entry(app.project.path());
+    assert_eq!(
+        entry["mcpServers"][SERVICE]["command"],
+        json!(exe.display().to_string())
+    );
+    assert_eq!(
+        entry["mcpServers"][SERVICE]["env"]["FORGE_HOME"],
+        json!(app.home.path().display().to_string())
+    );
+    assert_eq!(
+        mcp_row(app).project.state,
+        forge_ui::catalog::CellState::Status(EntryStatus::Installed),
+        "重写后重扫应回到已安装"
+    );
+}
+
+fn mcp_row(app: &Actions) -> forge_ui::catalog::IntegrationRow {
+    forge_ui::catalog::scan_integration_rows(
+        AGENTS
+            .iter()
+            .position(|agent| *agent == Agent::ClaudeCode)
+            .expect("Claude 序号"),
+        app.home.path(),
+        app.user.path(),
+        Some(app.project.path()),
+        Some(&app.home.path().join("forge")),
+    )
+    .rows
+    .into_iter()
+    .find(|row| row.kind == forge_ui::catalog::IntegrationKind::Mcp)
+    .expect("MCP 行")
+}
+
+#[gpui_kit::test]
+fn stale_mcp_row_shows_pending_update_and_update_rewrites_with_overwrite(cx: &mut TestAppContext) {
+    let (runner, calls) = FakeRunner::shared();
+    let app = Actions::seeded_for_agent(
+        cx,
+        Agent::ClaudeCode,
+        |_, _, project| seed_stale_claude_project_mcp(project),
+        |home, user| IntegrationPageEnv {
+            runner: Arc::clone(&runner),
+            ..Actions::env(home, user)
+        },
+    );
+    reveal_all_rows(&app, cx);
+    let ix = mcp_row_ix(&app, cx);
+    let act = format!("integration-row-{ix}-project-act");
+    assert_eq!(
+        mcp_row(&app).project.state,
+        forge_ui::catalog::CellState::Status(EntryStatus::Stale),
+        "已登记但内容过期的项目级格应为待更新"
+    );
+    assert_eq!(
+        app.update(cx, |window, _| window
+            .find(act.clone())
+            .label()
+            .map(str::to_owned)),
+        Some("更新".to_owned()),
+        "Stale 的行内动作应为「更新」"
+    );
+    assert_eq!(
+        mcp_row(&app).user.state,
+        forge_ui::catalog::CellState::Registry,
+        "用户级注册表形态维持「注册表（需手工核对）」"
+    );
+
+    app.click(cx, act);
+    assert_mcp_row_rewritten_as_current(&app);
+    assert!(
+        calls.lock().expect("调用记录锁").is_empty(),
+        "文件形态的更新不经外部命令"
+    );
+}
+
+#[gpui_kit::test]
+fn batch_install_includes_stale_mcp_row_and_rewrites_it(cx: &mut TestAppContext) {
+    let app = Actions::seeded_for_agent(
+        cx,
+        Agent::ClaudeCode,
+        |_, _, project| seed_stale_claude_project_mcp(project),
+        Actions::env,
+    );
+    reveal_all_rows(&app, cx);
+    let ix = mcp_row_ix(&app, cx);
+    app.click(cx, format!("integration-row-{ix}-check"));
+    app.click(cx, "batch-install");
+    app.click(cx, "scope-choice-project");
+    let summary = app.text(cx, "batch-confirm-summary");
+    assert_eq!(
+        summary, "将执行 1 项，跳过 0 项",
+        "待更新 MCP 行应纳入批量安装而非跳过"
+    );
+    app.click(cx, "batch-confirm-ok");
+    assert_mcp_row_rewritten_as_current(&app);
+}
+
+#[gpui_kit::test]
+fn overall_install_rewrites_stale_mcp_entry_for_skip_host(cx: &mut TestAppContext) {
+    let app = Actions::seeded_for_agent(
+        cx,
+        Agent::ClaudeCode,
+        |_, _, project| seed_stale_claude_project_mcp(project),
+        Actions::env,
+    );
+    app.click(cx, "install-to-agent");
+    app.update(cx, |window, _| {
+        assert_eq!(window.find("confirm-install").label(), Some("执行安装 (1)"));
+    });
+    app.click(cx, "scope-choice-project");
+    app.click(cx, "confirm-install");
+    assert_mcp_row_rewritten_as_current(&app);
 }
