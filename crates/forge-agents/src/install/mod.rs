@@ -47,6 +47,7 @@ pub enum InstallError {
     Block(BlockError),
     Registry(registry::RegistryError),
     Render(render::RenderError),
+    ForgeHome(io::Error),
     Io(io::Error),
 }
 
@@ -56,6 +57,7 @@ impl fmt::Display for InstallError {
             InstallError::Block(e) => write!(f, "{e}"),
             InstallError::Registry(e) => write!(f, "{e}"),
             InstallError::Render(e) => write!(f, "{e}"),
+            InstallError::ForgeHome(e) => write!(f, "forge 根目录定位失败：{e}"),
             InstallError::Io(e) => write!(f, "安装写入失败：{e}"),
         }
     }

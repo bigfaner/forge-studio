@@ -86,6 +86,10 @@ fn fail(message: &str) -> ExitCode {
 }
 
 fn install_exit_code(args: &install::InstallArgs) -> ExitCode {
+    let forge_home = match install::forge_root() {
+        Ok(root) => root,
+        Err(err) => return fail(&format!("install failed: {err}")),
+    };
     let Some(home) = user_home_root() else {
         return fail("install failed: 找不到用户目录（USERPROFILE/HOME 均未设置）");
     };
@@ -101,6 +105,7 @@ fn install_exit_code(args: &install::InstallArgs) -> ExitCode {
     };
     match install::run_with_reporter_at(
         args,
+        &forge_home,
         &home,
         &project,
         &InstallRunner,
