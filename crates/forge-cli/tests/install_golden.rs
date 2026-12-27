@@ -245,6 +245,38 @@ fn with_exe_placeholder(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
+fn normalized_artifact(rel: &Path, bytes: &[u8]) -> Vec<u8> {
+    let mut normalized = with_exe_placeholder(bytes);
+    if rel == Path::new(".codex").join("config.toml") {
+        for line in normalized.split_mut(|b| *b == b'\n') {
+            if line == b"command = '<EXE>'" {
+                line.copy_from_slice(br#"command = "<EXE>""#);
+            }
+        }
+    }
+    normalized
+}
+
+#[test]
+fn codex_executable_quotes_normalize_only_the_complete_command_line() {
+    let path = Path::new(".codex").join("config.toml");
+    let expected = b"command = \"<EXE>\"\nargs = [\"mcp\"]\n";
+    let literal = b"command = '<EXE>'\nargs = [\"mcp\"]\n";
+    assert_eq!(normalized_artifact(&path, literal), expected);
+    assert_eq!(
+        normalized_artifact(Path::new("other.toml"), literal),
+        literal
+    );
+    for changed in [
+        b"command = 'other'\nargs = [\"mcp\"]\n".as_slice(),
+        b"command = '<EXE>'\nargs = [\"mcp\"]\nextra = true\n",
+        b"command = '<EXE>' # comment\nargs = [\"mcp\"]\n",
+    ] {
+        assert_ne!(normalized_artifact(&path, changed), expected);
+    }
+}
+
+#[cfg(test)]
 fn compare_tree(golden_cell: &Path, actual_root: &Path, label: &str) {
     let (mut golden_files, mut actual_files) = (BTreeSet::new(), BTreeSet::new());
     walk(golden_cell, Path::new(""), &mut golden_files);
@@ -257,8 +289,8 @@ fn compare_tree(golden_cell: &Path, actual_root: &Path, label: &str) {
         );
     }
     for rel in &golden_files {
-        let golden = with_exe_placeholder(&must(fs::read(golden_cell.join(rel))));
-        let actual = with_exe_placeholder(&must(fs::read(actual_root.join(rel))));
+        let golden = normalized_artifact(rel, &must(fs::read(golden_cell.join(rel))));
+        let actual = normalized_artifact(rel, &must(fs::read(actual_root.join(rel))));
         let golden_json = serde_json::from_slice::<serde_json::Value>(&golden).ok();
         let actual_json = serde_json::from_slice::<serde_json::Value>(&actual).ok();
         match (golden_json, actual_json) {
