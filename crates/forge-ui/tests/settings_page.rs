@@ -252,3 +252,167 @@ fn settings_page_saves_new_path_and_integration_rescans(cx: &mut TestAppContext)
         "保存后集成页按新路径重扫"
     );
 }
+
+#[cfg(target_os = "macos")]
+mod path_toggle {
+    use forge_infra::forge_home::zshrc::{self, MARKER};
+    use forge_ui::pages::settings::ZshrcHomeOverride;
+    use gpui_kit::base::test_support::{ElementSnapshot, TextSnapshot};
+    use gpui_kit::component::WindowExt as _;
+
+    use super::*;
+
+    const TOGGLE_ID: &str = "settings-path-toggle";
+    const LINE_VALUE_ID: &str = "settings-path-line-value";
+
+    fn set_home(home: Option<&Path>, cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(ZshrcHomeOverride(home.map(Path::to_path_buf))));
+    }
+
+    fn open_settings(
+        forge_root: &Path,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Root>, Entity<SettingsPage>) {
+        let (window, studio) = open_studio(forge_root, cx);
+        navigate(&studio, window, cx, NavTarget::Settings);
+        let page = page_view::<SettingsPage>(&studio, window, cx, PageId::Settings);
+        wait_forge_cli_ready(&page, cx);
+        wait_path_settled(&page, cx);
+        (window, page)
+    }
+
+    fn wait_path_settled(page: &Entity<SettingsPage>, cx: &mut TestAppContext) {
+        for _ in 0..40 {
+            let settled = page.read_with(cx, |page, _| {
+                page.path_enabled().is_some() && !page.path_busy()
+            });
+            if settled {
+                return;
+            }
+            cx.run_until_parked();
+        }
+        panic!("PATH 开关读写未返回");
+    }
+
+    fn render(window: WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<TextSnapshot> {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            gpui_kit::base::test_support::texts(window)
+        })
+        .expect("渲染窗口")
+    }
+
+    fn find(
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+        id: &'static str,
+    ) -> Option<ElementSnapshot> {
+        cx.update_window(window.into(), |_, window, _| window.try_find(id))
+            .expect("查找元素")
+    }
+
+    fn toggle(
+        window: WindowHandle<Root>,
+        page: &Entity<SettingsPage>,
+        cx: &mut TestAppContext,
+    ) -> bool {
+        click(window, cx, TOGGLE_ID);
+        wait_path_settled(page, cx);
+        page.read_with(cx, |page, _| page.path_enabled())
+            .expect("读写返回后开关有确定态")
+    }
+
+    fn marker_lines(content: &str) -> Vec<&str> {
+        content
+            .lines()
+            .filter(|line| line.contains(MARKER))
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn path_toggle_writes_and_removes_marker_line_idempotently(cx: &mut TestAppContext) {
+        let user_home = tempfile::tempdir().expect("HOME");
+        let forge_root = tempfile::tempdir().expect("forge 根");
+        let zshrc_path = user_home.path().join(".zshrc");
+        std::fs::write(&zshrc_path, "# existing\n").expect("预置 ~/.zshrc");
+        set_home(Some(user_home.path()), cx);
+
+        let (window, page) = open_settings(forge_root.path(), cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_enabled()),
+            Some(false),
+            "无标记行时为关"
+        );
+        render(window, cx);
+        assert_eq!(
+            find(window, cx, TOGGLE_ID).expect("开关在场").checked(),
+            Some(false),
+            "开关显示态 = 实际态"
+        );
+        assert_eq!(
+            find(window, cx, LINE_VALUE_ID).map(|snapshot| snapshot.visible()),
+            Some(true),
+            "手抄行常显，与开关状态无关"
+        );
+
+        assert!(toggle(window, &page, cx), "开启后重读为开");
+        render(window, cx);
+        assert_eq!(
+            find(window, cx, TOGGLE_ID).expect("开关在场").checked(),
+            Some(true)
+        );
+        let content = std::fs::read_to_string(&zshrc_path).expect("读 ~/.zshrc");
+        assert!(content.contains("# existing\n"), "原内容保留");
+        assert_eq!(
+            marker_lines(&content),
+            vec![zshrc::path_line(forge_root.path()).as_str()],
+            "写入的标记行即 zshrc::path_line，与手抄行同源"
+        );
+
+        assert!(!toggle(window, &page, cx), "关闭后重读为关");
+        assert_eq!(
+            std::fs::read_to_string(&zshrc_path).expect("读 ~/.zshrc"),
+            "# existing\n",
+            "只移除标记行"
+        );
+
+        assert!(toggle(window, &page, cx), "再次开启");
+        assert!(!toggle(window, &page, cx), "再次关闭");
+        assert!(toggle(window, &page, cx), "第三次开启");
+        let content = std::fs::read_to_string(&zshrc_path).expect("读 ~/.zshrc");
+        assert_eq!(marker_lines(&content).len(), 1, "反复开启不重复追加");
+        assert_eq!(content.matches("# existing").count(), 1, "原内容不被复制");
+    }
+
+    #[gpui_kit::test]
+    fn path_toggle_reports_missing_home_without_writing(cx: &mut TestAppContext) {
+        let user_home = tempfile::tempdir().expect("HOME");
+        let forge_root = tempfile::tempdir().expect("forge 根");
+        set_home(Some(user_home.path()), cx);
+        let (window, page) = open_settings(forge_root.path(), cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_enabled()),
+            Some(false),
+            ".zshrc 缺失时读回关且开关可用"
+        );
+
+        set_home(None, cx);
+        assert!(!toggle(window, &page, cx), "失败后保持操作前实际态");
+        let toasts = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.notifications(cx).len()
+            })
+            .expect("读 toast");
+        assert_eq!(toasts, 1, "失败弹错误 toast，成功不弹");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_enabled()),
+            Some(false),
+            "失败后开关回到可用态且保持实际态"
+        );
+        assert!(
+            !user_home.path().join(".zshrc").exists(),
+            "失败不得创建 ~/.zshrc"
+        );
+    }
+}

@@ -1,28 +1,232 @@
 use std::path::PathBuf;
 
 use forge_infra::forge_home::settings::{self, StudioSettings};
+#[cfg(target_os = "macos")]
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, TestSupportExt as _, Window, div, px,
 };
 
+#[cfg(target_os = "macos")]
+use forge_infra::forge_home::zshrc::{self, ZshrcError};
+#[cfg(target_os = "macos")]
+use gpui_kit::Task;
+
 use crate::DEFAULT_WINDOW_SIZE;
 use crate::Studio;
 use crate::catalog;
-use crate::common::widgets::{kv_row_w, section_block};
+use crate::common::widgets::{copy_button, kv_row_w, section_block};
 use crate::pages::{NavEvent, PageSeed};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::studio_forge_root;
 
 const PATH_PLACEHOLDER: &str = "留空则自动探测";
+const PATH_ROW_LABEL: &str = "将 Forge CLI 加入 PATH";
+const PATH_LINE_ID: &str = "settings-path-line";
+
+#[cfg(target_os = "macos")]
+pub use zshrc_toggle::ZshrcHomeOverride;
+
+#[cfg(target_os = "macos")]
+pub(crate) mod zshrc_toggle {
+    use std::path::{Path, PathBuf};
+
+    use forge_infra::forge_home::zshrc::{self, ZshrcError};
+    use forge_infra::ports::{EnvProbe, SystemProbe};
+    use gpui_kit::component::switch::Switch;
+    use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
+    use gpui_kit::{
+        AnyElement, App, ElementId, IntoElement, ParentElement as _, SharedString, Styled as _,
+        Window,
+    };
+
+    use super::PATH_ROW_LABEL;
+
+    pub(crate) const TOGGLE_ID: &str = "settings-path-toggle";
+
+    /// 测试注入的 HOME：全局在场时覆盖 `SystemProbe` 的 HOME，内部 `None` 表示 HOME 缺席。
+    #[derive(Debug)]
+    pub struct ZshrcHomeOverride(pub Option<PathBuf>);
+    impl gpui_kit::Global for ZshrcHomeOverride {}
+
+    #[derive(Debug, Clone)]
+    enum Home {
+        System,
+        At(PathBuf),
+        Missing,
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct ZshrcProbe(Home);
+
+    pub(crate) fn zshrc_probe(cx: &App) -> ZshrcProbe {
+        let home = match cx.try_global::<ZshrcHomeOverride>() {
+            Some(override_home) => match override_home.0.clone() {
+                Some(home) => Home::At(home),
+                None => Home::Missing,
+            },
+            None => Home::System,
+        };
+        ZshrcProbe(home)
+    }
+
+    impl EnvProbe for ZshrcProbe {
+        fn env_var(&self, name: &str) -> Option<String> {
+            match (&self.0, name) {
+                (Home::At(home), "HOME") => Some(home.display().to_string()),
+                (Home::Missing, "HOME") => None,
+                _ => SystemProbe.env_var(name),
+            }
+        }
+
+        fn path_exists(&self, path: &Path) -> bool {
+            SystemProbe.path_exists(path)
+        }
+
+        fn cwd(&self) -> PathBuf {
+            SystemProbe.cwd()
+        }
+    }
+
+    pub(crate) fn write(
+        probe: &impl EnvProbe,
+        forge_root: &Path,
+        enable: bool,
+    ) -> Result<(), ZshrcError> {
+        if enable {
+            zshrc::enable(probe, forge_root)
+        } else {
+            zshrc::disable(probe)
+        }
+    }
+
+    pub(crate) fn read_error_text(error: &ZshrcError) -> String {
+        format!("无法读取 ~/.zshrc：{error}")
+    }
+
+    pub(crate) fn write_error_text(error: &ZshrcError) -> String {
+        match error {
+            ZshrcError::HomeMissing => "未找到用户主目录，无法定位 ~/.zshrc。".to_owned(),
+            ZshrcError::Missing => {
+                "无法写入 ~/.zshrc：文件不存在，未自动创建。可手工加入下面的行。".to_owned()
+            }
+            ZshrcError::ReadOnly => "无法写入 ~/.zshrc：文件只读。".to_owned(),
+            ZshrcError::Symlinked => {
+                "~/.zshrc 由 dotfiles 软链管理，请手工加入下面的行。".to_owned()
+            }
+            ZshrcError::Io(_) => format!("无法写入 ~/.zshrc：{error}"),
+        }
+    }
+
+    pub(crate) fn success_text(enabled: bool) -> &'static str {
+        if enabled {
+            "已加入 PATH（新开终端生效）"
+        } else {
+            "已从 PATH 移除"
+        }
+    }
+
+    pub(crate) fn toggle(
+        enabled: bool,
+        disabled: bool,
+        on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let switch = Switch::new(ElementId::from(SharedString::from(TOGGLE_ID)))
+            .small()
+            .checked(enabled)
+            .disabled(disabled)
+            .accessibility_label(PATH_ROW_LABEL)
+            .on_click(move |checked: &bool, window, cx: &mut App| on_toggle(checked, window, cx));
+        h_flex().items_center().child(switch).into_any_element()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn write_error_texts_follow_spec() {
+            assert_eq!(
+                write_error_text(&ZshrcError::HomeMissing),
+                "未找到用户主目录，无法定位 ~/.zshrc。"
+            );
+            assert_eq!(
+                write_error_text(&ZshrcError::Missing),
+                "无法写入 ~/.zshrc：文件不存在，未自动创建。可手工加入下面的行。"
+            );
+            assert_eq!(
+                write_error_text(&ZshrcError::ReadOnly),
+                "无法写入 ~/.zshrc：文件只读。"
+            );
+            assert_eq!(
+                write_error_text(&ZshrcError::Symlinked),
+                "~/.zshrc 由 dotfiles 软链管理，请手工加入下面的行。"
+            );
+        }
+
+        #[test]
+        fn success_texts_follow_spec() {
+            assert_eq!(success_text(true), "已加入 PATH（新开终端生效）");
+            assert_eq!(success_text(false), "已从 PATH 移除");
+        }
+    }
+}
+
+/// 手抄行值列：`command_row` 同构（等宽 12px + 复制按钮、单行省略、tooltip 全文）。
+fn path_line_value(cx: &App, command: &str) -> AnyElement {
+    let theme = cx.theme();
+    let full_command = command.to_string();
+    let value = h_flex()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .id(ElementId::from(SharedString::from(format!(
+                    "{PATH_LINE_ID}-value"
+                ))))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(12.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .tooltip(move |window, cx| {
+                    Tooltip::new(SharedString::from(full_command.clone())).build(window, cx)
+                })
+                .child(command.to_string()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(copy_button(PATH_LINE_ID, command.to_string())),
+        );
+    value.into_any_element()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn path_line_text(forge_root: &std::path::Path) -> String {
+    #[cfg(windows)]
+    {
+        format!("setx PATH \"%PATH%;{}\\bin\"", forge_root.display())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        format!("export PATH=\"{}/bin:$PATH\"", forge_root.display())
+    }
+}
 
 fn save_toast(restoring: bool) -> &'static str {
     if restoring {
@@ -45,6 +249,12 @@ pub struct SettingsPage {
     snapshot: Option<ForgeCliSnapshot>,
     saving: bool,
     _path_events: Subscription,
+    #[cfg(target_os = "macos")]
+    path_enabled: Option<bool>,
+    #[cfg(target_os = "macos")]
+    path_read_error: Option<String>,
+    #[cfg(target_os = "macos")]
+    path_writing: bool,
 }
 
 impl EventEmitter<NavEvent> for SettingsPage {}
@@ -66,6 +276,12 @@ pub fn build(
             snapshot: None,
             saving: false,
             _path_events: path_events,
+            #[cfg(target_os = "macos")]
+            path_enabled: None,
+            #[cfg(target_os = "macos")]
+            path_read_error: None,
+            #[cfg(target_os = "macos")]
+            path_writing: false,
         };
         page.load_forge_cli(cx);
         page
@@ -104,6 +320,8 @@ impl SettingsPage {
 
     fn load_forge_cli(&self, cx: &mut Context<Self>) {
         let forge_root = self.forge_root.clone();
+        #[cfg(target_os = "macos")]
+        let zshrc = Self::zshrc_read(cx);
         cx.spawn(async move |page, cx| {
             let snapshot = cx
                 .background_spawn(async move {
@@ -115,9 +333,97 @@ impl SettingsPage {
                     }
                 })
                 .await;
+            #[cfg(target_os = "macos")]
+            let zshrc = zshrc.await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.snapshot = Some(snapshot);
                 page.sync_path_input(window, cx);
+                #[cfg(target_os = "macos")]
+                page.apply_zshrc_read(zshrc);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 开关显示态：装配读未返回时为 `None`（渲染为关并禁用）。
+    #[cfg(target_os = "macos")]
+    #[must_use]
+    pub fn path_enabled(&self) -> Option<bool> {
+        self.path_enabled
+    }
+
+    #[cfg(target_os = "macos")]
+    #[must_use]
+    pub fn path_busy(&self) -> bool {
+        self.path_writing
+    }
+
+    #[cfg(target_os = "macos")]
+    fn zshrc_read(cx: &mut Context<Self>) -> Task<Result<bool, ZshrcError>> {
+        let probe = zshrc_toggle::zshrc_probe(cx);
+        cx.background_spawn(async move { zshrc::is_enabled(&probe) })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn apply_zshrc_read(&mut self, result: Result<bool, ZshrcError>) {
+        self.path_writing = false;
+        match result {
+            Ok(enabled) => {
+                self.path_enabled = Some(enabled);
+                self.path_read_error = None;
+            }
+            Err(error) => {
+                self.path_enabled = None;
+                self.path_read_error = Some(zshrc_toggle::read_error_text(&error));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_path_enabled(&mut self, enable: bool, cx: &mut Context<Self>) {
+        if self.path_writing || self.snapshot.is_none() || self.path_enabled.is_none() {
+            return;
+        }
+        self.path_writing = true;
+        cx.notify();
+        let probe = zshrc_toggle::zshrc_probe(cx);
+        let forge_root = self.forge_root.clone();
+        cx.spawn(async move |page, cx| {
+            let written = cx
+                .background_spawn(async move { zshrc_toggle::write(&probe, &forge_root, enable) })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.path_writing = false;
+                match written {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(zshrc_toggle::success_text(enable)),
+                            cx,
+                        );
+                        Self::reload_zshrc(cx);
+                    }
+                    Err(error) => {
+                        window.push_notification(
+                            Notification::error(zshrc_toggle::write_error_text(&error))
+                                .autohide(false),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reload_zshrc(cx: &mut Context<Self>) {
+        let zshrc = Self::zshrc_read(cx);
+        cx.spawn(async move |page, cx| {
+            let result = zshrc.await;
+            let _ = page.update_in(cx, |page, _, cx| {
+                page.apply_zshrc_read(result);
                 cx.notify();
             });
         })
@@ -220,7 +526,7 @@ impl SettingsPage {
                     })),
             );
         }
-        v_flex()
+        let body = v_flex()
             .gap(px(4.))
             .child(kv_row_w(cx, 108., "Forge CLI 可执行文件路径", row))
             .child(kv_row_w(
@@ -237,7 +543,56 @@ impl SettingsPage {
                         theme.muted_foreground
                     })
                     .child(self.effective_path_label()),
+            ));
+        self.path_rows(cx, body)
+    }
+
+    fn path_rows(&self, cx: &mut Context<Self>, body: Div) -> Div {
+        #[cfg(target_os = "macos")]
+        {
+            let enabled = self.path_enabled.unwrap_or(false);
+            let disabled = self.path_writing || self.path_enabled.is_none();
+            let on_toggle = cx.listener(|page, checked: &bool, _, cx| {
+                page.set_path_enabled(*checked, cx);
+            });
+            let body = body.child(kv_row_w(
+                cx,
+                108.,
+                PATH_ROW_LABEL,
+                zshrc_toggle::toggle(enabled, disabled, move |checked, window, cx| {
+                    on_toggle(checked, window, cx);
+                }),
+            ));
+            let body = match &self.path_read_error {
+                Some(error) => body.child(kv_row_w(
+                    cx,
+                    108.,
+                    "",
+                    div()
+                        .id("settings-path-read-error")
+                        .test_support()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(error.clone()),
+                )),
+                None => body,
+            };
+            body.child(kv_row_w(
+                cx,
+                108.,
+                "",
+                path_line_value(cx, &zshrc::path_line(&self.forge_root)),
             ))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            body.child(kv_row_w(
+                cx,
+                108.,
+                PATH_ROW_LABEL,
+                path_line_value(cx, &path_line_text(&self.forge_root)),
+            ))
+        }
     }
 }
 
