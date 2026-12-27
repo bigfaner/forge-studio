@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use forge_agents::views::{McpRegistered, McpRegistration, McpTarget};
+use forge_agents::views::{McpRegistered, McpRegisteredEntry, McpRegistration, McpTarget};
 use forge_agents::{DuplicatePolicy, McpFormat, McpView, Scope, ViewStatus};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::collapsible::Collapsible;
@@ -16,7 +16,6 @@ use gpui_kit::{
     px,
 };
 
-use crate::Studio;
 use crate::catalog::{self, MergeInput, MergedStatus};
 use crate::common::widgets::{self, PillVariant};
 use crate::pages::{NavEvent, NavTarget, PageSeed};
@@ -27,6 +26,7 @@ use crate::studio_read::studio_forge_root;
 pub enum McpStatus {
     Ready,
     Registered,
+    Stale,
     Absent,
     Invalid,
     RegistryForm,
@@ -135,6 +135,7 @@ pub fn file_target_text(target: &McpTarget) -> Option<String> {
 pub fn status_pill(status: McpStatus) -> (PillVariant, &'static str) {
     match status {
         McpStatus::Ready | McpStatus::Registered => (PillVariant::Green, "已登记"),
+        McpStatus::Stale => (PillVariant::Amber, "待更新"),
         McpStatus::Absent => (PillVariant::Default, "未登记"),
         McpStatus::RegistryForm => (PillVariant::Default, "注册表登记"),
         McpStatus::Invalid => (PillVariant::Red, "配置无效"),
@@ -148,7 +149,8 @@ pub fn card_status(view: &McpView) -> McpStatus {
         return McpStatus::Unavailable;
     }
     match &view.registered {
-        Ok(McpRegistered::Registered(_) | McpRegistered::Stale(_)) => McpStatus::Ready,
+        Ok(McpRegistered::Registered(_)) => McpStatus::Ready,
+        Ok(McpRegistered::Stale(_)) => McpStatus::Stale,
         Ok(McpRegistered::Absent) => McpStatus::Absent,
         Ok(McpRegistered::RegistryForm) => McpStatus::RegistryForm,
         Ok(McpRegistered::Invalid(_)) | Err(_) => McpStatus::Invalid,
@@ -160,6 +162,33 @@ pub fn detail_reason(view: &McpView) -> Option<String> {
     match (&view.status, &view.registered) {
         (_, Err(reason) | Ok(McpRegistered::Invalid(reason)))
         | (ViewStatus::Unavailable(reason), _) => Some(reason.clone()),
+        (_, Ok(McpRegistered::Stale(entry))) => Some(stale_reason(entry)),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn stale_reason(entry: &McpRegisteredEntry) -> String {
+    format!("已登记但内容过期：{}", registered_facts(entry))
+}
+
+#[must_use]
+pub fn registered_facts(entry: &McpRegisteredEntry) -> String {
+    let command = entry.command.as_deref().unwrap_or("未记录");
+    let forge_home = entry.forge_home.as_deref().unwrap_or("未记录");
+    format!("登记的 command 为 {command}，FORGE_HOME 为 {forge_home}")
+}
+
+fn snippet_missing(registration: &McpRegistration) -> bool {
+    registration.entry_text.is_none() && registration.manual.is_none()
+}
+
+/// 未定位 Forge CLI 时读面不比对内容、维持「已登记」；展开态仍写明现在登记的是什么。
+fn missing_cli_reason(view: &McpView) -> Option<String> {
+    match &view.registered {
+        Ok(McpRegistered::Registered(entry)) if snippet_missing(&view.registration) => {
+            Some(registered_facts(entry))
+        }
         _ => None,
     }
 }
@@ -250,7 +279,11 @@ pub fn user_root() -> PathBuf {
     catalog::user_root()
 }
 
-pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<McpPage> {
+pub fn build<W: 'static>(
+    window: &mut Window,
+    cx: &mut Context<W>,
+    seed: &PageSeed,
+) -> Entity<McpPage> {
     let user_root = user_root();
     let state = McpState::merged(MergeInput::Effective, &[]);
     let initial_agent = seed
@@ -499,7 +532,7 @@ fn scope_card_body(
             view.service_name,
             target
         );
-        let reason = detail_reason(view);
+        let reason = detail_reason(view).or_else(|| missing_cli_reason(view));
         let target_copy_id = SharedString::from(format!("mcp-{scope_id}-copy-target"));
         let body = v_flex()
             .w_full()
@@ -542,6 +575,8 @@ fn scope_card_body(
                     cx,
                     "说明",
                     div()
+                        .id(SharedString::from(format!("mcp-{scope_id}-reason")))
+                        .test_support()
                         .w_full()
                         .min_w_0()
                         .text_size(px(12.))
@@ -641,8 +676,8 @@ fn scope_card(
 fn preview_content(cx: &App, scope_id: &str, registration: &McpRegistration) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let snippet_copy_id = SharedString::from(format!("mcp-{scope_id}-copy-snippet"));
-    match &registration.entry_text {
-        Some(text) => v_flex()
+    match (&registration.entry_text, &registration.manual) {
+        (Some(text), _) => v_flex()
             .w_full()
             .min_w_0()
             .gap_1p5()
@@ -662,7 +697,7 @@ fn preview_content(cx: &App, scope_id: &str, registration: &McpRegistration) -> 
             )
             .child(widgets::mono_text_lines(cx, text))
             .into_any_element(),
-        None => v_flex()
+        (None, Some(manual)) => v_flex()
             .w_full()
             .min_w_0()
             .gap_1()
@@ -673,25 +708,29 @@ fn preview_content(cx: &App, scope_id: &str, registration: &McpRegistration) -> 
                     .text_color(muted)
                     .child("注册表登记，需在 Claude Code 内核对或使用以下手工命令："),
             )
-            .when_some(registration.manual.as_ref(), |col, manual| {
-                let (reg_id, rm_id) = if scope_id == "user" {
-                    ("mcp-user-copy-register", "mcp-user-copy-remove")
-                } else {
-                    ("mcp-project-copy-register", "mcp-project-copy-remove")
-                };
-                col.child(wrapping_mono_row(
-                    cx,
-                    "登记",
-                    SharedString::from(reg_id),
-                    &manual.register,
-                ))
-                .child(wrapping_mono_row(
-                    cx,
-                    "移除",
-                    SharedString::from(rm_id),
-                    &manual.remove,
-                ))
-            })
+            .child(wrapping_mono_row(
+                cx,
+                "登记",
+                SharedString::from(format!("mcp-{scope_id}-copy-register")),
+                &manual.register,
+            ))
+            .child(wrapping_mono_row(
+                cx,
+                "移除",
+                SharedString::from(format!("mcp-{scope_id}-copy-remove")),
+                &manual.remove,
+            ))
+            .into_any_element(),
+        (None, None) => div()
+            .id(SharedString::from(format!(
+                "mcp-{scope_id}-snippet-missing"
+            )))
+            .test_support()
+            .w_full()
+            .pt(px(6.))
+            .text_size(px(12.))
+            .text_color(muted)
+            .child("未找到 Forge CLI，无法生成配置片段")
             .into_any_element(),
     }
 }
@@ -763,6 +802,13 @@ mod tests {
     fn registered() -> McpRegistered {
         McpRegistered::Registered(McpRegisteredEntry {
             command: None,
+            forge_home: None,
+        })
+    }
+
+    fn stale() -> McpRegistered {
+        McpRegistered::Stale(McpRegisteredEntry {
+            command: Some("/old/bin/forge".to_string()),
             forge_home: None,
         })
     }
@@ -852,6 +898,14 @@ mod tests {
             card_status(&view(McpFormat::Registry, Ok(McpRegistered::RegistryForm))),
             McpStatus::RegistryForm
         );
+        assert_eq!(
+            card_status(&view(McpFormat::JsonEntry, Ok(stale()))),
+            McpStatus::Stale
+        );
+        assert_eq!(
+            status_pill(McpStatus::Stale),
+            (PillVariant::Amber, "待更新")
+        );
     }
 
     #[test]
@@ -905,6 +959,38 @@ mod tests {
             detail_reason(&view(McpFormat::Toml, Ok(McpRegistered::Absent))),
             None
         );
+        assert_eq!(
+            detail_reason(&view(McpFormat::Toml, Ok(stale()))),
+            Some(
+                "已登记但内容过期：登记的 command 为 /old/bin/forge，FORGE_HOME 为 未记录"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            detail_reason(&view(McpFormat::JsonEntry, Ok(registered()))),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_cli_reason_lists_registered_facts_only_without_snippet() {
+        let mut missing = view(McpFormat::JsonEntry, Ok(stale()));
+        missing.registered = Ok(McpRegistered::Registered(McpRegisteredEntry {
+            command: Some("/old/bin/forge".to_string()),
+            forge_home: Some("/old/home".to_string()),
+        }));
+        assert_eq!(
+            missing_cli_reason(&missing),
+            Some("登记的 command 为 /old/bin/forge，FORGE_HOME 为 /old/home".to_string())
+        );
+
+        let mut current = missing.clone();
+        current.registration.entry_text = Some("{}".to_string());
+        assert_eq!(missing_cli_reason(&current), None);
+
+        let mut absent = missing.clone();
+        absent.registered = Ok(McpRegistered::Absent);
+        assert_eq!(missing_cli_reason(&absent), None);
     }
 
     #[test]
