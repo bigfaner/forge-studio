@@ -33,7 +33,7 @@ flowchart LR
 - **一次安装，三宿主无缝适配**
   - 通过 `forge install` 将同一套方法文本（6 项核心技能、18 份专家档案）、MCP 服务与调度 hooks 按宿主原生格式分发至 **Claude Code**、**Antigravity（命令中缩写为 `agy`，支持 CLI/TUI 与桌面 App）** 与 **Codex（`codex`，支持 CLI/TUI 与桌面 App）**，并保留用户原有配置与非受管文件。
 - **事件驱动的全生命周期闭环**
-  - 覆盖从 `grilling` 共识探索 → `to-spec` 成文注册 → 人工审批 → `to-design` 设计 → `to-tasks` 拆解 → `run-tasks` 自动调度推进与阻塞分流 → 三方交叉评审（`architect-reviewer` / `code-reviewer` / `ac-auditor`）+ 复盘 + `retro-done` → 人工验收的完整研发闭环。
+  - 覆盖从 `grilling` 共识探索 → `to-spec` 成文注册 → 人工审批 → `to-design` 设计 → `to-tasks` 拆解 → `run-tasks` 自动调度推进与阻塞分流 → 三方交叉评审（`architect` / `design-reviewer` / `ac-auditor`）+ 复盘 + `retro-done` → 人工验收的完整研发闭环。
 
 ---
 

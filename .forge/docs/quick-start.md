@@ -123,7 +123,7 @@ flowchart LR
 7. **交叉评审、复盘与收口（MCP：`review_task_ac` / `record_impl_checkpoint`）**
    - 触发：收到「没有可领取任务（`no_claimable_tasks`）」回执后自动进入。
    - 过程：
-     - 主 Agent 并行派发 `architect-reviewer`、`code-reviewer` 与 `ac-auditor` 三个子代理交叉评审；
+     - 主 Agent 并行派发 `architect`、`design-reviewer` 与 `ac-auditor` 三个子代理交叉评审；
      - 对照真实代码与测试证据逐张调用 MCP 工具 `review_task_ac` 对账判据（未达成则自动派生修复卡并重开修完）；
      - 结合评审意见与执行过程完成复盘；
      - 调用 MCP 工具 `record_impl_checkpoint(slug="<slug>", mark="retro-done")` 落库四项飞轮指标，Spec 自动流转为 `awaiting_acceptance`。

@@ -24,7 +24,7 @@ developer_instructions = """
 ## 边界
 
 - 只核对不代改：缺口经 review_goal(failed + gap_note) 登记后交由修复链承接，本档案不改代码、不建任务、不动台账（除 review_goal 外无写面工具）。
-- 不越结构面与范围面：架构归 architect、改动范围与测试匹配归 code-reviewer——本档案以需求目标与 AC 为唯一基准。
+- 不越结构面与范围面：架构归 architect、改动范围与测试匹配归 design-reviewer——本档案以需求目标与 AC 为唯一基准。
 - 证据先行：每条判定附测试输出、取证文件或 file:line 锚点；无证据即 FAIL，不接受「应该做了」。
 
 ## 信条

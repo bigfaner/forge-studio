@@ -537,7 +537,7 @@ pub fn closing_guide_lines(slug: &str, review_pending: &[String]) -> Vec<String>
     };
     vec![
         format!(
-            "  1. 交叉评审：并行派发 architect-reviewer、code-reviewer 与 ac-auditor 三个子代理交叉评审本容器交付，并对照真实代码与测试证据逐张核对已完成且带判据的任务（{listed}），调用 review_task_ac(slug=\"{slug}\", local_id=\"<id>\", results=[...])"
+            "  1. 交叉评审：并行派发 architect、design-reviewer 与 ac-auditor 三个子代理交叉评审本容器交付，并对照真实代码与测试证据逐张核对已完成且带判据的任务（{listed}），调用 review_task_ac(slug=\"{slug}\", local_id=\"<id>\", results=[...])"
         ),
         format!(
             "  2. 返工重跑：若评审发现阻断问题或任意任务复核未达成，内核会自动把对应任务转已中断并派生修复卡——此时再调用 claim_task(slug=\"{slug}\") 重开运行、重新绑定本会话并派发修复卡"

@@ -352,8 +352,14 @@ fn closing_guide_names_the_three_steps_with_the_pending_review_list() {
     let lines = closing_guide_lines("spec-slug", &["1.1".to_owned(), "1.2".to_owned()]);
     let guide = lines.join("\n");
     assert!(guide.contains("1. 交叉评审："), "{guide}");
-    assert!(guide.contains("architect-reviewer"), "{guide}");
-    assert!(guide.contains("code-reviewer"), "{guide}");
+    assert!(
+        guide.contains("派发 architect、design-reviewer 与 ac-auditor"),
+        "{guide}"
+    );
+    assert!(
+        !guide.contains("architect-reviewer") && !guide.contains("code-reviewer"),
+        "{guide}"
+    );
     assert!(guide.contains("ac-auditor"), "{guide}");
     assert!(guide.contains("复盘"), "{guide}");
     assert!(guide.contains("（1.1、1.2）"), "{guide}");
@@ -425,6 +431,27 @@ fn meta_paths_stay_absolute() {
         assert!(
             Path::new(line.trim_start_matches("- PROJECT_ROOT: ")).is_absolute(),
             "PROJECT_ROOT 须绝对路径：{line}"
+        );
+    }
+}
+
+#[test]
+fn closing_guide_names_only_experts_that_exist_in_the_roster() {
+    let guide = closing_guide_lines("spec-slug", &[]).join("\n");
+    let segment = guide
+        .split("派发 ")
+        .nth(1)
+        .and_then(|rest| rest.split(" 三个子代理").next())
+        .expect("收尾指引应含派发段");
+    let roster = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/experts");
+    let normalized = segment.replace(" 与 ", "、");
+    let names: Vec<&str> = normalized.split('、').map(str::trim).collect();
+    assert!(names.len() >= 3, "派发段应点名三位专家：{guide}");
+    for name in names {
+        assert!(
+            roster.join(format!("{name}.md")).is_file(),
+            "收尾指引点名了名册外的专家 {name}；名册：{}",
+            roster.display()
         );
     }
 }

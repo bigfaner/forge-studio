@@ -76,7 +76,7 @@ flowchart LR
 
 当容器内所有可领任务完成后，自动进入收口流程：
 
-1. **三方交叉评审**：主 Agent 并行派发 `architect-reviewer`、`code-reviewer` 与 `ac-auditor` 三个子代理，分别从架构边界、代码与测试质量、AC 逐条对账三个维度审查交付物。
+1. **三方交叉评审**：主 Agent 并行派发 `architect`、`design-reviewer` 与 `ac-auditor` 三个子代理，分别从架构边界、代码与测试质量、AC 逐条对账三个维度审查交付物。
 2. **逐卡复核 AC 与返工**：对照真实代码与测试证据逐张调用 `review_task_ac`；若有未达成项，系统自动将该任务转回已中断并派生修复卡，重开调度修完。
 3. **复盘与登记里程碑检查点**：全部通过后结合评审意见与执行过程完成复盘，调用 `record_impl_checkpoint(slug, mark="retro-done")`，系统自动记录四项交付质量指标（一次通过率、返工增量比、修正波次、修复密度），并将 Spec 推进至 `awaiting_acceptance` 等待人工终验。
 

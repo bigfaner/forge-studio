@@ -1186,7 +1186,7 @@ const RUN_TASKS_NODE_LABELS: &[&str] = &[
     "等待在途 worker；若已结束未结算，征得用户同意后 transition_task 转为状态 interrupted 再 claim_task",
     "如实转达编排链顺序，不绕过",
     "完整转达待裁决事项并暂停",
-    "派子代理 architect-reviewer / code-reviewer / ac-auditor 交叉评审 → 逐张 review_task_ac",
+    "派子代理 architect / design-reviewer / ac-auditor 交叉评审 → 逐张 review_task_ac",
     "只记摘要，不替它结算，结束本轮响应",
     "产生修复卡？",
     "调 claim_task(slug) 重开",
