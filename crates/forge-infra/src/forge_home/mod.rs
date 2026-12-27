@@ -1,4 +1,5 @@
 mod cli_locate;
+mod placement;
 pub mod settings;
 pub mod zshrc;
 
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use crate::ports::EnvProbe;
 
 pub use cli_locate::*;
+pub use placement::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundLevel {

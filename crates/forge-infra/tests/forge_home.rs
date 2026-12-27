@@ -1,4 +1,4 @@
-//! forge 根四级发现、Forge CLI 五级定位、studio-settings 读写与 ~/.zshrc PATH 开关的契约测试。
+//! forge 根四级发现、Forge CLI 五级定位与落位、studio-settings 读写与 ~/.zshrc PATH 开关的契约测试。
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -6,11 +6,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use forge_infra::forge_home::settings::{self, FILE_NAME, StudioSettings};
 use forge_infra::forge_home::zshrc::{self, MARKER, ZshrcError};
 use forge_infra::forge_home::{
-    ForgeCliLevel, FoundLevel, discover_forge_home, forge_cli_path, forge_cli_sibling,
-    locate_forge_cli, pathext_candidates, validate_explicit,
+    ForgeCliLevel, FoundLevel, PlacementState, discover_forge_home, forge_cli_path,
+    forge_cli_sibling, locate_forge_cli, pathext_candidates, place_forge_cli, validate_explicit,
 };
 use forge_infra::ports::EnvProbe;
 use serde_json::json;
@@ -664,6 +667,106 @@ fn windows_fixed_levels_only_accept_forge_exe() -> Result<(), Box<dyn Error>> {
         .expect("PATH 上的 forge.exe 应命中");
     assert_eq!(found.path, c.path_hit);
     assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+    Ok(())
+}
+
+fn write_placement_source(root: &Path, content: &[u8]) -> Result<PathBuf, Box<dyn Error>> {
+    let studio_dir = root.join("studio");
+    fs::create_dir_all(&studio_dir)?;
+    let source = forge_cli_sibling(&studio_dir);
+    fs::write(&source, content)?;
+    Ok(source)
+}
+
+fn placement_forge_home(tmp: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let forge_home = tmp.join("forge-root");
+    fs::create_dir_all(forge_home.join("bin"))?;
+    Ok(forge_home)
+}
+
+#[test]
+fn place_missing_source_returns_none_without_creating_bin() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = tmp.path().join("forge-root");
+    fs::create_dir_all(&forge_home)?;
+    let source = tmp.path().join("studio").join(forge_file_name());
+    assert_eq!(place_forge_cli(&source, &forge_home)?, None);
+    assert!(
+        !forge_home.join("bin").exists(),
+        "source 缺席时不得建 bin 目录"
+    );
+    Ok(())
+}
+
+#[test]
+fn place_copies_source_when_target_missing() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = placement_forge_home(tmp.path())?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    let target = forge_cli_path(&forge_home);
+    let placement = place_forge_cli(&source, &forge_home)?.expect("source 存在时应落位");
+    assert_eq!(placement.state, PlacementState::Placed);
+    assert_eq!(placement.path, target);
+    assert_eq!(fs::read(&target)?, b"forge-v1", "落位内容须与 source 一致");
+    assert_eq!(
+        dir_entries(&forge_home.join("bin"))?,
+        vec![forge_file_name()],
+        "落位后不留 .forge-*.tmp"
+    );
+    Ok(())
+}
+
+#[test]
+fn place_returns_up_to_date_without_rewriting_target() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = placement_forge_home(tmp.path())?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    place_forge_cli(&source, &forge_home)?;
+    let target = forge_cli_path(&forge_home);
+    let modified_before = fs::metadata(&target)?.modified()?;
+    let placement = place_forge_cli(&source, &forge_home)?.expect("source 存在时应落位");
+    assert_eq!(placement.state, PlacementState::UpToDate);
+    assert_eq!(
+        fs::metadata(&target)?.modified()?,
+        modified_before,
+        "摘要相同不得改写目标"
+    );
+    Ok(())
+}
+
+#[test]
+fn place_refreshes_target_when_source_digest_differs() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = placement_forge_home(tmp.path())?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    place_forge_cli(&source, &forge_home)?;
+    fs::write(&source, b"forge-v2")?;
+    let target = forge_cli_path(&forge_home);
+    let placement = place_forge_cli(&source, &forge_home)?.expect("source 存在时应落位");
+    assert_eq!(placement.state, PlacementState::Refreshed);
+    assert_eq!(fs::read(&target)?, b"forge-v2", "摘要不同须替换为新内容");
+    assert_eq!(
+        dir_entries(&forge_home.join("bin"))?,
+        vec![forge_file_name()],
+        "替换后不留 .forge-*.tmp"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn place_preserves_executable_bit_from_source() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = placement_forge_home(tmp.path())?;
+    let source = write_placement_source(tmp.path(), b"forge-v1")?;
+    let mut permissions = fs::metadata(&source)?.permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&source, permissions)?;
+    place_forge_cli(&source, &forge_home)?;
+    let mode = fs::metadata(forge_cli_path(&forge_home))?
+        .permissions()
+        .mode();
+    assert_ne!(mode & 0o111, 0, "落位文件须保留可执行位");
     Ok(())
 }
 
