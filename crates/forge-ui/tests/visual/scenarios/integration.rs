@@ -1,5 +1,3 @@
-//! Agent 集成页走查：卡片选中、运行状态与 toast 通知、跳转。
-
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -7,38 +5,22 @@ use chrono::Utc;
 use forge_agents::install::{InstallRequest, run as install_run};
 use forge_agents::{Agent, CapabilityKind, Scope};
 use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::integration_page::RunAction;
 use forge_ui::pages::PageId;
-use forge_ui::Studio;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{
-    App, ElementId, SharedString, Window, px, size,
-};
+use gpui_kit::{App, ElementId, SharedString, Window, px, size};
 
 use super::skills::{BADGE_PROJ_KEY, badge_fixture_steps};
 use super::support::{
-    agent_card_ix,
-    click_sidebar,
-    click_toast,
-    expect_dialog,
-    expect_no_report_line,
-    expect_toast_count,
-    expect_toasts_disjoint,
-    expect_viewport,
-    integration_state,
-    reload_studio,
-    scenario,
-    scenarios_on,
-    select_project_steps,
-    settle_dialog_stable,
-    settle_toasts,
-    settle_toasts_placed,
-    hover_toast_stack,
+    agent_card_ix, click, click_sidebar, click_toast, expect_dialog, expect_no_report_line,
+    expect_toast_count, expect_toasts_disjoint, expect_viewport, hover_toast_stack,
+    integration_state, reload_studio, scenario, scenarios_on, select_project_steps, select_row,
+    select_row_visible, settle_dialog_stable, settle_toasts, settle_toasts_placed, text_under,
     visible_toasts,
-    click,
 };
 
 use crate::harness::{Anchor, Scenario, Step, id, settle_stable, settle_when};
@@ -116,24 +98,392 @@ fn locked_skill_file() -> PathBuf {
 
 static HELD_LOCK: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
-fn agent_card_steps(name: &'static str) -> Vec<Step> {
+fn visible(window: &Window, name: &'static str) -> bool {
+    window
+        .try_find(ElementId::from(name))
+        .is_some_and(|el| el.visible())
+}
+
+fn ready() -> Step {
+    settle_when("集成表扫描完成", |studio, window, cx| {
+        !integration_state(studio, cx).busy
+            && visible(window, "integration-row-0-entry")
+            && !visible(window, "integration-table-loading")
+    })
+}
+
+fn pick_agent(name: &'static str) -> Vec<Step> {
     let ix = agent_card_ix(name);
     vec![
-        click(
-            "Agent 卡",
-            Anchor::By(ElementId::Name(SharedString::from(format!(
-                "entry-card-{ix}"
-            )))),
-        ),
-        settle_when("Agent 选中收敛", move |studio, _, cx| {
-            integration_state(studio, cx).selected_agent.as_deref() == Some(name)
+        ready(),
+        click("打开 Agent 选择器", id("integration-agent-picker")),
+        settle_when("目标 Agent 可见", move |_, window, _| {
+            select_row_visible(window, 0, ix)
         }),
+        click("选择 Agent", Anchor::By(select_row(0, ix))),
+        settle_when("Agent 选中收敛", move |studio, window, cx| {
+            integration_state(studio, cx).selected_agent.as_deref() == Some(name)
+                && !select_row_visible(window, 0, ix)
+        }),
+        ready(),
     ]
 }
 
+fn row_text(window: &Window, row: usize) -> Option<String> {
+    let key = ElementId::from(SharedString::from(format!("integration-row-{row}-entry")));
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .find(|t| t.visible() && t.path().last() == Some(&key))
+        .map(|t| t.text().to_owned())
+}
+
+fn expect_columns(_: &Studio, window: &Window, _: &App) {
+    let columns = [
+        "integration-row-0-check",
+        "integration-row-0-entry",
+        "integration-row-0-user-act",
+        "integration-row-0-project-act",
+        "goto-0",
+    ]
+    .map(|key| {
+        let el = window.find(ElementId::from(key));
+        assert!(el.visible(), "{key} 不可见");
+        el.bounds()
+    });
+    assert!(
+        columns
+            .windows(2)
+            .all(|pair| pair[0].right() <= pair[1].left())
+    );
+    assert!(columns[4].right() <= window.viewport_size().width);
+    assert!(columns[4].right() - columns[0].left() > window.viewport_size().width * 0.75);
+    assert!(
+        row_text(window, 0)
+            .expect("首行")
+            .contains("|技能 · Forge 内置")
+    );
+}
+
+fn fingerprint(hook: bool) -> Scenario {
+    let (name, query, prefix, suffix, page, expanded) = if hook {
+        (
+            "integration-hook-fingerprint",
+            "p r e t o o l u s e",
+            "PreToolUse · mcp__forge__|^Agent$|^Task$|Hook · Forge 内置 · ",
+            "hook pre-tool-use --agent claude",
+            PageId::Hooks,
+            "hooks-preview-pre-tool-use",
+        )
+    } else {
+        (
+            "integration-mcp-fingerprint",
+            "m c p",
+            "forge|MCP · Forge 内置 · ",
+            " mcp",
+            PageId::Mcp,
+            "mcp-project-copy-snippet",
+        )
+    };
+    let row = std::rc::Rc::new(std::cell::Cell::new(None));
+    let selected = std::rc::Rc::clone(&row);
+    let mut steps = badge_fixture_steps(PageId::Integration);
+    steps.extend([
+        ready(),
+        click("搜索条目", id("integration-search-input")),
+        Step::Keystrokes { text: query },
+        settle_when(
+            "筛选后可见真实主行与命令摘要",
+            move |_, window, _| {
+                let found = (0..8).find(|ix| {
+                    row_text(window, *ix)
+                        .is_some_and(|text| text.starts_with(prefix) && text.ends_with(suffix))
+                });
+                selected.set(found);
+                found.is_some()
+            },
+        ),
+        Step::Snapshot("filtered"),
+        Step::Act {
+            describe: "点击筛选结果的查看快捷入口",
+            action: Box::new(move |_, window, cx| {
+                let ix = row.get().expect("匹配行");
+                let key = ElementId::from(SharedString::from(format!("goto-{ix}")));
+                let button = window.find(key.clone());
+                assert_eq!(button.label(), Some("查看 ↗"));
+                assert!(
+                    button.visible() && button.bounds().bottom() <= window.viewport_size().height
+                );
+                crate::harness::click(window, &Anchor::By(key), cx);
+            }),
+        },
+        settle_when("进入卡片页并展开", move |studio, window, cx| {
+            studio.current_page() == page
+                && super::support::capability_page_ready(studio, page, cx)
+                && visible(window, expanded)
+        }),
+        settle_stable("展开收敛", expanded),
+        Step::ExpectState(Box::new(move |studio, window, _| {
+            assert_eq!(studio.current_page(), page);
+            assert!(visible(window, expanded));
+        })),
+        Step::Snapshot("expanded"),
+    ]);
+    scenario(name, steps)
+}
+
+fn skill_file(scope: Scope, ix: usize) -> PathBuf {
+    let home = catalog::forge_home();
+    let root = if scope == Scope::User {
+        home
+    } else {
+        home.join("project")
+    };
+    Agent::ClaudeCode
+        .definition()
+        .install
+        .layout(scope)
+        .skill_dir
+        .resolve(&root)
+        .join(forge_agents::SKILLS[ix].0)
+        .join("SKILL.md")
+}
+
+fn clear_user_skills() -> Step {
+    Step::Act {
+        describe: "清理隔离用户目录中首两项内置技能",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            let env = forge_agents::install::AssetEnv {
+                scope: Scope::User,
+                home_root: &home,
+                project_root: &home.join("project"),
+                now_utc: Utc::now(),
+            };
+            for (name, _) in forge_agents::SKILLS.iter().take(2) {
+                forge_agents::install::uninstall_skill(
+                    Agent::ClaudeCode,
+                    &env,
+                    name,
+                    &[],
+                    &mut |_, _| {},
+                )
+                .expect("清理走查技能");
+            }
+        }),
+    }
+}
+
+fn action_fixture() -> Vec<Step> {
+    let mut steps = vec![clear_user_skills()];
+    steps.extend(badge_fixture_steps(PageId::Integration));
+    steps.push(ready());
+    steps.push(Step::ExpectState(Box::new(|studio, window, cx| {
+        expect_integration_selected(studio, window, cx);
+        for ix in 0..2 {
+            assert!(
+                row_text(window, ix)
+                    .expect("内置条目")
+                    .starts_with(forge_agents::SKILLS[ix].0)
+            );
+            assert!(!skill_file(Scope::User, ix).exists());
+            assert!(skill_file(Scope::Project, ix).is_file());
+        }
+    })));
+    steps
+}
+
+fn expect_skill(user: bool, project: bool) -> Step {
+    Step::ExpectState(Box::new(move |_, _, _| {
+        assert_eq!(skill_file(Scope::User, 0).is_file(), user);
+        assert_eq!(skill_file(Scope::Project, 0).is_file(), project);
+    }))
+}
+
+fn single_actions() -> Scenario {
+    let mut steps = action_fixture();
+    steps.extend([
+        click("项目级卸载", id("integration-row-0-project-act")),
+        settle_stable("撤销按钮就绪", "integration-undo-btn"),
+        expect_skill(false, false),
+        Step::Snapshot("project-undo"),
+        click("即点撤销", id("integration-undo-btn")),
+        settle_when("项目技能已恢复", |_, window, _| {
+            skill_file(Scope::Project, 0).is_file()
+                && !visible(window, "integration-undo-btn")
+                && visible(window, "integration-row-0-project-path")
+        }),
+        expect_skill(false, true),
+        Step::Snapshot("project-restored"),
+        click("用户级安装", id("integration-row-0-user-act")),
+        settle_stable("用户级落点就绪", "integration-row-0-user-path"),
+        expect_skill(true, true),
+        click("用户级卸载", id("integration-row-0-user-act")),
+        settle_dialog_stable("高危操作二次确认", "single-confirm-body"),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let body = text_under(window, "single-confirm-body");
+            assert!(
+                body.contains("用户级")
+                    && body.contains("影响")
+                    && body.contains(&skill_file(Scope::User, 0).display().to_string()),
+                "{body}"
+            );
+        })),
+        Step::Snapshot("user-uninstall-confirm"),
+        click("取消卸载", id("cancel")),
+        settle_when("取消后退出", |_, w, _| {
+            !visible(w, "single-confirm-body")
+        }),
+        expect_skill(true, true),
+        click("再次卸载", id("integration-row-0-user-act")),
+        settle_dialog_stable("确认卸载", "single-confirm-body"),
+        click("执行卸载", id("ok")),
+        settle_when("用户级已移除", |_, w, _| {
+            !skill_file(Scope::User, 0).exists()
+                && visible(w, "integration-row-0-user-act")
+                && !visible(w, "integration-row-0-user-path")
+        }),
+        expect_skill(false, true),
+        Step::Snapshot("user-uninstalled"),
+    ]);
+    scenario("integration-single-actions", steps)
+}
+
+fn batch_retry() -> Scenario {
+    let mut steps = action_fixture();
+    steps.extend([
+        Step::Act {
+            describe: "第二项技能目录被文件占用",
+            action: Box::new(|_, _, _| {
+                let path = skill_file(Scope::User, 1);
+                let blocker = path.parent().expect("技能目录");
+                std::fs::create_dir_all(blocker.parent().expect("父目录")).expect("创建技能根");
+                std::fs::write(blocker, b"blocked").expect("占用目录");
+            }),
+        },
+        click("选中首项", id("integration-row-0-check")),
+        click("选中次项", id("integration-row-1-check")),
+        click("批量安装", id("batch-install")),
+        settle_dialog_stable("安装确认入场", "batch-confirm-ok"),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(text_under(window, "batch-confirm-summary").contains("将执行 2 项，跳过 0 项"));
+        })),
+        Step::Snapshot("batch-install-confirm"),
+        click("执行批量安装", id("batch-confirm-ok")),
+        settle_stable("失败重试入口就绪", "batch-retry"),
+        settle_toasts_placed("常驻通知就绪"),
+        Step::Snapshot("partial-failure"),
+        settle_stable("通知重试入口就绪", "batch-retry-toast-btn"),
+        expect_retry(),
+        click("工具栏重试失败项", id("batch-retry")),
+        settle_stable("再次失败后保留勾选", "batch-retry"),
+        settle_stable("常驻通知重试入口就绪", "batch-retry-toast-btn"),
+        expect_retry(),
+        Step::Act {
+            describe: "解除次项目录占用，标识首项",
+            action: Box::new(|_, _, _| {
+                std::fs::remove_file(skill_file(Scope::User, 1).parent().expect("技能目录"))
+                    .expect("解除占用");
+                std::fs::write(skill_file(Scope::User, 0), b"preserve").expect("记录首项");
+            }),
+        },
+        click("常驻通知重试", id("batch-retry-toast-btn")),
+        settle_when("仅失败行重试成功", |_, w, _| {
+            skill_file(Scope::User, 1).is_file()
+                && !visible(w, "batch-retry")
+                && visible(w, "integration-row-1-user-path")
+        }),
+        Step::ExpectState(Box::new(|_, _, _| {
+            assert_eq!(
+                std::fs::read(skill_file(Scope::User, 0)).expect("首项"),
+                b"preserve"
+            );
+        })),
+        Step::Snapshot("retry-success"),
+        click("选中已装项", id("integration-row-1-check")),
+        click("批量卸载", id("batch-uninstall")),
+        settle_dialog_stable("卸载确认入场", "batch-confirm-ok"),
+        Step::Snapshot("batch-uninstall-confirm"),
+        click("执行批量卸载", id("batch-confirm-ok")),
+        settle_when("卸载完成", |studio, _, cx| {
+            !integration_state(studio, cx).busy && !skill_file(Scope::User, 1).exists()
+        }),
+        expect_skill(true, true),
+        Step::Snapshot("batch-uninstalled"),
+        clear_user_skills(),
+    ]);
+    scenario("integration-batch-retry", steps)
+}
+
+fn expect_retry() -> Step {
+    Step::ExpectState(Box::new(|_, window, _| {
+        assert!(skill_file(Scope::User, 0).is_file() && !skill_file(Scope::User, 1).exists());
+        assert_eq!(
+            window.find("integration-row-0-check").checked(),
+            Some(false)
+        );
+        assert_eq!(window.find("integration-row-1-check").checked(), Some(true));
+        assert!(row_text(window, 1).expect("失败行").contains("失败"));
+        assert!(visible(window, "batch-retry-toast-btn") && visible(window, "batch-retry"));
+    }))
+}
+
+fn overall_dialog(uninstall: bool) -> Scenario {
+    let (name, title, button, action, label) = if uninstall {
+        (
+            "integration-multi-uninstall",
+            "卸载全部托管项",
+            "uninstall-from-agent",
+            "confirm-uninstall",
+            "执行卸载 (2)",
+        )
+    } else {
+        (
+            "integration-multi-install",
+            "安装全部托管项",
+            "install-to-agent",
+            "confirm-install",
+            "执行安装 (2)",
+        )
+    };
+    let mut steps = badge_fixture_steps(PageId::Integration);
+    steps.extend([
+        ready(),
+        click("整体操作", id(button)),
+        settle_dialog_stable("整体确认框入场", "overall-total"),
+        click("同时选择 Codex", id("overall-agent-codex")),
+        settle_when("确认按钮按勾选数计数", move |_, w, _| {
+            w.find(action).label() == Some(label)
+        }),
+        Step::ExpectState(Box::new(move |_, w, _| {
+            assert!(text_under(w, "overall-title").contains(title));
+            let blocks = text_under(w, "overall-blocks");
+            assert!(
+                blocks.contains("CLAUDE.md") && blocks.contains("AGENTS.md"),
+                "{blocks}"
+            );
+            for key in ["overall-agent-codex", "overall-agent-claude"] {
+                assert_eq!(w.find(key).checked(), Some(true));
+            }
+            assert_eq!(w.find("overall-agent-agy").checked(), Some(false));
+        })),
+        Step::Snapshot("user-targets"),
+        click("项目级", id("scope-choice-project")),
+        settle_target_scope("项目级生效", Scope::Project),
+        settle_when("项目级托管块说明更新", |_, w, _| {
+            text_under(w, "overall-blocks").contains("不涉及指令托管块")
+        }),
+        Step::Snapshot("project-targets"),
+        click("取消整体操作", id("dialog-cancel")),
+        settle_when("关闭确认框", |studio, _, cx| {
+            integration_state(studio, cx).pending.is_none()
+        }),
+    ]);
+    scenario(name, steps)
+}
 fn open_install_dialog() -> Vec<Step> {
     vec![
-        click("安装到此 Agent", id("install-to-agent")),
+        ready(),
+        click("整体安装", id("install-to-agent")),
         Step::ExpectState(expect_dialog(true)),
         settle_dialog_stable("对话框入场收敛", "dialog-cancel"),
     ]
@@ -175,12 +525,16 @@ fn confirm_and_settle(
 fn install_toasts_stacked_scenario() -> Scenario {
     let mut steps = badge_fixture_steps(PageId::Integration);
     steps.push(settle_stable("集成页挂载收敛", "install-to-agent"));
-    steps.extend(agent_card_steps("Codex"));
+    steps.extend(pick_agent("Codex"));
     steps.extend(open_install_dialog());
     steps.extend(choose_project_scope());
-    steps.extend(confirm_and_settle("Codex 项目级安装回流", "confirm-install", "执行安装"));
+    steps.extend(confirm_and_settle(
+        "Codex 项目级安装回流",
+        "confirm-install",
+        "执行安装",
+    ));
     steps.push(settle_toasts("Codex toast 到场", 1));
-    steps.extend(agent_card_steps("Antigravity"));
+    steps.extend(pick_agent("Antigravity"));
     steps.extend(open_install_dialog());
     steps.extend(choose_project_scope());
     steps.extend(confirm_and_settle(
@@ -206,7 +560,7 @@ fn install_toasts_stacked_scenario() -> Scenario {
 fn toast_page_switch_scenario() -> Scenario {
     let mut steps = badge_fixture_steps(PageId::Integration);
     steps.push(settle_stable("集成页挂载收敛", "install-to-agent"));
-    steps.extend(agent_card_steps("Claude Code"));
+    steps.extend(pick_agent("Claude Code"));
     steps.extend(open_install_dialog());
     steps.extend(choose_project_scope());
     steps.push(click("执行安装", id("confirm-install")));
@@ -233,23 +587,29 @@ fn failure_and_success_toasts_scenario() -> Scenario {
     let mut steps = vec![Step::Act {
         describe: "预置失败夹具项目并把 Claude Code 项目技能落点 sabotage 成文件",
         action: Box::new(move |_, _, _| {
-            seed_extra_project(FAIL_PROJ_KEY, "toast-fail-proj", "toast 失败夹具项目", "project-fail");
+            seed_extra_project(
+                FAIL_PROJ_KEY,
+                "toast-fail-proj",
+                "toast 失败夹具项目",
+                "project-fail",
+            );
             std::fs::create_dir_all(sabotage_seed.parent().expect("有父目录"))
                 .expect("创建 .claude 目录");
             std::fs::write(&sabotage_seed, "占位").expect("预置落点 sabotage 文件");
         }),
     }];
     steps.push(reload_studio());
-    steps.push(settle_when("项目清单收敛（含失败夹具项目）", move |studio, _, _| {
-        studio
-            .projects()
-            .iter()
-            .any(|row| row.key == FAIL_PROJ_KEY)
-    }));
-    steps.extend(select_project_steps("proj-row-walk-toast-fail", FAIL_PROJ_KEY));
+    steps.push(settle_when(
+        "项目清单收敛（含失败夹具项目）",
+        move |studio, _, _| studio.projects().iter().any(|row| row.key == FAIL_PROJ_KEY),
+    ));
+    steps.extend(select_project_steps(
+        "proj-row-walk-toast-fail",
+        FAIL_PROJ_KEY,
+    ));
     steps.extend(click_sidebar(PageId::Integration));
     steps.push(settle_stable("集成页挂载收敛", "install-to-agent"));
-    steps.extend(agent_card_steps("Claude Code"));
+    steps.extend(pick_agent("Claude Code"));
     steps.extend(open_install_dialog());
     steps.extend(choose_project_scope());
     steps.extend(confirm_and_settle(
@@ -264,7 +624,7 @@ fn failure_and_success_toasts_scenario() -> Scenario {
             std::fs::remove_file(&sabotage).expect("移除 sabotage 文件");
         }),
     });
-    steps.extend(agent_card_steps("Antigravity"));
+    steps.extend(pick_agent("Antigravity"));
     steps.extend(open_install_dialog());
     steps.extend(choose_project_scope());
     steps.extend(confirm_and_settle(
@@ -302,8 +662,13 @@ fn unlock_skill_file() {
     *HELD_LOCK.lock().expect("锁槽") = None;
     #[cfg(not(windows))]
     {
-        let dir = locked_skill_file().parent().expect("有父目录").to_path_buf();
-        let mut perm = std::fs::metadata(&dir).expect("取父目录元数据").permissions();
+        let dir = locked_skill_file()
+            .parent()
+            .expect("有父目录")
+            .to_path_buf();
+        let mut perm = std::fs::metadata(&dir)
+            .expect("取父目录元数据")
+            .permissions();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -323,7 +688,7 @@ fn uninstall_toasts_scenario() -> Scenario {
         action: Box::new(|_, _, _| fixture_agent_install(Agent::Antigravity, Scope::Project)),
     });
     steps.push(settle_stable("集成页挂载收敛", "install-to-agent"));
-    steps.extend(agent_card_steps("Antigravity"));
+    steps.extend(pick_agent("Antigravity"));
     steps.push(Step::Act {
         describe: "锁住技能落点文件制造卸载失败",
         action: Box::new(|_, _, _| {
@@ -342,13 +707,16 @@ fn uninstall_toasts_scenario() -> Scenario {
             #[cfg(not(windows))]
             {
                 let dir = path.parent().expect("有父目录");
-                let mut perm = std::fs::metadata(dir).expect("取父目录元数据").permissions();
+                let mut perm = std::fs::metadata(dir)
+                    .expect("取父目录元数据")
+                    .permissions();
                 perm.set_readonly(true);
                 std::fs::set_permissions(dir, perm).expect("收紧父目录权限");
             }
         }),
     });
     steps.extend([
+        ready(),
         click("从此 Agent 卸载", id("uninstall-from-agent")),
         Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
             assert_eq!(
@@ -383,6 +751,7 @@ fn uninstall_toasts_scenario() -> Scenario {
         settle_when("toast 清场后不在场", |_, window, _| {
             visible_toasts(window).is_empty()
         }),
+        ready(),
         click("从此 Agent 卸载（重试）", id("uninstall-from-agent")),
         Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
             let pending = integration_state(studio, cx).pending;
@@ -416,12 +785,17 @@ fn toast_jump_scenario() -> Scenario {
     let mut steps = vec![Step::Act {
         describe: "预置跳转目标项目",
         action: Box::new(|_, _, _| {
-            seed_extra_project(JUMP_PROJ_KEY, "toast-jump-proj", "toast 跳转项目", "project-jump");
+            seed_extra_project(
+                JUMP_PROJ_KEY,
+                "toast-jump-proj",
+                "toast 跳转项目",
+                "project-jump",
+            );
         }),
     }];
     steps.extend(badge_fixture_steps(PageId::Integration));
     steps.push(settle_stable("集成页挂载收敛", "install-to-agent"));
-    steps.extend(agent_card_steps("Antigravity"));
+    steps.extend(pick_agent("Antigravity"));
     // 正分支先做（场景窗口全新、此前零 toast）：项目级安装进非当前项目，
     // 跳转 toast 唯一在场，点击后断三项壳状态。
     steps.extend(open_install_dialog());
@@ -509,18 +883,17 @@ fn toast_jump_scenario() -> Scenario {
 }
 
 /// 负分支：跳转落定后用户级安装 toast 不携带切换提示——点击后项目、页面均不变。
-fn toast_no_jump_steps(
-    landed: std::rc::Rc<std::cell::RefCell<Option<String>>>,
-) -> Vec<Step> {
+fn toast_no_jump_steps(landed: std::rc::Rc<std::cell::RefCell<Option<String>>>) -> Vec<Step> {
     let mut steps = open_install_dialog();
     steps.extend([
         click("落点单选切到用户级", id("scope-choice-user")),
         settle_target_scope("落点用户级", Scope::User),
         click("执行安装（用户级）", id("confirm-install")),
         settle_run_done("用户级安装回流"),
-        settle_when("历史 toast 消散、仅剩用户级 toast", |_, window, _| {
-            visible_toasts(window).len() == 1
-        }),
+        settle_when(
+            "历史 toast 消散、仅剩用户级 toast",
+            |_, window, _| visible_toasts(window).len() == 1,
+        ),
         settle_toasts_placed("用户级 toast 入场收敛"),
         click_toast(0, "点击用户级 toast（应无跳转）"),
         Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, _: &App| {
@@ -537,26 +910,35 @@ fn toast_no_jump_steps(
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    let table = scenario(
+    let mut table = scenario(
         "integration-table-narrow-wide",
         vec![
+            ready(),
             Step::ExpectState(Box::new(expect_integration_selected)),
             Step::Resize {
                 size: size(px(1492.), px(880.)),
             },
             Step::ExpectState(expect_viewport(size(px(1492.), px(880.)))),
+            settle_stable("窄窗就绪", "goto-0"),
+            Step::ExpectState(Box::new(expect_columns)),
             Step::Snapshot("table-narrow"),
             Step::Resize {
                 size: size(px(1560.), px(880.)),
             },
             Step::ExpectState(expect_viewport(size(px(1560.), px(880.)))),
+            settle_stable("宽窗就绪", "goto-0"),
+            Step::ExpectState(Box::new(expect_columns)),
             Step::Snapshot("table-wide"),
         ],
     );
+    table
+        .steps
+        .splice(0..0, badge_fixture_steps(PageId::Integration));
     let dialog = scenario(
         "integration-install-dialog-cancel",
         vec![
-            click("安装到此 Agent", id("install-to-agent")),
+            ready(),
+            click("整体安装", id("install-to-agent")),
             Step::ExpectState(expect_dialog(true)),
             settle_dialog_stable("对话框入场收敛", "dialog-cancel"),
             click("对话框取消", id("dialog-cancel")),
@@ -570,11 +952,16 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let scope_choice = scenario(
         "integration-install-scope-choice",
         vec![
-            click("安装到此 Agent", id("install-to-agent")),
+            ready(),
+            click("整体安装", id("install-to-agent")),
             Step::ExpectState(expect_dialog(true)),
             settle_dialog_stable("对话框入场收敛", "dialog-cancel"),
             Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                for anchor in ["scope-choice-row", "scope-choice-user", "scope-choice-project"] {
+                for anchor in [
+                    "scope-choice-row",
+                    "scope-choice-user",
+                    "scope-choice-project",
+                ] {
                     assert!(
                         window
                             .try_find(ElementId::from(anchor))
@@ -591,14 +978,21 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::ExpectState(expect_dialog(false)),
         ],
     );
-    scenarios_on(PageId::Integration, vec![table, dialog, scope_choice])
-    .into_iter()
-    .chain([
-        install_toasts_stacked_scenario(),
-        failure_and_success_toasts_scenario(),
-        uninstall_toasts_scenario(),
-        toast_page_switch_scenario(),
-        toast_jump_scenario(),
-    ])
-    .collect()
+    scenarios_on(PageId::Integration, vec![dialog, scope_choice])
+        .into_iter()
+        .chain([
+            table,
+            fingerprint(true),
+            fingerprint(false),
+            single_actions(),
+            batch_retry(),
+            overall_dialog(false),
+            overall_dialog(true),
+            install_toasts_stacked_scenario(),
+            failure_and_success_toasts_scenario(),
+            uninstall_toasts_scenario(),
+            toast_page_switch_scenario(),
+            toast_jump_scenario(),
+        ])
+        .collect()
 }
