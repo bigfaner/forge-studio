@@ -7,7 +7,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use forge_agents::install::{InstallError, InstallRequest, run};
 use forge_agents::{AGENTS, Agent, EXPERTS, SKILLS, Scope, agents_dir, expert_file};
@@ -413,4 +415,225 @@ fn registry_agent_without_claude_fails_explicitly_before_any_write() {
     );
     assert!(fixture.runner.calls().is_empty(), "缺席时不应发起任何命令");
     assert_all_canonical_cleared(agent, &fixture);
+}
+
+use forge_ui::integration_page::{IntegrationPageEnv, build_with_env};
+use forge_ui::pages::PageSeed;
+use gpui_kit::component::{Root, WindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{App, AppContext as _, TestAppContext, Window, WindowHandle};
+struct Actions {
+    _home: TempDir,
+    user: TempDir,
+    project: TempDir,
+    window: WindowHandle<Root>,
+}
+
+impl Actions {
+    fn new(cx: &mut TestAppContext) -> Self {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            forge_ui::apply_studio_theme(cx);
+        });
+        let home = TempDir::new().expect("forge");
+        let user = TempDir::new().expect("user");
+        let project = TempDir::new().expect("project");
+        let seed = PageSeed {
+            selected_agent: Some(Agent::Codex.definition().identity.display_name.into()),
+            project_root: Some(project.path().to_owned()),
+            project_name: Some("演示项目".into()),
+            ..PageSeed::default()
+        };
+        let env = IntegrationPageEnv {
+            forge_home: home.path().to_owned(),
+            user_root: user.path().to_owned(),
+            exe: Some(home.path().join("forge")),
+            claude_command: None,
+            runner: Arc::new(FakeRunner::default()),
+        };
+        let window = cx.add_window(|window, cx| {
+            let page = build_with_env(window, cx, &seed, None, env);
+            Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+        Self {
+            _home: home,
+            user,
+            project,
+            window,
+        }
+    }
+
+    fn update<T>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        let result = cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                f(window, cx)
+            })
+            .expect("integration window");
+        cx.run_until_parked();
+        result
+    }
+
+    fn click(&self, cx: &mut TestAppContext, id: &'static str) {
+        self.update(cx, |window, cx| window.click(id, cx));
+    }
+
+    fn present(&self, cx: &mut TestAppContext, id: &'static str) -> bool {
+        self.update(cx, |window, _| window.try_find(id).is_some())
+    }
+
+    fn text(&self, cx: &mut TestAppContext, id: &'static str) -> String {
+        self.update(cx, |window, _| {
+            gpui_kit::base::test_support::texts(window)
+                .iter()
+                .find(|snapshot| snapshot.path().last() == Some(&id.into()))
+                .expect("visible text")
+                .text()
+                .to_owned()
+        })
+    }
+
+    fn skill(&self, cx: &mut TestAppContext, id: &'static str, scope: Scope) -> PathBuf {
+        let text = self.text(cx, id);
+        let (name, _) = text.split_once('|').expect("name | metadata");
+        assert!(SKILLS.iter().any(|(skill, _)| *skill == name));
+        let root = match scope {
+            Scope::Project => self.project.path(),
+            Scope::User => self.user.path(),
+        };
+        Agent::Codex
+            .definition()
+            .install
+            .layout(scope)
+            .skill_dir
+            .resolve(root)
+            .join(name)
+            .join("SKILL.md")
+    }
+
+    fn advance(cx: &mut TestAppContext, duration: Duration) {
+        cx.background_executor.advance_clock(duration);
+        cx.run_until_parked();
+    }
+
+    fn expire(cx: &mut TestAppContext) {
+        Self::advance(cx, Duration::from_secs(6));
+        Self::advance(cx, Duration::from_millis(250));
+    }
+}
+
+#[gpui_kit::test]
+fn inline_install_and_project_uninstall_undo_only_the_clicked_scope(cx: &mut TestAppContext) {
+    let app = Actions::new(cx);
+    let user = app.skill(cx, "integration-row-0-entry", Scope::User);
+    let project = app.skill(cx, "integration-row-0-entry", Scope::Project);
+    app.click(cx, "integration-row-0-user-act");
+    assert!(user.is_file() && !project.exists());
+    Actions::advance(cx, Duration::from_millis(500));
+    app.click(cx, "integration-undo-btn");
+    assert!(!user.exists() && !project.exists());
+    Actions::expire(cx);
+    app.click(cx, "integration-row-0-project-act");
+    assert!(!user.exists() && project.is_file());
+    let installed = fs::read(&project).expect("project skill");
+    assert!(app.present(cx, "integration-undo-btn"));
+    Actions::expire(cx);
+    assert!(!app.present(cx, "integration-undo-btn"));
+    app.click(cx, "integration-row-0-project-act");
+    assert!(!project.exists());
+    Actions::advance(cx, Duration::from_millis(500));
+    app.click(cx, "integration-undo-btn");
+    assert_eq!(fs::read(project).expect("restored"), installed);
+    assert!(!user.exists());
+}
+
+#[gpui_kit::test]
+fn user_uninstall_needs_explicit_confirmation_with_the_target_path(cx: &mut TestAppContext) {
+    let app = Actions::new(cx);
+    let path = app.skill(cx, "integration-row-0-entry", Scope::User);
+    app.click(cx, "integration-row-0-user-act");
+    Actions::expire(cx);
+    app.click(cx, "integration-row-0-user-act");
+    assert!(path.is_file());
+    let body = app.text(cx, "single-confirm-body");
+    assert!(
+        body.contains("用户级")
+            && body.contains(&path.display().to_string())
+            && body.contains("影响")
+    );
+    app.click(cx, "cancel");
+    assert!(path.is_file());
+    app.click(cx, "integration-row-0-user-act");
+    app.click(cx, "ok");
+    assert!(!path.exists());
+    assert!(!app.present(cx, "integration-undo-btn"));
+}
+
+#[gpui_kit::test]
+fn batch_scope_skips_existing_rows_and_success_toast_expires(cx: &mut TestAppContext) {
+    let app = Actions::new(cx);
+    let first = app.skill(cx, "integration-row-0-entry", Scope::User);
+    let second = app.skill(cx, "integration-row-1-entry", Scope::User);
+    let project = app.skill(cx, "integration-row-1-entry", Scope::Project);
+    app.click(cx, "integration-row-0-user-act");
+    Actions::expire(cx);
+    app.click(cx, "integration-row-0-check");
+    app.click(cx, "integration-row-1-check");
+    app.click(cx, "batch-install");
+    assert_eq!(
+        app.text(cx, "batch-confirm-summary"),
+        "将执行 1 项，跳过 1 项"
+    );
+    app.click(cx, "scope-choice-project");
+    assert_eq!(
+        app.text(cx, "batch-confirm-summary"),
+        "将执行 2 项，跳过 0 项"
+    );
+    assert!(!project.exists());
+    app.click(cx, "batch-confirm-ok");
+    assert!(first.is_file() && project.is_file() && !second.exists());
+    assert_eq!(app.update(cx, |w, cx| w.notifications(cx).len()), 1);
+    Actions::expire(cx);
+    assert!(app.update(cx, |w, cx| w.notifications(cx).is_empty()));
+    app.click(cx, "integration-row-1-check");
+    app.click(cx, "batch-uninstall");
+    app.click(cx, "scope-choice-project");
+    app.click(cx, "batch-confirm-ok");
+    assert!(!project.exists() && first.is_file());
+}
+
+#[gpui_kit::test]
+fn partial_batch_keeps_errors_and_retries_only_failures_from_both_actions(cx: &mut TestAppContext) {
+    let app = Actions::new(cx);
+    let first = app.skill(cx, "integration-row-0-entry", Scope::User);
+    let second = app.skill(cx, "integration-row-1-entry", Scope::User);
+    let blocker = second.parent().expect("skill parent");
+    fs::create_dir_all(blocker.parent().expect("skills")).expect("skills directory");
+    fs::write(blocker, b"locked").expect("entry blocked by file");
+    app.click(cx, "integration-row-0-check");
+    app.click(cx, "integration-row-1-check");
+    app.click(cx, "batch-install");
+    app.click(cx, "batch-confirm-ok");
+    assert!(first.is_file() && !second.exists());
+    assert!(app.text(cx, "integration-row-1-entry").contains("失败"));
+    app.update(cx, |w, _| {
+        assert_eq!(w.find("integration-row-0-check").checked(), Some(false));
+        assert_eq!(w.find("integration-row-1-check").checked(), Some(true));
+    });
+    Actions::expire(cx);
+    assert!(app.present(cx, "batch-retry-toast-btn"));
+    assert!(app.present(cx, "batch-retry"));
+    fs::write(&first, b"preserve successful row").expect("marker");
+    app.click(cx, "batch-retry");
+    Actions::expire(cx);
+    assert!(app.present(cx, "batch-retry-toast-btn"));
+    fs::remove_file(blocker).expect("remove test fixture");
+    app.click(cx, "batch-retry-toast-btn");
+    app.update(cx, |window, cx| window.hover("integration-row-1-entry", cx));
+    assert_eq!(fs::read(&first).expect("first"), b"preserve successful row");
+    assert!(second.is_file());
+    Actions::expire(cx);
+    assert!(!app.present(cx, "batch-retry"));
+    assert!(app.update(cx, |w, cx| w.notifications(cx).is_empty()));
 }

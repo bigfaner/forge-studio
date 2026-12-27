@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use forge_agents::{
     SKILLS, Scope, builtin_status, capabilities,
 };
 use gpui_kit::base::TestTextExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
@@ -343,7 +343,7 @@ fn cell_is_batch_actionable(state: &CellState) -> bool {
                 | EntryStatus::Installed
                 | EntryStatus::Stale
                 | EntryStatus::PendingUninstall
-        ) | CellState::Registry
+        )
     )
 }
 
@@ -428,6 +428,150 @@ struct SingleActionContext {
     exe: Option<PathBuf>,
     claude_command: Option<PathBuf>,
     runner: Arc<dyn CommandRunner>,
+}
+
+fn scope_name(scope: Scope) -> &'static str {
+    match scope {
+        Scope::User => "用户级",
+        Scope::Project => "项目级",
+    }
+}
+
+impl SingleActionItem {
+    fn inverse(&self) -> Option<Self> {
+        let op = match self.op {
+            SingleOp::Install => SingleOp::Uninstall,
+            SingleOp::Uninstall => SingleOp::Install,
+            SingleOp::Update | SingleOp::RemoveExternal => return None,
+        };
+        Some(Self { op, ..self.clone() })
+    }
+}
+
+fn single_action_result(
+    result: Result<Vec<(bool, String)>, String>,
+    action: &str,
+    fallback: bool,
+    current: Entity<IntegrationPage>,
+    undo: Option<(SingleActionContext, SingleActionItem)>,
+) -> Notification {
+    if let Err(err) = result {
+        return Notification::error(format!("{action}失败：{err}")).autohide(false);
+    }
+    let suffix = if fallback {
+        "，当前生效已回落至用户级"
+    } else {
+        ""
+    };
+    let note = Notification::success(format!("已{action}{suffix}"));
+    match undo {
+        Some((target, inverse)) => undo_notification(note, current, target, inverse),
+        None => note,
+    }
+}
+
+fn undo_notification(
+    note: Notification,
+    page: Entity<IntegrationPage>,
+    ctx: SingleActionContext,
+    inverse: SingleActionItem,
+) -> Notification {
+    note.action(move |_, _, cx| {
+        let notification = cx.entity();
+        let page = page.clone();
+        let target = ctx.clone();
+        let item = inverse.clone();
+        Button::new("integration-undo-btn")
+            .label("撤销")
+            .on_click(move |_, window, cx| {
+                let accepted = page.update(cx, |page, cx| {
+                    if page.state.busy {
+                        return false;
+                    }
+                    page.run_single_action(target.clone(), item.clone(), false, false, cx);
+                    true
+                });
+                if accepted {
+                    notification.update(cx, |n, cx| n.dismiss(window, cx));
+                }
+            })
+    })
+    .autohide(true)
+}
+
+#[derive(Clone)]
+struct Batch {
+    action: RunAction,
+    target: SingleActionContext,
+    items: Vec<SingleActionItem>,
+}
+
+struct BatchFailures {
+    batch: Batch,
+    errors: BTreeMap<RowKey, String>,
+}
+
+fn batch_item(row: &IntegrationRow, scope: Scope, action: RunAction) -> Option<SingleActionItem> {
+    if !is_row_batch_selectable(row) {
+        return None;
+    }
+    let cell = match scope {
+        Scope::User => &row.user,
+        Scope::Project => &row.project,
+    };
+    let op = match (action, &cell.state) {
+        (RunAction::Install, CellState::Status(EntryStatus::Missing)) => SingleOp::Install,
+        (RunAction::Install, CellState::Status(EntryStatus::Stale)) => SingleOp::Update,
+        (
+            RunAction::Uninstall,
+            CellState::Status(EntryStatus::Installed | EntryStatus::PendingUninstall),
+        ) => SingleOp::Uninstall,
+        _ => return None,
+    };
+    Some(SingleActionItem {
+        key: row_key(row),
+        hook_entry: row.hook_entry,
+        op,
+        target_path: cell.path.clone(),
+    })
+}
+
+impl Batch {
+    fn run(mut self) -> BatchFailures {
+        let mut errors = BTreeMap::new();
+        self.items
+            .retain(|item| match execute_single_op(&self.target, item) {
+                Ok(_) => false,
+                Err(reason) => {
+                    errors.insert(item.key.clone(), reason);
+                    true
+                }
+            });
+        BatchFailures {
+            batch: self,
+            errors,
+        }
+    }
+}
+
+fn batch_failure_note(
+    page: Entity<IntegrationPage>,
+    failed: Arc<BatchFailures>,
+    text: String,
+) -> Notification {
+    let count = failed.errors.len();
+    Notification::error(text)
+        .id::<BatchFailures>()
+        .action(move |_, _, _| {
+            let page = page.clone();
+            let failed = Arc::clone(&failed);
+            Button::new("batch-retry-toast-btn")
+                .label(format!("重试失败项 ({count})"))
+                .on_click(move |_, window, cx| {
+                    page.update(cx, |page, cx| page.retry_batch(&failed, window, cx));
+                })
+        })
+        .autohide(false)
 }
 
 fn execute_config_op(
@@ -683,6 +827,7 @@ pub fn agent_cards(root: &Path) -> Vec<AgentCard> {
 struct IntegrationDelegate {
     rows: Vec<IntegrationRow>,
     selected_keys: BTreeSet<RowKey>,
+    batch_errors: BTreeMap<RowKey, String>,
     user_root_hint: String,
     highlighted_entry: Option<String>,
     project_name: Option<String>,
@@ -869,6 +1014,60 @@ fn render_scope_cell(
 }
 
 impl IntegrationDelegate {
+    fn render_entry(&self, row_ix: usize, row: IntegrationRow, cx: &App) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        let muted = cx.theme().muted_foreground;
+        let has_cmd_summary = !row.summary.is_empty()
+            && matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp);
+        let meta = if has_cmd_summary {
+            format!(
+                "{} · {} · {}",
+                row.kind.label(),
+                row.origin.label(),
+                row.summary
+            )
+        } else {
+            format!("{} · {}", row.kind.label(), row.origin.label())
+        };
+        let reason = self.batch_errors.get(&row_key(&row));
+        let meta = reason.map_or(meta, |err| format!("失败：{err}"));
+        let full_summary = reason
+            .cloned()
+            .or_else(|| has_cmd_summary.then(|| row.summary.clone()));
+        v_flex()
+            .id(SharedString::from(format!(
+                "integration-row-{row_ix}-entry"
+            )))
+            .test_support()
+            .test_text(format!("{}|{}", row.name, meta))
+            .gap(px(2.))
+            .min_w_0()
+            .child(
+                div()
+                    .font_family(mono)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .text_ellipsis()
+                    .child(row.name),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("integration-row-{row_ix}-meta")))
+                    .text_size(px(11.))
+                    .text_color(if reason.is_some() {
+                        cx.theme().danger
+                    } else {
+                        muted
+                    })
+                    .text_ellipsis()
+                    .child(meta)
+                    .when_some(full_summary, |el, tip| {
+                        el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_shortcut(&self, row_ix: usize, row: &IntegrationRow) -> AnyElement {
         let goto_label = if row.can_open_canonical() {
             "正本 ↗"
@@ -1033,11 +1232,8 @@ impl TableDelegate for IntegrationDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let row = self.rows[row_ix].clone();
         let key = row_key(&row);
-        let mono = theme.mono_font_family.clone();
-        let muted = theme.muted_foreground;
         let path_width = self.scope_width - px(24.);
         match col_ix {
             0 => {
@@ -1068,51 +1264,7 @@ impl TableDelegate for IntegrationDelegate {
                     )
                     .into_any_element()
             }
-            1 => {
-                let has_cmd_summary = !row.summary.is_empty()
-                    && matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp);
-                let meta = if has_cmd_summary {
-                    format!(
-                        "{} · {} · {}",
-                        row.kind.label(),
-                        row.origin.label(),
-                        row.summary
-                    )
-                } else {
-                    format!("{} · {}", row.kind.label(), row.origin.label())
-                };
-                let full_summary = has_cmd_summary.then(|| row.summary.clone());
-                v_flex()
-                    .id(SharedString::from(format!(
-                        "integration-row-{row_ix}-entry"
-                    )))
-                    .test_support()
-                    .test_text(format!("{}|{}", row.name, meta))
-                    .gap(px(2.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_family(mono)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(12.))
-                            .text_ellipsis()
-                            .child(row.name),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("integration-row-{row_ix}-meta")))
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .text_ellipsis()
-                            .child(meta)
-                            .when_some(full_summary, |el, tip| {
-                                el.tooltip(move |window, cx| {
-                                    Tooltip::new(tip.clone()).build(window, cx)
-                                })
-                            }),
-                    )
-                    .into_any_element()
-            }
+            1 => self.render_entry(row_ix, row, cx),
             2 => render_scope_cell(
                 row_ix,
                 Scope::User,
@@ -1174,6 +1326,8 @@ pub struct IntegrationPage {
     search_input: Entity<InputState>,
     search_query: String,
     selected_keys: BTreeSet<RowKey>,
+    batch_scope: Scope,
+    failed_batch: Option<Arc<BatchFailures>>,
     table: Entity<TableState<IntegrationDelegate>>,
     projects: Vec<crate::project_list::ProjectRow>,
     project_key: Option<String>,
@@ -1296,6 +1450,7 @@ fn build_page(
         let delegate = IntegrationDelegate {
             rows: Vec::new(),
             selected_keys: BTreeSet::new(),
+            batch_errors: BTreeMap::new(),
             user_root_hint: String::new(),
             highlighted_entry: highlight.clone(),
             project_name: seed.project_name.clone(),
@@ -1317,6 +1472,8 @@ fn build_page(
             search_input,
             search_query: String::new(),
             selected_keys: BTreeSet::new(),
+            batch_scope: Scope::User,
+            failed_batch: None,
             table,
             projects,
             project_key: seed.project_key.clone(),
@@ -1373,6 +1530,7 @@ fn subscribe_search_input(
         |page, input, event: &InputEvent, cx: &mut Context<IntegrationPage>| {
             if matches!(event, InputEvent::Change) {
                 page.search_query = input.read(cx).value().to_string();
+                page.selected_keys.clear();
                 page.apply_filters(cx);
                 cx.notify();
             }
@@ -1462,10 +1620,14 @@ impl IntegrationPage {
             .and_then(|ix| AGENTS.get(ix))
             .map_or_else(String::new, |a| agent_root_hint(a.definition()));
         let selected_keys = self.selected_keys.clone();
+        let errors = self
+            .visible_failures()
+            .map_or_else(BTreeMap::new, |failed| failed.errors.clone());
         self.table.update(cx, |table, cx| {
             let d = table.delegate_mut();
             d.rows = filtered;
             d.selected_keys = selected_keys;
+            d.batch_errors = errors;
             d.user_root_hint = user_root_hint;
             d.highlighted_entry = highlighted;
             d.project_name = project_name;
@@ -1476,6 +1638,13 @@ impl IntegrationPage {
                 table.scroll_to_row(row_ix, cx);
             }
         });
+    }
+
+    fn select_filter(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.status_filter = StatusFilter::from_index(index);
+        self.selected_keys.clear();
+        self.apply_filters(cx);
+        cx.notify();
     }
 
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1606,8 +1775,13 @@ impl IntegrationPage {
             target_path: cell.path.clone(),
         };
         let user_installed = row.user.state.is_installed();
-        if op.is_reversible(scope) && *cell_state != CellState::Status(EntryStatus::Foreign) {
-            self.run_single_action(ctx, item, user_installed, cx);
+        if op.is_reversible(scope)
+            && !matches!(
+                cell_state,
+                CellState::Status(EntryStatus::Foreign) | CellState::Registry
+            )
+        {
+            self.run_single_action(ctx, item, user_installed, true, cx);
         } else {
             Self::open_single_confirm(ctx, item, cell_state, user_installed, window, cx);
         }
@@ -1621,14 +1795,11 @@ impl IntegrationPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope_label = match ctx.scope {
-            Scope::User => "用户级",
-            Scope::Project => "项目级",
-        };
+        let scope_label = scope_name(ctx.scope);
         let path_text = item
             .target_path
             .as_ref()
-            .map_or_else(|| "—".to_owned(), |p| p.display().to_string());
+            .map_or_else(|| "用户级注册表".to_owned(), |p| p.display().to_string());
         let (title, consequence, btn_label) = match (item.op, cell_state) {
             (SingleOp::RemoveExternal, _) => (
                 format!("卸载外部{}「{}」", item.key.kind.label(), item.key.name),
@@ -1639,6 +1810,11 @@ impl IntegrationPage {
                 format!("从用户级卸载「{}」", item.key.name),
                 "将从用户目录卸载，影响所有未单独安装该项的项目。",
                 "确认卸载",
+            ),
+            (_, CellState::Registry) => (
+                format!("登记「{}」", item.key.name),
+                "无法读取用户级注册表状态，请先手工核对已有服务。登记将影响所有项目。",
+                "确认登记",
             ),
             (_, CellState::Status(EntryStatus::Foreign)) => (
                 format!("覆盖更新「{}」", item.key.name),
@@ -1652,55 +1828,38 @@ impl IntegrationPage {
             ),
         };
         let page = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let body = v_flex()
-                .id("single-confirm-body")
-                .test_support()
-                .p_4()
-                .gap_2()
-                .child(widgets::kv_row(cx, "对象", item.key.name.clone()))
-                .child(widgets::kv_row(cx, "落点", scope_label))
-                .child(widgets::kv_row(
-                    cx,
-                    "路径",
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_size(px(11.5))
-                        .text_ellipsis()
-                        .child(path_text.clone()),
-                ))
-                .child(widgets::warning_alert(
-                    "single-confirm-consequence",
-                    consequence,
-                ));
-            let page_ok = page.clone();
-            let ctx_ok = ctx.clone();
-            let item_ok = item.clone();
-            let page_enter = page.clone();
-            let ctx_enter = ctx.clone();
-            let item_enter = item.clone();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let page = page.clone();
+            let target = ctx.clone();
+            let selected = item.clone();
+            let body = format!(
+                "对象：{} · {}\n落点：{scope_label}\n路径：{path_text}\n{consequence}",
+                ctx.agent.definition().identity.display_name,
+                item.key.name
+            );
             dialog
-                .w(px(560.))
+                .confirm()
+                .width(px(560.))
                 .title(title.clone())
-                .child(body)
-                .footer(widgets::dialog_footer_buttons(
-                    "single-confirm-cancel",
-                    "single-confirm-ok",
-                    btn_label,
-                    ButtonVariants::danger,
-                    move |_, _, cx| {
-                        let c = ctx_ok.clone();
-                        let i = item_ok.clone();
-                        let _ = page_ok.update(cx, |page, cx| {
-                            page.run_single_action(c, i, user_installed, cx);
-                        });
-                    },
-                ))
+                .description(
+                    div()
+                        .id("single-confirm-body")
+                        .test_support()
+                        .test_text(body.clone())
+                        .child(body),
+                )
+                .cancel_text("取消")
+                .ok_text(btn_label)
+                .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
-                    let c = ctx_enter.clone();
-                    let i = item_enter.clone();
-                    let _ = page_enter.update(cx, |page, cx| {
-                        page.run_single_action(c, i, user_installed, cx);
+                    let _ = page.update(cx, |page, cx| {
+                        page.run_single_action(
+                            target.clone(),
+                            selected.clone(),
+                            user_installed,
+                            false,
+                            cx,
+                        );
                     });
                     true
                 })
@@ -1712,6 +1871,7 @@ impl IntegrationPage {
         ctx: SingleActionContext,
         item: SingleActionItem,
         user_installed: bool,
+        allow_undo: bool,
         cx: &mut Context<Self>,
     ) {
         if self.state.busy {
@@ -1719,13 +1879,15 @@ impl IntegrationPage {
         }
         self.state.busy = true;
         cx.notify();
-        let scope_label = match ctx.scope {
-            Scope::User => "用户级",
-            Scope::Project => "项目级",
-        };
+        let scope_label = scope_name(ctx.scope);
         let fallback =
             item.op == SingleOp::Uninstall && ctx.scope == Scope::Project && user_installed;
         let action = format!("{}「{}」（{scope_label}）", item.op.label(), item.key.name);
+        let undo = allow_undo
+            .then(|| item.inverse())
+            .flatten()
+            .map(|inverse| (ctx.clone(), inverse));
+        let current = cx.entity();
         cx.spawn(async move |page, cx| {
             let result = cx
                 .background_spawn(async move { execute_single_op(&ctx, &item) })
@@ -1733,18 +1895,258 @@ impl IntegrationPage {
             let _ = page.update_in(cx, |page, window, cx| {
                 page.state.busy = false;
                 page.spawn_rescan(cx);
-                let note = match result {
-                    Ok(_) if fallback => {
-                        Notification::success(format!("已{action}，当前生效已回落至用户级"))
-                    }
-                    Ok(_) => Notification::success(format!("已{action}")),
-                    Err(err) => Notification::error(format!("{action}失败：{err}")).autohide(false),
-                };
+                let note = single_action_result(result, &action, fallback, current, undo);
                 window.push_notification(note, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn batch_candidates(&self, action: RunAction, cx: &App) -> (Vec<SingleActionItem>, usize) {
+        let selected = self
+            .table
+            .read(cx)
+            .delegate()
+            .rows
+            .iter()
+            .filter(|row| self.selected_keys.contains(&row_key(row)));
+        let mut skipped = 0;
+        let items = selected
+            .filter_map(|row| {
+                let item = batch_item(row, self.batch_scope, action);
+                if item.is_none() {
+                    skipped += 1;
+                }
+                item
+            })
+            .collect();
+        (items, skipped)
+    }
+
+    fn open_batch_confirm(
+        &mut self,
+        action: RunAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.busy || self.scanning || self.selected_keys.is_empty() {
+            return;
+        }
+        self.batch_scope = Scope::User;
+        let page = cx.entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let current = page.read(cx);
+            let scope = current.batch_scope;
+            let has_project = current
+                .project_root
+                .as_ref()
+                .is_some_and(|path| !path.as_os_str().is_empty());
+            let choice = match scope {
+                Scope::User => widgets::ScopeChoice::User,
+                Scope::Project => widgets::ScopeChoice::Project,
+            };
+            let (items, skipped) = current.batch_candidates(action, cx);
+            let count = items.len();
+            let enabled = count > 0 && (scope == Scope::User || has_project);
+            let pick = page.clone();
+            let submit = page.clone();
+            let enter = page.clone();
+            let summary = format!("将执行 {count} 项，跳过 {skipped} 项");
+            let project = current
+                .project_root
+                .as_ref()
+                .map(|path| path.display().to_string());
+            let body = v_flex()
+                .id("batch-confirm-body")
+                .test_support()
+                .p_4()
+                .gap_3()
+                .child(widgets::scope_choice_row(
+                    cx,
+                    choice,
+                    has_project,
+                    move |which, window, cx| {
+                        pick.update(cx, |page, cx| {
+                            page.batch_scope = match which {
+                                widgets::ScopeChoice::User => Scope::User,
+                                widgets::ScopeChoice::Project => Scope::Project,
+                            };
+                            cx.notify();
+                        });
+                        window.refresh();
+                    },
+                ))
+                .when_some(project.filter(|_| scope == Scope::Project), |el, path| {
+                    el.child(widgets::kv_row(cx, "项目", path))
+                })
+                .child(
+                    div()
+                        .id("batch-confirm-summary")
+                        .test_support()
+                        .test_text(summary.clone())
+                        .text_size(px(12.))
+                        .child(summary),
+                )
+                .when(
+                    action == RunAction::Uninstall && scope == Scope::User,
+                    |el| {
+                        el.child(widgets::warning_alert(
+                            "batch-uninstall-impact",
+                            "将从用户目录卸载，影响未单独安装相应条目的所有项目。",
+                        ))
+                    },
+                );
+            dialog
+                .w(px(560.))
+                .title(format!("批量{}", action.label()))
+                .child(body)
+                .footer(widgets::dialog_footer_buttons(
+                    "batch-confirm-cancel",
+                    "batch-confirm-ok",
+                    format!("确认{} ({count})", action.label()),
+                    |button| {
+                        match action {
+                            RunAction::Install => button.primary(),
+                            RunAction::Uninstall => button.danger(),
+                        }
+                        .disabled(!enabled)
+                    },
+                    move |_, window, cx| {
+                        submit.update(cx, |page, cx| page.begin_batch(action, window, cx));
+                    },
+                ))
+                .on_ok(move |_, window, cx| {
+                    enabled && enter.update(cx, |page, cx| page.begin_batch(action, window, cx))
+                })
+        });
+    }
+
+    fn begin_batch(
+        &mut self,
+        action: RunAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(&agent) = self.selected_agent_ix().and_then(|ix| AGENTS.get(ix)) else {
+            return false;
+        };
+        let Some(target) = self.single_action_context(agent, self.batch_scope) else {
+            return false;
+        };
+        let (items, _) = self.batch_candidates(action, cx);
+        self.execute_batch(
+            Batch {
+                action,
+                target,
+                items,
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn retry_batch(
+        &mut self,
+        failed: &Arc<BatchFailures>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .failed_batch
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, failed))
+        {
+            self.execute_batch(failed.batch.clone(), window, cx);
+        }
+    }
+
+    fn execute_batch(&mut self, batch: Batch, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if batch.items.is_empty() || self.state.busy || self.scanning {
+            return false;
+        }
+        self.state.busy = true;
+        self.failed_batch = None;
+        window.remove_notification::<BatchFailures>(cx);
+        self.apply_filters(cx);
+        cx.notify();
+        let total = batch.items.len();
+        let current = cx.entity();
+        cx.spawn(async move |page, cx| {
+            let failed = cx.background_spawn(async move { batch.run() }).await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.state.busy = false;
+                let target = &failed.batch.target;
+                let bad = failed.errors.len();
+                let ok = total.saturating_sub(bad);
+                let label = failed.batch.action.label();
+                let agent = target.agent.definition().identity.display_name;
+                let scope = scope_name(target.scope);
+                let text = format!("{agent} · {scope}批量{label}，成功 {ok} 项，失败 {bad} 项");
+                if page.state.selected_agent.as_deref() == Some(agent) {
+                    page.selected_keys = failed.errors.keys().cloned().collect();
+                }
+                let note = if bad == 0 {
+                    Notification::success(text).autohide(true)
+                } else {
+                    let failures = Arc::new(failed);
+                    page.failed_batch = Some(Arc::clone(&failures));
+                    batch_failure_note(current, failures, text)
+                };
+                page.spawn_rescan(cx);
+                window.push_notification(note, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    fn batch_controls(&self, cx: &Context<Self>) -> impl IntoElement {
+        let disabled = self.state.busy || self.scanning;
+        let no_selection = self.selected_keys.is_empty();
+        h_flex()
+            .gap_2()
+            .child(
+                Button::new("batch-install")
+                    .outline()
+                    .small()
+                    .label("批量安装")
+                    .disabled(disabled || no_selection)
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.open_batch_confirm(RunAction::Install, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("batch-uninstall")
+                    .outline()
+                    .small()
+                    .label("批量卸载")
+                    .disabled(disabled || no_selection)
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.open_batch_confirm(RunAction::Uninstall, window, cx);
+                    })),
+            )
+            .when_some(self.visible_failures(), |bar, failed| {
+                let count = failed.errors.len();
+                let pending = Arc::clone(failed);
+                bar.child(
+                    Button::new("batch-retry")
+                        .small()
+                        .label(format!("重试失败项 ({count})"))
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            page.retry_batch(&pending, window, cx);
+                        })),
+                )
+            })
+    }
+
+    fn visible_failures(&self) -> Option<&Arc<BatchFailures>> {
+        self.failed_batch.as_ref().filter(|failed| {
+            self.state.selected_agent.as_deref()
+                == Some(failed.batch.target.agent.definition().identity.display_name)
+        })
     }
 
     fn project_row(&self, key: Option<&str>) -> Option<crate::project_list::ProjectRow> {
@@ -2421,6 +2823,7 @@ impl IntegrationPage {
                         page.open_confirm(RunAction::Uninstall, window, cx);
                     })),
             )
+            .child(self.batch_controls(cx))
             .child(
                 div()
                     .id("integration-filter-bar")
@@ -2430,10 +2833,7 @@ impl IntegrationPage {
                         &StatusFilter::LABELS,
                         filter_ix,
                         cx.listener(|page, ix: &usize, _, cx| {
-                            page.status_filter = StatusFilter::from_index(*ix);
-                            page.selected_keys.clear();
-                            page.apply_filters(cx);
-                            cx.notify();
+                            page.select_filter(*ix, cx);
                         }),
                     )),
             )
@@ -2572,6 +2972,77 @@ mod tests {
                 agent.definition().install.user.mcp.format != forge_agents::McpFormat::Registry
             })
             .expect("清单应含非 Registry 形态的 Agent")
+    }
+
+    #[test]
+    fn batch_eligibility_tracks_both_scope_cells_and_skips_foreign_or_external_rows() {
+        let mut row = IntegrationRow {
+            kind: IntegrationKind::Skill,
+            origin: IntegrationOrigin::Custom,
+            name: "demo".into(),
+            summary: String::new(),
+            hook_entry: None,
+            user: ScopeCell::absent(),
+            project: ScopeCell::no_project(),
+        };
+        for state in [
+            CellState::Disabled,
+            CellState::Unsupported,
+            CellState::Registry,
+            CellState::Status(EntryStatus::Foreign),
+            CellState::Status(EntryStatus::Unknown),
+        ] {
+            row.user.state = state;
+            assert!(!is_row_batch_selectable(&row));
+        }
+        row.user.state = CellState::Status(EntryStatus::Foreign);
+        for (status, action, op) in [
+            (EntryStatus::Missing, RunAction::Install, SingleOp::Install),
+            (EntryStatus::Stale, RunAction::Install, SingleOp::Update),
+            (
+                EntryStatus::Installed,
+                RunAction::Uninstall,
+                SingleOp::Uninstall,
+            ),
+            (
+                EntryStatus::PendingUninstall,
+                RunAction::Uninstall,
+                SingleOp::Uninstall,
+            ),
+        ] {
+            row.project.state = CellState::Status(status);
+            assert!(is_row_batch_selectable(&row));
+            assert!(batch_item(&row, Scope::User, action).is_none());
+            assert_eq!(
+                batch_item(&row, Scope::Project, action)
+                    .expect("eligible")
+                    .op,
+                op
+            );
+            assert!(
+                batch_item(
+                    &row,
+                    Scope::Project,
+                    RunAction::of(action == RunAction::Install)
+                )
+                .is_none()
+            );
+        }
+        row.origin = IntegrationOrigin::External;
+        row.user.state = CellState::External;
+        for kind in [
+            IntegrationKind::Skill,
+            IntegrationKind::Expert,
+            IntegrationKind::Hook,
+            IntegrationKind::Mcp,
+        ] {
+            row.kind = kind;
+            assert!(!is_row_batch_selectable(&row));
+            assert_eq!(
+                inline_op_for_cell(&row, &row.user).is_some(),
+                matches!(kind, IntegrationKind::Skill | IntegrationKind::Expert)
+            );
+        }
     }
 
     #[test]
@@ -3241,6 +3712,57 @@ mod tests {
         assert!(mcp.summary.contains(&home.display().to_string()));
 
         old
+    }
+
+    #[gpui_kit::test]
+    fn select_all_clears_on_filter_or_agent_change_and_empty_filter_can_be_reset(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("forge");
+        let user = tempdir().expect("user");
+        seed_codex_user_externals(user.path());
+        let (window, page) =
+            open_test_integration_window(cx, None, home.path(), user.path(), "Codex");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("integration-select-all", cx);
+            page.update(cx, |page, cx| {
+                let expected: BTreeSet<_> = page
+                    .all_rows
+                    .iter()
+                    .filter(|row| {
+                        row.origin == IntegrationOrigin::Builtin
+                            && row.user.state == CellState::Status(EntryStatus::Missing)
+                    })
+                    .map(row_key)
+                    .collect();
+                assert_eq!(page.selected_keys, expected);
+                assert!(
+                    page.selected_keys
+                        .iter()
+                        .all(|k| k.origin != IntegrationOrigin::External)
+                );
+                page.select_filter(1, cx);
+                assert!(page.selected_keys.is_empty());
+            });
+            window.render_frame(cx);
+            assert!(window.find("integration-table-empty").visible());
+            window.click("integration-clear-filter", cx);
+            assert!(window.find("integration-row-0-entry").visible());
+            window.click("integration-row-0-check", cx);
+            page.update(cx, |page, cx| {
+                assert_eq!(page.selected_keys.len(), 1);
+                page.select_agent("Claude Code".into(), cx);
+                assert!(page.selected_keys.is_empty());
+            });
+        })
+        .expect("window");
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]
