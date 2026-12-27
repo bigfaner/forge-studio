@@ -78,6 +78,12 @@ flowchart LR
 
 - `ui-design.md` §3.3 与 §8 同步 6 组核心快捷键与命令面板口径。〔docs〕
 
+### Goal 5 整链 UI 一比一核查
+
+**整条编排链收口后的最终 UI 对照终版原型与设计文档逐页核查，差异呈用户裁决。**
+
+- 对照 .forge/specs/forge-studio/design/prototype/studio-v5.html 与 ui-design.md，逐页核查整条编排链落地后的最终 UI：每页产出同尺寸应用截图与原型对应视图的并排证据及逐项核对清单（布局分区、组件形态、文案、状态词汇），除 ui-design.md §6 与 §8 已裁决的取舍外无未登记差异；差异项逐条列出并呈用户裁决，不就地修改。〔ui〕
+
 ## 设计引用
 
-流程与交互口径见 `docs/design/flow-and-interaction.md`；终版原型见 `.forge/specs/forge-studio/design/prototype/studio-v5.html`。
+流程与交互口径见 `docs/design/flow-and-interaction.md`；终版原型见 `.forge/specs/forge-studio/design/prototype/studio-v5.html`。Goal 5 以该原型为逐页核查基准，已裁决的取舍以 `ui-design.md §6` 与 `§8` 为准。
