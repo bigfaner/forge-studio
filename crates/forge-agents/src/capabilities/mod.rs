@@ -43,6 +43,8 @@ pub enum CapabilityError {
     NameMismatch,
     #[error("检测到符号链接或非常规文件")]
     UnsupportedFileType,
+    #[error("目标文件或安装记录已变化，请核对后再操作")]
+    TargetChanged,
     #[error("正本渲染失败：{0}")]
     Render(RenderError),
     #[error("文件写入失败：{0}")]
@@ -90,6 +92,7 @@ impl CapabilityError {
             CapabilityError::MissingSkillMd => "ERR_CAPABILITY_SKILL_MD_MISSING",
             CapabilityError::NameMismatch => "ERR_CAPABILITY_NAME_MISMATCH",
             CapabilityError::UnsupportedFileType => "ERR_CAPABILITY_FILE_TYPE_UNSUPPORTED",
+            CapabilityError::TargetChanged => "ERR_CAPABILITY_TARGET_CHANGED",
             CapabilityError::Render(_) => "ERR_CAPABILITY_RENDER_FAILED",
             CapabilityError::Io(_) => "ERR_CAPABILITY_IO",
             CapabilityError::Dir { code, .. } => code,
@@ -310,6 +313,10 @@ fn collect_tree(
         } else {
             rel_prefix.join(entry.file_name())
         };
+        #[cfg(windows)]
+        if crate::install::is_reparse_point(&entry.metadata()?) {
+            return Err(CapabilityError::UnsupportedFileType);
+        }
         if file_type.is_symlink() {
             return Err(CapabilityError::UnsupportedFileType);
         }
@@ -460,6 +467,223 @@ pub fn set_enabled(
         disabled.push(name.to_owned());
     }
     manifest::store(&cap_root, &manifest)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomChange {
+    Install,
+    Update,
+    Uninstall,
+}
+
+struct CustomTarget {
+    forge_home: PathBuf,
+    agent: Agent,
+    scope: Scope,
+    root: PathBuf,
+    kind: CapabilityKind,
+    name: String,
+    path: PathBuf,
+}
+
+enum InstalledContent {
+    Absent,
+    Skill(BTreeMap<PathBuf, Vec<u8>>),
+    Expert(String),
+}
+
+impl InstalledContent {
+    fn digest(&self) -> Option<String> {
+        match self {
+            Self::Absent => None,
+            Self::Skill(files) => Some(tree_digest(files)),
+            Self::Expert(text) => Some(file_digest(text.as_bytes())),
+        }
+    }
+}
+
+pub struct CustomUndo {
+    target: CustomTarget,
+    previous: InstalledContent,
+    expected: Option<String>,
+}
+
+impl std::fmt::Debug for CustomUndo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomUndo")
+            .field("path", &self.target.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CustomUndo {
+    pub fn restore(&self) -> Result<(), CapabilityError> {
+        let current = self.target.read()?;
+        if current.digest() != self.expected {
+            return Err(CapabilityError::TargetChanged);
+        }
+        self.target.replace(&current, &self.previous)
+    }
+}
+
+impl CustomTarget {
+    fn read(&self) -> Result<InstalledContent, CapabilityError> {
+        let relative = self
+            .path
+            .strip_prefix(&self.root)
+            .map_err(|_| CapabilityError::InvalidRelPath)?;
+        let mut path = self.root.clone();
+        for part in relative.components() {
+            path.push(part);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_symlink() || crate::install::is_reparse_point(&meta) => {
+                    return Err(CapabilityError::UnsupportedFileType);
+                }
+                Ok(meta) if path == self.path && !meta.is_file() && !meta.is_dir() => {
+                    return Err(CapabilityError::UnsupportedFileType);
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(InstalledContent::Absent);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        match self.kind {
+            CapabilityKind::Skill => {
+                let mut files = BTreeMap::new();
+                collect_tree(&self.path, Path::new(""), &mut files)?;
+                Ok(InstalledContent::Skill(files))
+            }
+            CapabilityKind::Expert => Ok(InstalledContent::Expert(fs::read_to_string(&self.path)?)),
+        }
+    }
+
+    fn replacement(&self, change: CustomChange) -> Result<InstalledContent, CapabilityError> {
+        if change == CustomChange::Uninstall {
+            return Ok(InstalledContent::Absent);
+        }
+        match self.kind {
+            CapabilityKind::Skill => {
+                let files = read_skill(&self.forge_home, &self.name)?;
+                if !files.contains_key(Path::new("SKILL.md")) {
+                    return Err(CapabilityError::MissingSkillMd);
+                }
+                Ok(InstalledContent::Skill(files))
+            }
+            CapabilityKind::Expert => {
+                let source = read_expert(&self.forge_home, &self.name)?;
+                Ok(InstalledContent::Expert(render_expert(
+                    self.agent.definition(),
+                    &source,
+                )?))
+            }
+        }
+    }
+
+    fn write(&self, from: &InstalledContent, to: &InstalledContent) -> Result<(), CapabilityError> {
+        match to {
+            InstalledContent::Skill(files) => write_tree_atomically(&self.path, files)?,
+            InstalledContent::Expert(text) => write_atomic(&self.path, text)?,
+            InstalledContent::Absent => {
+                let env = AssetEnv {
+                    scope: self.scope,
+                    home_root: &self.root,
+                    project_root: &self.root,
+                    now_utc: chrono::Utc::now(),
+                };
+                match from {
+                    InstalledContent::Skill(files) => {
+                        let paths = files.keys().cloned().collect::<Vec<_>>();
+                        uninstall_skill(self.agent, &env, &self.name, &paths, &mut |_, _| {})?;
+                    }
+                    InstalledContent::Expert(_) => {
+                        uninstall_expert(self.agent, &env, &self.name, &mut |_, _| {})?;
+                    }
+                    InstalledContent::Absent => return Err(CapabilityError::TargetChanged),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn replace(
+        &self,
+        from: &InstalledContent,
+        to: &InstalledContent,
+    ) -> Result<(), CapabilityError> {
+        let cap_root = capabilities_root(&self.forge_home)?;
+        let (mut file, warnings) = digests::load(&cap_root);
+        let project = project_digest_key(&self.root);
+        if !warnings.is_empty()
+            || file.lookup(self.kind, &self.name, self.agent, self.scope, &project) != from.digest()
+        {
+            return Err(CapabilityError::TargetChanged);
+        }
+        file.set(
+            self.kind,
+            &self.name,
+            self.agent,
+            self.scope,
+            &project,
+            to.digest(),
+        );
+        self.write(from, to)?;
+        if let Err(err) = digests::store(&cap_root, &file) {
+            if self.read()?.digest() == to.digest() {
+                self.write(to, from)?;
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+pub fn apply_custom_change(
+    forge_home: &Path,
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    change: CustomChange,
+) -> Result<CustomUndo, CapabilityError> {
+    validate_name(name)?;
+    check_component(name)?;
+    check_duplicates(name)?;
+    let definition = agent.definition();
+    let path = match kind {
+        CapabilityKind::Skill => definition
+            .install
+            .layout(scope)
+            .skill_dir
+            .resolve(root)
+            .join(name),
+        CapabilityKind::Expert => {
+            crate::expert_file(definition, &agents_dir(definition, scope, root), name)
+        }
+    };
+    let target = CustomTarget {
+        forge_home: forge_home.to_owned(),
+        agent,
+        scope,
+        root: root.to_owned(),
+        kind,
+        name: name.to_owned(),
+        path,
+    };
+    let previous = target.read()?;
+    if matches!(previous, InstalledContent::Absent) != (change == CustomChange::Install) {
+        return Err(CapabilityError::TargetChanged);
+    }
+    let next = target.replacement(change)?;
+    let expected = next.digest();
+    target.replace(&previous, &next)?;
+    Ok(CustomUndo {
+        target,
+        previous,
+        expected,
+    })
 }
 
 pub fn install_custom_skill(
@@ -633,22 +857,14 @@ fn record_agent_digest(
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
     let (mut file, _) = digests::load(&cap_root);
-    let table = match kind {
-        CapabilityKind::Skill => &mut file.skills,
-        CapabilityKind::Expert => &mut file.experts,
-    };
-    let entry = table.entry(name.to_owned()).or_default();
-    let agents = match scope {
-        Scope::User => &mut entry.agents,
-        Scope::Project => {
-            &mut entry
-                .projects
-                .entry(project_key.to_owned())
-                .or_default()
-                .agents
-        }
-    };
-    agents.insert(agent_digest_key(agent), Some(digest.to_owned()));
+    file.set(
+        kind,
+        name,
+        agent,
+        scope,
+        project_key,
+        Some(digest.to_owned()),
+    );
     digests::store(&cap_root, &file)
 }
 
@@ -662,25 +878,7 @@ fn clear_agent_digest(
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
     let (mut file, _) = digests::load(&cap_root);
-    let table = match kind {
-        CapabilityKind::Skill => &mut file.skills,
-        CapabilityKind::Expert => &mut file.experts,
-    };
-    if let Some(entry) = table.get_mut(name) {
-        match scope {
-            Scope::User => {
-                entry.agents.remove(&agent_digest_key(agent));
-            }
-            Scope::Project => {
-                if let Some(project) = entry.projects.get_mut(project_key) {
-                    project.agents.remove(&agent_digest_key(agent));
-                    if project.agents.is_empty() {
-                        entry.projects.remove(project_key);
-                    }
-                }
-            }
-        }
-    }
+    file.set(kind, name, agent, scope, project_key, None);
     digests::store(&cap_root, &file)
 }
 
@@ -782,16 +980,7 @@ fn recorded_digest(
 ) -> Option<String> {
     let cap_root = capabilities_root(forge_home).ok()?;
     let (file, _) = digests::load(&cap_root);
-    let table = match kind {
-        CapabilityKind::Skill => &file.skills,
-        CapabilityKind::Expert => &file.experts,
-    };
-    let entry = table.get(name)?;
-    let agents = match scope {
-        Scope::User => &entry.agents,
-        Scope::Project => &entry.projects.get(&project_digest_key(scope_root))?.agents,
-    };
-    agents.get(&agent_digest_key(agent)).cloned().flatten()
+    file.lookup(kind, name, agent, scope, &project_digest_key(scope_root))
 }
 
 #[must_use]
@@ -864,6 +1053,84 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn undo_preserves_other_scopes_and_rejects_later_file_or_digest_changes() {
+        let home = tempdir().expect("home");
+        let user = tempdir().expect("user");
+        let project = tempdir().expect("project");
+        let name = "guarded";
+        let agent = Agent::Codex;
+        let kind = CapabilityKind::Expert;
+        let save = |version: &str| {
+            save_expert(
+                home.path(),
+                name,
+                &format!("---\nname: guarded\ndescription: Guarded\n---\n{version}"),
+            )
+            .expect("save");
+        };
+        let change = |scope, op| {
+            let root = if scope == Scope::User {
+                user.path()
+            } else {
+                project.path()
+            };
+            apply_custom_change(home.path(), agent, scope, root, kind, name, op).expect("change")
+        };
+        let digest =
+            |scope, root: &Path| recorded_digest(home.path(), kind, name, agent, scope, root);
+        save("v1");
+        change(Scope::Project, CustomChange::Install);
+        let old = digest(Scope::Project, project.path()).expect("v1 digest");
+        save("v2");
+        let undo = change(Scope::Project, CustomChange::Update);
+        change(Scope::User, CustomChange::Install);
+        let new = digest(Scope::User, user.path()).expect("v2 digest");
+        assert_ne!(old, new);
+        undo.restore().expect("restore");
+        assert_eq!(digest(Scope::Project, project.path()).as_ref(), Some(&old));
+        assert_eq!(digest(Scope::User, user.path()).as_ref(), Some(&new));
+        let undo_remove = change(Scope::Project, CustomChange::Uninstall);
+        let disk =
+            || on_disk_digest(kind, agent, Scope::Project, project.path(), name).expect("disk");
+        assert_eq!(disk(), None);
+        undo_remove
+            .restore()
+            .expect("restore older uninstalled file");
+        assert_eq!(disk().as_ref(), Some(&old));
+        assert_eq!(digest(Scope::Project, project.path()).as_ref(), Some(&old));
+        let undo = change(Scope::Project, CustomChange::Update);
+        let path = crate::expert_file(
+            agent.definition(),
+            &agents_dir(agent.definition(), Scope::Project, project.path()),
+            name,
+        );
+        let updated = fs::read(&path).expect("v2");
+        fs::write(&path, b"user changes").expect("manual edit");
+        assert!(matches!(
+            undo.restore(),
+            Err(CapabilityError::TargetChanged)
+        ));
+        assert_eq!(fs::read(&path).expect("unchanged"), b"user changes");
+        assert_eq!(digest(Scope::Project, project.path()).as_ref(), Some(&new));
+        fs::write(&path, updated).expect("v2 again");
+        clear_agent_digest(
+            home.path(),
+            kind,
+            name,
+            agent,
+            Scope::Project,
+            &project_digest_key(project.path()),
+        )
+        .expect("concurrent clear");
+        assert!(matches!(
+            undo.restore(),
+            Err(CapabilityError::TargetChanged)
+        ));
+        assert_eq!(disk().as_ref(), Some(&new));
+        assert_eq!(digest(Scope::Project, project.path()), None);
+    }
 
     #[test]
     fn capabilities_root_is_forge_home_capabilities() {

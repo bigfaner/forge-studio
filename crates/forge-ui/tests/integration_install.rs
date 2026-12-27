@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use forge_agents::install::{InstallError, InstallRequest, run};
+use forge_agents::install::{AssetEnv, InstallError, InstallRequest, run};
 use forge_agents::{AGENTS, Agent, EXPERTS, SKILLS, Scope, agents_dir, expert_file};
+use forge_agents::{CapabilityKind, EntryStatus, capabilities};
 use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -423,7 +424,7 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, TestAppContext, Window, WindowHandle};
 struct Actions {
-    _home: TempDir,
+    home: TempDir,
     user: TempDir,
     project: TempDir,
     window: WindowHandle<Root>,
@@ -431,6 +432,10 @@ struct Actions {
 
 impl Actions {
     fn new(cx: &mut TestAppContext) -> Self {
+        Self::seeded(cx, |_, _, _| {})
+    }
+
+    fn seeded(cx: &mut TestAppContext, seed_data: impl FnOnce(&Path, &Path, &Path)) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
             forge_ui::apply_studio_theme(cx);
@@ -438,6 +443,7 @@ impl Actions {
         let home = TempDir::new().expect("forge");
         let user = TempDir::new().expect("user");
         let project = TempDir::new().expect("project");
+        seed_data(home.path(), user.path(), project.path());
         let seed = PageSeed {
             selected_agent: Some(Agent::Codex.definition().identity.display_name.into()),
             project_root: Some(project.path().to_owned()),
@@ -457,7 +463,7 @@ impl Actions {
         });
         cx.run_until_parked();
         Self {
-            _home: home,
+            home,
             user,
             project,
             window,
@@ -636,4 +642,117 @@ fn partial_batch_keeps_errors_and_retries_only_failures_from_both_actions(cx: &m
     Actions::expire(cx);
     assert!(!app.present(cx, "batch-retry"));
     assert!(app.update(cx, |w, cx| w.notifications(cx).is_empty()));
+}
+
+fn save_custom_version(home: &Path, kind: CapabilityKind, version: &str) {
+    let source = format!("---\nname: undo-example\ndescription: Example\n---\n{version}\n");
+    match kind {
+        CapabilityKind::Skill => capabilities::save_skill(
+            home,
+            "undo-example",
+            &std::collections::BTreeMap::from([
+                (PathBuf::from("SKILL.md"), source.into_bytes()),
+                (PathBuf::from("docs").join(version), vec![0, 255, 1]),
+            ]),
+        ),
+        CapabilityKind::Expert => capabilities::save_expert(home, "undo-example", &source),
+    }
+    .expect("save custom version");
+}
+
+fn check_update_undo(
+    cx: &mut TestAppContext,
+    kind: CapabilityKind,
+    scope: Scope,
+    button: &'static str,
+) {
+    let name = "undo-example";
+    let app = Actions::seeded(cx, |home, user, project| {
+        save_custom_version(home, kind, "old-version");
+        let env = AssetEnv {
+            scope,
+            home_root: user,
+            project_root: project,
+            now_utc: chrono::Utc::now(),
+        };
+        match kind {
+            CapabilityKind::Skill => {
+                capabilities::install_custom_skill(home, Agent::Codex, &env, name, &mut |_, _| {})
+            }
+            CapabilityKind::Expert => {
+                capabilities::install_custom_expert(home, Agent::Codex, &env, name, &mut |_, _| {})
+            }
+        }
+        .expect("install previous version");
+        save_custom_version(home, kind, "new-version");
+    });
+    let root = match scope {
+        Scope::User => app.user.path(),
+        Scope::Project => app.project.path(),
+    };
+    let definition = Agent::Codex.definition();
+    let path = match kind {
+        CapabilityKind::Skill => definition
+            .install
+            .layout(scope)
+            .skill_dir
+            .resolve(root)
+            .join(name)
+            .join("SKILL.md"),
+        CapabilityKind::Expert => {
+            expert_file(definition, &agents_dir(definition, scope, root), name)
+        }
+    };
+    let before = fs::read(&path).expect("before");
+    let status = || {
+        capabilities::status(app.home.path(), kind, name, Agent::Codex, scope, root, true).status
+    };
+    let rendered = || {
+        capabilities::rendered_digest(app.home.path(), kind, name, Agent::Codex).expect("canonical")
+    };
+    let canonical = rendered();
+    assert_eq!(status(), EntryStatus::Stale);
+    app.click(cx, "integration-search-input");
+    app.update(cx, |w, cx| w.input(name, cx));
+    assert!(app.text(cx, "integration-row-0-entry").starts_with(name));
+    app.click(cx, button);
+    assert!(
+        fs::read_to_string(&path)
+            .expect("updated")
+            .contains("new-version")
+    );
+    assert_eq!(status(), EntryStatus::Installed);
+    Actions::advance(cx, Duration::from_millis(500));
+    app.click(cx, "integration-undo-btn");
+    assert_eq!(fs::read(&path).expect("old restored"), before);
+    assert_eq!(rendered(), canonical);
+    assert_eq!(status(), EntryStatus::Stale);
+    if kind == CapabilityKind::Skill {
+        let docs = path.parent().expect("skill").join("docs");
+        assert_eq!(
+            fs::read(docs.join("old-version")).expect("restored binary"),
+            [0, 255, 1]
+        );
+        assert!(!docs.join("new-version").exists());
+    }
+}
+
+#[gpui_kit::test]
+fn undo_user_skill_update_restores_old_tree(cx: &mut TestAppContext) {
+    check_update_undo(
+        cx,
+        CapabilityKind::Skill,
+        Scope::User,
+        "integration-row-0-user-act",
+    );
+}
+
+#[gpui_kit::test]
+fn undo_project_expert_update_restores_rendered_file(cx: &mut TestAppContext) {
+    check_update_undo(
+        cx,
+        CapabilityKind::Expert,
+        Scope::Project,
+        "integration-row-0-project-act",
+    );
 }

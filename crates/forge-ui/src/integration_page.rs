@@ -438,26 +438,78 @@ fn scope_name(scope: Scope) -> &'static str {
 }
 
 impl SingleActionItem {
-    fn inverse(&self) -> Option<Self> {
+    fn inverse(self) -> Option<Self> {
         let op = match self.op {
             SingleOp::Install => SingleOp::Uninstall,
             SingleOp::Uninstall => SingleOp::Install,
             SingleOp::Update | SingleOp::RemoveExternal => return None,
         };
-        Some(Self { op, ..self.clone() })
+        Some(Self { op, ..self })
     }
 }
 
+enum SingleUndo {
+    Inverse(SingleActionContext, SingleActionItem),
+    Restore(capabilities::CustomUndo),
+}
+
+impl SingleUndo {
+    fn run(&self) -> Result<(), String> {
+        match self {
+            Self::Inverse(ctx, item) => execute_single_op(ctx, item).map(|_| ()),
+            Self::Restore(undo) => undo.restore().map_err(|err| err.to_string()),
+        }
+    }
+}
+
+fn execute_with_undo(
+    ctx: SingleActionContext,
+    item: SingleActionItem,
+    allow_undo: bool,
+) -> Result<Option<SingleUndo>, String> {
+    if !allow_undo {
+        return execute_single_op(&ctx, &item).map(|_| None);
+    }
+    if item.key.origin == IntegrationOrigin::Custom {
+        let kind = match item.key.kind {
+            IntegrationKind::Skill => CapabilityKind::Skill,
+            IntegrationKind::Expert => CapabilityKind::Expert,
+            _ => return Err("该条目不支持此操作".to_owned()),
+        };
+        let change = match item.op {
+            SingleOp::Install => capabilities::CustomChange::Install,
+            SingleOp::Update => capabilities::CustomChange::Update,
+            SingleOp::Uninstall => capabilities::CustomChange::Uninstall,
+            SingleOp::RemoveExternal => return Err("不能直接移除托管能力".to_owned()),
+        };
+        return capabilities::apply_custom_change(
+            &ctx.forge_home,
+            ctx.agent,
+            ctx.scope,
+            ctx.scope_root()?,
+            kind,
+            &item.key.name,
+            change,
+        )
+        .map(|undo| Some(SingleUndo::Restore(undo)))
+        .map_err(|err| err.to_string());
+    }
+    execute_single_op(&ctx, &item)?;
+    Ok(item
+        .inverse()
+        .map(|inverse| SingleUndo::Inverse(ctx, inverse)))
+}
+
 fn single_action_result(
-    result: Result<Vec<(bool, String)>, String>,
+    result: Result<Option<SingleUndo>, String>,
     action: &str,
     fallback: bool,
     current: Entity<IntegrationPage>,
-    undo: Option<(SingleActionContext, SingleActionItem)>,
 ) -> Notification {
-    if let Err(err) = result {
-        return Notification::error(format!("{action}失败：{err}")).autohide(false);
-    }
+    let undo = match result {
+        Ok(undo) => undo,
+        Err(err) => return Notification::error(format!("{action}失败：{err}")).autohide(false),
+    };
     let suffix = if fallback {
         "，当前生效已回落至用户级"
     } else {
@@ -465,7 +517,7 @@ fn single_action_result(
     };
     let note = Notification::success(format!("已{action}{suffix}"));
     match undo {
-        Some((target, inverse)) => undo_notification(note, current, target, inverse),
+        Some(undo) => undo_notification(note, current, Arc::new(undo)),
         None => note,
     }
 }
@@ -473,14 +525,12 @@ fn single_action_result(
 fn undo_notification(
     note: Notification,
     page: Entity<IntegrationPage>,
-    ctx: SingleActionContext,
-    inverse: SingleActionItem,
+    undo: Arc<SingleUndo>,
 ) -> Notification {
     note.action(move |_, _, cx| {
         let notification = cx.entity();
         let page = page.clone();
-        let target = ctx.clone();
-        let item = inverse.clone();
+        let undo = Arc::clone(&undo);
         Button::new("integration-undo-btn")
             .label("撤销")
             .on_click(move |_, window, cx| {
@@ -488,7 +538,13 @@ fn undo_notification(
                     if page.state.busy {
                         return false;
                     }
-                    page.run_single_action(target.clone(), item.clone(), false, false, cx);
+                    let undo = Arc::clone(&undo);
+                    page.run_action(
+                        "撤销".to_owned(),
+                        false,
+                        move || undo.run().map(|()| None),
+                        cx,
+                    );
                     true
                 });
                 if accepted {
@@ -638,17 +694,23 @@ fn execute_config_op(
     Ok(())
 }
 
+impl SingleActionContext {
+    fn scope_root(&self) -> Result<&Path, String> {
+        match self.scope {
+            Scope::User => Ok(&self.user_root),
+            Scope::Project => self
+                .project_root
+                .as_deref()
+                .ok_or_else(|| "该项目没有工作目录根，操作未执行".to_owned()),
+        }
+    }
+}
+
 fn execute_single_op(
     ctx: &SingleActionContext,
     item: &SingleActionItem,
 ) -> Result<Vec<(bool, String)>, String> {
-    let scope_root = match ctx.scope {
-        Scope::User => ctx.user_root.as_path(),
-        Scope::Project => ctx
-            .project_root
-            .as_deref()
-            .ok_or_else(|| "该项目没有工作目录根，操作未执行".to_owned())?,
-    };
+    let scope_root = ctx.scope_root()?;
     let project_root_ref = ctx
         .project_root
         .as_deref()
@@ -1874,28 +1936,37 @@ impl IntegrationPage {
         allow_undo: bool,
         cx: &mut Context<Self>,
     ) {
+        let scope_label = scope_name(ctx.scope);
+        let fallback =
+            item.op == SingleOp::Uninstall && ctx.scope == Scope::Project && user_installed;
+        let action = format!("{}「{}」（{scope_label}）", item.op.label(), item.key.name);
+        self.run_action(
+            action,
+            fallback,
+            move || execute_with_undo(ctx, item, allow_undo),
+            cx,
+        );
+    }
+
+    fn run_action(
+        &mut self,
+        action: String,
+        fallback: bool,
+        execute: impl FnOnce() -> Result<Option<SingleUndo>, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.busy {
             return;
         }
         self.state.busy = true;
         cx.notify();
-        let scope_label = scope_name(ctx.scope);
-        let fallback =
-            item.op == SingleOp::Uninstall && ctx.scope == Scope::Project && user_installed;
-        let action = format!("{}「{}」（{scope_label}）", item.op.label(), item.key.name);
-        let undo = allow_undo
-            .then(|| item.inverse())
-            .flatten()
-            .map(|inverse| (ctx.clone(), inverse));
         let current = cx.entity();
         cx.spawn(async move |page, cx| {
-            let result = cx
-                .background_spawn(async move { execute_single_op(&ctx, &item) })
-                .await;
+            let result = cx.background_spawn(async move { execute() }).await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.state.busy = false;
                 page.spawn_rescan(cx);
-                let note = single_action_result(result, &action, fallback, current, undo);
+                let note = single_action_result(result, &action, fallback, current);
                 window.push_notification(note, cx);
                 cx.notify();
             });
