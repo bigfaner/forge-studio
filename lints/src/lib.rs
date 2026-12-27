@@ -25,6 +25,7 @@ pub const NORMAL_FEATURES: &str = "forbidden-normal-features";
 pub const PROD_NO_TEST_DEPS: &str = "prod-no-test-deps";
 pub const WORKSPACE_LINTS: &str = "workspace-lints-inherit";
 pub const VERSION_LITERAL: &str = "version-literal-sync";
+pub const GITHOOKS_EXEC: &str = "githooks-executable";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -600,4 +601,104 @@ fn relative(base: &Path, path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+/// `core.hooksPath` 已设而目录内钩子文件无可执行位：git 只在 stderr 打一行 hint 便静默跳过钩子。
+pub fn check_githooks_executable(root: &Path) -> Vec<Diagnostic> {
+    let Ok(output) = Command::new("git")
+        .args(["config", "--get", "core.hooksPath"])
+        .current_dir(root)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let hooks_dir = stdout
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty());
+    let Some(hooks_dir) = hooks_dir else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(root.join(hooks_dir)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_none_or(|ext| ext != "md"))
+        .filter(|path| !is_executable(path))
+        .map(|path| Diagnostic {
+            rule: GITHOOKS_EXEC,
+            location: relative(root, &path),
+            message: format!(
+                "core.hooksPath 指向 {hooks_dir}，但该钩子文件无可执行位，git 会静默跳过它"
+            ),
+            note: None,
+            help: "git update-index --chmod=+x <该文件>（受保护路径，须用户批准）".to_owned(),
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    path.metadata()
+        .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_path: &Path) -> bool {
+    true
+}
+
+#[cfg(all(test, unix))]
+mod githooks_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[test]
+    fn hooks_path_set_but_hook_lacks_exec_bit_is_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            check_githooks_executable(dir.path()).len(),
+            0,
+            "未设 hooksPath 不检查"
+        );
+        assert!(git(dir.path(), &["init", "-q"]), "git init 应成功");
+        assert!(
+            git(dir.path(), &["config", "core.hooksPath", "githooks"]),
+            "设 hooksPath 应成功"
+        );
+        let hooks = dir.path().join("githooks");
+        fs::create_dir_all(&hooks).expect("mkdir hooks");
+        fs::write(hooks.join("commit-msg"), "#!/bin/sh\n").expect("write hook");
+        fs::write(hooks.join("README.md"), "doc").expect("write doc");
+
+        let diagnostics = check_githooks_executable(dir.path());
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].rule, GITHOOKS_EXEC);
+        assert!(diagnostics[0].location.ends_with("githooks/commit-msg"));
+
+        fs::set_permissions(hooks.join("commit-msg"), fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        assert_eq!(
+            check_githooks_executable(dir.path()).len(),
+            0,
+            "加执行位后不再报"
+        );
+    }
 }

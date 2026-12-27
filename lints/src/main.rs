@@ -177,16 +177,18 @@ fn run_boundaries(root: &Path) -> ExitCode {
         }
     };
 
-    let diagnostics = forge_lints::check_workspace(&metadata);
+    let mut diagnostics = forge_lints::check_workspace(&metadata);
+    diagnostics.extend(forge_lints::check_githooks_executable(root));
     if diagnostics.is_empty() {
         println!(
-            "PASS {} / {} / {} / {} / {} / {}",
+            "PASS {} / {} / {} / {} / {} / {} / {}",
             forge_lints::BOUNDARIES,
             forge_lints::EXTERNAL_BOUNDARIES,
             forge_lints::NORMAL_FEATURES,
             forge_lints::PROD_NO_TEST_DEPS,
             forge_lints::WORKSPACE_LINTS,
-            forge_lints::VERSION_LITERAL
+            forge_lints::VERSION_LITERAL,
+            forge_lints::GITHOOKS_EXEC
         );
         return ExitCode::SUCCESS;
     }
@@ -724,7 +726,7 @@ fn run_lint_steps(root: &Path, sg: Option<&str>, stamp: &str) -> Vec<GateStep> {
             StepOutcome::Failed {
                 command: "cargo lint".to_owned(),
                 fix_hint:
-                    "按上方 error[...] 中的 help 指引修正依赖边界或补全 `[lints] workspace = true`"
+                    "按上方 error[...] 中的 help 指引修正依赖边界、补全 `[lints] workspace = true` 或给 githooks 钩子加执行位"
                         .to_owned(),
                 log: None,
             }

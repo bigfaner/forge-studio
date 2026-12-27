@@ -3,6 +3,10 @@ valid:
   - |
     use forge_agents::views::mcp_view;
   - |
+    // 登记内的安装写径放行：install_mcp / uninstall_mcp 是集成页 MCP 行的写入口，不在禁止面
+    use forge_agents::install::{AssetEnv, McpEnv, SkillRef, ExpertRef, InstallError, InstallRequest, run, install_skill, install_expert, install_hook_entry, install_mcp, remove_external_expert, uninstall_expert, uninstall_hook_entry, uninstall_mcp, uninstall_skill, remove_external_skill};
+    fn ok() { forge_agents::install::install_mcp(1, &(), &(), &mut |_, _| {}); }
+  - |
     // 安装写径放行：花括号 use 合法类型、全限定 run 调用、裸 use 模块后调 run
     use forge_agents::install::{InstallError, InstallRequest, run};
     use forge_agents::install;
@@ -26,6 +30,8 @@ id: forge-ui-no-install-mcp-use
 valid:
   - |
     use forge_agents::install::{InstallError, InstallRequest};
+  - |
+    use forge_agents::install::{McpEnv, SkillRef, ExpertRef, install_mcp, uninstall_mcp};
   - |
     use forge_agents::install;
   - |

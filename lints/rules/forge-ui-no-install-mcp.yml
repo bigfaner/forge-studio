@@ -3,12 +3,16 @@ language: Rust
 severity: error
 files:
   - "crates/forge-ui/src/**/*.rs"
-message: "forge-ui 禁止直接引用 forge_agents::install 的 mcp_* 函数与 MCP 视图形状类型；MCP 页数据只经 forge_agents::views 取得"
+message: "forge-ui 禁止直接引用 forge_agents::install 的 mcp_* 读面函数与 MCP 视图形状类型；MCP 页数据只经 forge_agents::views 取得，安装写径以 install_surface_registry 登记表为准"
 note: |
   修复：改用 forge_agents::views（mcp_view 及 McpView 系列）。
   forge-ui 不引用 forge_agents::install 的 mcp_registration / mcp_registered 函数与
   McpRegistered / McpRegistration / McpTarget / McpManualCommands 视图形状类型；
-  安装写径（InstallRequest / InstallError / install::run）不受限。
+  安装写径放行集合（AssetEnv / SkillRef / ExpertRef / McpEnv / InstallRequest / InstallError /
+  run / install_skill / install_expert / uninstall_skill / uninstall_expert / install_hook_entry /
+  uninstall_hook_entry / install_mcp / uninstall_mcp / remove_external_skill / remove_external_expert）
+  由 lints/README.md 登记并以 crates/forge-ui/tests/install_surface_registry.rs 结构钉守卫；
+  install_mcp / uninstall_mcp 是集成页 MCP 行的合法写入口，不在此规则禁止面内。
   本规则拦完整限定路径（use 引入、全路径调用、use install 后短路径）；
   花括号 use / glob use / 别名 use 由 forge-ui-no-install-mcp-use 拦截。
 rule:
@@ -25,8 +29,8 @@ files:
   - "crates/forge-ui/src/**/*.rs"
 message: "forge-ui 禁止以花括号/glob/别名 use 引入 forge_agents::install 的 mcp_* 函数与 MCP 视图形状类型"
 note: |
-  修复：MCP 页数据改经 forge_agents::views 取得；安装写径只按名引入
-  forge_agents::install::{InstallError, InstallRequest, run}。
+  修复：MCP 页数据改经 forge_agents::views 取得；安装写径只按名引入登记表内的名字
+  （见 lints/README.md 放行清单与 install_surface_registry 结构钉）。
   本规则拦三条绕行写法：花括号 use 的清单中出现 mcp_* 函数或 McpRegistered /
   McpRegistration / McpTarget / McpManualCommands、对 install 模块的 glob use
   （`install::*` 无法排除 mcp_*，一律报）、对 install 模块的别名 use

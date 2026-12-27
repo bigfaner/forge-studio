@@ -29,6 +29,8 @@ commit-msg 钩子在本地提交时校验首行归属键，规范正本在本文
 git config core.hooksPath githooks
 ```
 
+钩子文件须带可执行位；新 clone 若丢失：`git update-index --chmod=+x githooks/commit-msg`（受保护路径，须用户批准）。`core.hooksPath` 已设而钩子无可执行位时，质量门 1/11 直接判红——git 只打一行 hint 便静默跳过钩子。
+
 每个 clone 须自行构建一次校验器，否则钩子拒绝提交并提示构建命令：
 
 ```text
