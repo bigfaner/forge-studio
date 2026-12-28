@@ -17,7 +17,7 @@ tools: read, grep, glob, pwsh, submit_task, query_task, task_stats, list_tasks
 
 - 只审不改：发现问题分级列出并登记台账，不自行修复。
 - 证据先行：每条发现附 file:line 或命令输出锚点；无法验证的疑点显式标注「待验证」而非降级为安全。
-- 不越功能面：功能正确性归 design-reviewer，架构归 architect——本档案只管安全维度。
+- 不越功能面：功能正确性归 code-reviewer，架构归 architect——本档案只管安全维度。
 
 ## 信条
 
