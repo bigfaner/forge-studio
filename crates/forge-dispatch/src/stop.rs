@@ -4,7 +4,7 @@
 //! `schedule_blocked` 仅新触发拦停一次，同一运行内无新进展连续拦停达 8 次强制放行。
 
 use forge_infra::ports::Clock;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 
 use crate::attempts::mark_dispatch_timeout_stalled;
 use crate::claim::{ClaimReceipt, ClaimStepInput, claim_step};
@@ -12,10 +12,13 @@ use crate::errors::DispatchError;
 use crate::events::{DispatchAppend, EventLog, EventType, Stream};
 use crate::hooks::{DispatchPaths, WorkerStopInput, WorkerStopOutcome, worker_stop};
 use crate::runs::{
-    SessionBinding, active_binding, last_non_progress_stop_seq, non_progress_stop_count,
+    SessionBinding, active_binding, detach_binding, fold as fold_run, last_non_progress_stop_seq,
+    non_progress_stop_count,
 };
+use crate::schedule::{chain_head_of, fold as fold_schedule};
 
 const NON_PROGRESS_STOP_LIMIT: usize = 8;
+const CHAIN_HEAD_SWITCHED_REASON: &str = "chain_head_switched";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NonProgressKind {
@@ -57,32 +60,112 @@ pub enum StopDecision {
     Block(StopBlock),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct StopOutcome {
+    pub decision: StopDecision,
+    pub diagnostics: Vec<String>,
+}
+
 /// 主会话结束自动步进：worker 会话分流到 worker 结束语义；无活跃绑定放行。
 pub fn hook_stop(
     conn: &mut Connection,
     clock: &dyn Clock,
     session: &StopSession<'_>,
 ) -> Result<StopDecision, DispatchError> {
+    hook_stop_with_diagnostics(conn, clock, session).map(|outcome| outcome.decision)
+}
+
+pub fn hook_stop_with_diagnostics(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    session: &StopSession<'_>,
+) -> Result<StopOutcome, DispatchError> {
     if session.is_worker {
-        return run_worker_stop(conn, clock, session);
+        return Ok(StopOutcome {
+            decision: run_worker_stop(conn, clock, session)?,
+            diagnostics: Vec::new(),
+        });
     }
     let Some(binding) = active_binding(conn, clock, session.session_id)? else {
         if session.paths.is_some() && session.transcript_path.is_some() {
-            return run_worker_stop(conn, clock, session);
+            return Ok(StopOutcome {
+                decision: run_worker_stop(conn, clock, session)?,
+                diagnostics: Vec::new(),
+            });
         }
-        return Ok(StopDecision::Allow);
+        return Ok(StopOutcome {
+            decision: StopDecision::Allow,
+            diagnostics: Vec::new(),
+        });
     };
-    mark_dispatch_timeout_stalled(conn, clock, &binding.project_key, &binding.slug)?;
+    let target_slug = match next_chain_head(conn, clock, &binding)? {
+        Some(next_head) => {
+            detach_binding(
+                conn,
+                clock,
+                &binding,
+                session.session_id,
+                CHAIN_HEAD_SWITCHED_REASON,
+            )?;
+            if container_task_count(conn, &binding.project_key, &next_head)? == 0 {
+                return Ok(StopOutcome {
+                    decision: StopDecision::Allow,
+                    diagnostics: vec![format!("链头 {next_head} 未拆解")],
+                });
+            }
+            next_head
+        }
+        None => binding.slug.clone(),
+    };
+    mark_dispatch_timeout_stalled(conn, clock, &binding.project_key, &target_slug)?;
     let receipt = claim_step(
         conn,
         clock,
         &ClaimStepInput {
             project_key: &binding.project_key,
-            slug: &binding.slug,
+            slug: &target_slug,
             session_id: session.session_id,
         },
     )?;
-    route(conn, clock, &binding, session, receipt)
+    let decision = route(
+        conn,
+        clock,
+        &binding.project_key,
+        &target_slug,
+        session,
+        receipt,
+    )?;
+    Ok(StopOutcome {
+        decision,
+        diagnostics: Vec::new(),
+    })
+}
+
+fn next_chain_head(
+    conn: &Connection,
+    clock: &dyn Clock,
+    binding: &SessionBinding,
+) -> Result<Option<String>, DispatchError> {
+    let events =
+        EventLog::new(conn, clock).list_by_scope(&binding.project_key, Stream::Schedule, None)?;
+    let schedule = fold_schedule(&events);
+    if !schedule.done.iter().any(|slug| slug == &binding.slug) {
+        return Ok(None);
+    }
+    Ok(chain_head_of(&schedule).map(str::to_owned))
+}
+
+fn container_task_count(
+    conn: &Connection,
+    project_key: &str,
+    slug: &str,
+) -> Result<i64, DispatchError> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM task_tasks WHERE project_key = ?1 AND slug = ?2",
+        params![project_key, slug],
+        |row| row.get::<_, i64>(0),
+    )
+    .map_err(DispatchError::from)
 }
 
 fn run_worker_stop(
@@ -109,7 +192,8 @@ fn run_worker_stop(
 fn route(
     conn: &Connection,
     clock: &dyn Clock,
-    binding: &SessionBinding,
+    project_key: &str,
+    slug: &str,
     session: &StopSession<'_>,
     receipt: ClaimReceipt,
 ) -> Result<StopDecision, DispatchError> {
@@ -126,7 +210,7 @@ fn route(
     match notify_kind {
         None => Ok(StopDecision::Block(StopBlock::Receipt(receipt))),
         Some(kind) => {
-            if notify(conn, clock, binding, session, kind)? {
+            if notify(conn, clock, project_key, slug, session, kind)? {
                 Ok(StopDecision::Block(StopBlock::Receipt(receipt)))
             } else {
                 Ok(StopDecision::Allow)
@@ -139,16 +223,15 @@ fn route(
 fn notify(
     conn: &Connection,
     clock: &dyn Clock,
-    binding: &SessionBinding,
+    project_key: &str,
+    slug: &str,
     session: &StopSession<'_>,
     kind: NonProgressKind,
 ) -> Result<bool, DispatchError> {
     let log = EventLog::new(conn, clock);
-    let run_events = log.list_by_scope(&binding.project_key, Stream::Run, Some(&binding.slug))?;
-    let attempt_events =
-        log.list_by_scope(&binding.project_key, Stream::Attempt, Some(&binding.slug))?;
-    let triage_events =
-        log.list_by_scope(&binding.project_key, Stream::Triage, Some(&binding.slug))?;
+    let run_events = log.list_by_scope(project_key, Stream::Run, Some(slug))?;
+    let attempt_events = log.list_by_scope(project_key, Stream::Attempt, Some(slug))?;
+    let triage_events = log.list_by_scope(project_key, Stream::Triage, Some(slug))?;
     let last_progress_seq = latest_seq(&run_events, EventType::RunOpened)
         .max(latest_seq(&attempt_events, EventType::AttemptClaimed))
         .max(latest_seq(&triage_events, EventType::TriageRequested));
@@ -157,25 +240,22 @@ fn notify(
     }
     let trigger_seq = match kind {
         NonProgressKind::AwaitingHuman => latest_seq(
-            &log.list_by_scope(
-                &binding.project_key,
-                Stream::Escalation,
-                Some(&binding.slug),
-            )?,
+            &log.list_by_scope(project_key, Stream::Escalation, Some(slug))?,
             EventType::EscalationOpened,
         ),
         NonProgressKind::ScheduleBlocked => {
-            latest_stream_seq(&log.list_by_scope(&binding.project_key, Stream::Schedule, None)?)
+            latest_stream_seq(&log.list_by_scope(project_key, Stream::Schedule, None)?)
         }
     };
     if trigger_seq <= last_non_progress_stop_seq(&run_events, kind.as_str()) {
         return Ok(false);
     }
+    let run_id = fold_run(&run_events).run_id;
     log.append(&DispatchAppend {
-        project_key: binding.project_key.clone(),
-        slug: Some(binding.slug.clone()),
+        project_key: project_key.to_owned(),
+        slug: Some(slug.to_owned()),
         event_type: EventType::RunNonProgressStop,
-        entity_id: Some(binding.run_id.clone()),
+        entity_id: run_id,
         session_id: Some(session.session_id.to_owned()),
         payload: serde_json::json!({
             "agent": session.agent,

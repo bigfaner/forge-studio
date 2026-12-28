@@ -17,7 +17,7 @@ use forge_dispatch::hooks::{
 };
 
 use forge_dispatch::session_identity::qualify;
-use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop};
+use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop_with_diagnostics};
 use forge_infra::forge_home::discover_forge_home;
 use forge_infra::ports::{
     Clock, CommandRunner, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
@@ -481,20 +481,27 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, label: &'static str
         paths: paths.as_ref(),
         transcript_path: input.transcript_path.as_deref(),
     };
-    match hook_stop(&mut guard, kernel.clock.as_ref(), &session_input) {
-        Ok(StopDecision::Block(StopBlock::Receipt(receipt))) => {
-            let project_root = paths
-                .as_ref()
-                .map(|resolved| resolved.project_root.clone())
-                .or_else(|| session.cwd.as_deref().map(PathBuf::from));
-            let probe_ctx = ProbeContext {
-                session_id,
-                project_root: project_root.as_deref(),
-            };
-            render::stop_reason(&receipt, kernel.expert_probe.as_ref(), &probe_ctx)
+    match hook_stop_with_diagnostics(&mut guard, kernel.clock.as_ref(), &session_input) {
+        Ok(outcome) => {
+            for diagnostic in &outcome.diagnostics {
+                hook_stderr(diagnostic);
+            }
+            match outcome.decision {
+                StopDecision::Block(StopBlock::Receipt(receipt)) => {
+                    let project_root = paths
+                        .as_ref()
+                        .map(|resolved| resolved.project_root.clone())
+                        .or_else(|| session.cwd.as_deref().map(PathBuf::from));
+                    let probe_ctx = ProbeContext {
+                        session_id,
+                        project_root: project_root.as_deref(),
+                    };
+                    render::stop_reason(&receipt, kernel.expert_probe.as_ref(), &probe_ctx)
+                }
+                StopDecision::Block(StopBlock::Text(reason)) => HookOutcome::StopReason(reason),
+                StopDecision::Allow => HookOutcome::Pass,
+            }
         }
-        Ok(StopDecision::Block(StopBlock::Text(reason))) => HookOutcome::StopReason(reason),
-        Ok(StopDecision::Allow) => HookOutcome::Pass,
         Err(error) => HookOutcome::Diagnostics(vec![format!("stop 内核失败，放行：{error}")]),
     }
 }

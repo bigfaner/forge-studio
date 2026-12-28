@@ -312,3 +312,44 @@ fn unreadable_database_fails_open_with_exit_zero_and_stderr_diagnosis() {
         "stderr 应含结构化诊断：{stderr}"
     );
 }
+
+#[test]
+fn stop_with_empty_chain_head_allows_and_writes_diagnostic_to_stderr() {
+    let home = make_home();
+    let clock = forge_infra::ports::SystemClock;
+    let shared = forge_compose::open_forge_db(&home.forge_root(), &clock).expect("开库失败");
+    let project_key = "test-project-empty-head";
+    let old_slug = "done-slug";
+    let empty_head = "empty-head-slug";
+    let session_id = "claude-code:sess-empty-head";
+    {
+        let guard = shared.lock().expect("锁应可用");
+        guard.execute_batch("BEGIN IMMEDIATE").expect("开事务");
+        forge_dispatch::runs::RunLog::new(&guard, &clock)
+            .bind_in_open_transaction(project_key, old_slug, session_id)
+            .expect("绑定旧容器");
+        guard.execute_batch("COMMIT").expect("提交");
+
+        let schedule = forge_dispatch::schedule::ScheduleLog::new(&guard, &clock);
+        schedule
+            .create_chain(project_key, &[old_slug.to_owned(), empty_head.to_owned()])
+            .expect("建链");
+        schedule
+            .mark_node_done(project_key, old_slug)
+            .expect("旧容器 node_done");
+    }
+
+    let stdin = json!({
+        "session_id": "sess-empty-head",
+        "cwd": home.project(),
+        "stop_hook_active": false,
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "stop", "claude", &stdin);
+    assert_eq!(code, 0, "退出码应恒为 0（stderr：{stderr}）");
+    assert!(stdout.trim().is_empty(), "空链头放行输出应为空：{stdout:?}");
+    assert!(
+        stderr.contains(&format!("链头 {empty_head} 未拆解")),
+        "stderr 应包含空链头诊断：{stderr}"
+    );
+}

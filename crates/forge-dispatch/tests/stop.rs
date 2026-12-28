@@ -15,11 +15,13 @@ use forge_dispatch::escalations::{
 };
 use forge_dispatch::schedule::{ScheduleLog, ScheduleUpdate};
 use forge_dispatch::settle::{SettleContext, settle_hook};
-use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop};
+use forge_dispatch::stop::{
+    StopBlock, StopDecision, StopSession, hook_stop, hook_stop_with_diagnostics,
+};
 use forge_task::add::AddTaskInput;
 use forge_task::machines::{TaskAction, TaskStatus};
 use forge_task::submit::{SubmitInput, SubmitResult, submit_with_hook};
-use forge_task::transition::{TransitionInput, transition_programmatic};
+use forge_task::transition::{TransitionInput, transition_programmatic, transition_via_tool};
 use rusqlite::params;
 use support::{FixedClock, PROJECT_KEY, fixed_clock, open_forge_db};
 
@@ -730,4 +732,236 @@ fn agy_worker_without_root_conversation_id_is_blocked_via_transcript_task_id() {
         .expect("normal hook stop")
     };
     assert_eq!(normal_decision, StopDecision::Allow, "普通对话应放行");
+}
+
+fn add_task_in(
+    conn: &rusqlite::Connection,
+    clock: &FixedClock,
+    slug: &str,
+) -> forge_task::add::AddTaskResult {
+    forge_task::add::add_task(
+        conn,
+        clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug,
+            title: "stop 切片任务",
+            brief: Some("stop 切片简报正文"),
+            acceptance_criteria_json: Some(r#"["判据一"]"#),
+            priority: Some("P0"),
+            tiers_json: Some(r#"["internal-api"]"#),
+            scope_json: Some(r#"{"created":["a.rs"],"modified":[]}"#),
+            context_json: Some(r#"{"DOMAIN":"stop-spec"}"#),
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add fixture task")
+}
+
+fn event_count_in(
+    conn: &rusqlite::Connection,
+    slug: &str,
+    stream: &str,
+    event_type: &str,
+) -> usize {
+    let mut statement = conn
+        .prepare(
+            "SELECT seq FROM dispatch_events \
+             WHERE project_key = ?1 AND stream = ?2 AND slug = ?3 AND event_type = ?4 ORDER BY seq",
+        )
+        .expect("prepare");
+    let rows = statement
+        .query_map(params![PROJECT_KEY, stream, slug, event_type], |row| {
+            row.get::<_, i64>(0)
+        })
+        .expect("query");
+    rows.collect::<Result<Vec<_>, _>>().expect("rows").len()
+}
+
+#[test]
+fn node_done_switches_to_chain_head_detaches_old_run_and_claims_next() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    let next_slug = "next-chain-head";
+    {
+        let guard = lock(&fx.shared);
+        add_task_in(&guard, &clock, SLUG);
+        add_task_in(&guard, &clock, next_slug);
+        ScheduleLog::new(&guard, &clock)
+            .create_chain(PROJECT_KEY, &[SLUG.to_owned(), next_slug.to_owned()])
+            .expect("create chain");
+    }
+    let first = claim(&fx, &clock, SESSION);
+    settle(&fx, &clock, SESSION, &first.local_id);
+    {
+        let guard = lock(&fx.shared);
+        ScheduleLog::new(&guard, &clock)
+            .mark_node_done(PROJECT_KEY, SLUG)
+            .expect("mark node done");
+    }
+
+    let decision = stop(&fx, &clock, SESSION);
+    let StopDecision::Block(StopBlock::Receipt(ClaimReceipt::Claimed(claimed))) = decision else {
+        panic!("node_done 后应切至新链头并领出任务：{decision:?}");
+    };
+    assert_eq!(claimed.slug, next_slug);
+
+    let guard = lock(&fx.shared);
+    assert_eq!(
+        event_count_in(&guard, SLUG, "run", "run.driver_detached"),
+        1,
+        "旧容器应写入 run.driver_detached 解除旧绑定"
+    );
+    let binding = forge_dispatch::runs::active_binding(&guard, &clock, SESSION)
+        .expect("active binding")
+        .expect("bound to next head");
+    assert_eq!(binding.slug, next_slug);
+}
+
+#[test]
+fn node_done_switches_to_unopened_chain_head_awaiting_human_and_dedups_by_head_slug() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    let next_slug = "next-awaiting-head";
+    let next_task = {
+        let guard = lock(&fx.shared);
+        add_task_in(&guard, &clock, SLUG);
+        let task = add_task_in(&guard, &clock, next_slug);
+        ScheduleLog::new(&guard, &clock)
+            .create_chain(PROJECT_KEY, &[SLUG.to_owned(), next_slug.to_owned()])
+            .expect("create chain");
+        task
+    };
+    let first = claim(&fx, &clock, SESSION);
+    settle(&fx, &clock, SESSION, &first.local_id);
+    {
+        let guard = lock(&fx.shared);
+        transition_via_tool(
+            &guard,
+            &clock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &next_task.task_id,
+                to_status: TaskStatus::Blocked,
+                reason: "新链头受阻",
+            },
+        )
+        .expect("block next task");
+        open_escalation(
+            &guard,
+            &clock,
+            &EscalationOpenInput {
+                project_key: PROJECT_KEY,
+                slug: next_slug,
+                kind: "escalated",
+                task_id: &next_task.task_id,
+                local_id: &next_task.local_id,
+                detail: "新链头待裁决",
+                session_id: None,
+            },
+        )
+        .expect("open escalation on next head");
+        ScheduleLog::new(&guard, &clock)
+            .mark_node_done(PROJECT_KEY, SLUG)
+            .expect("mark node done");
+    }
+
+    let decision = stop(&fx, &clock, SESSION);
+    let StopDecision::Block(StopBlock::Receipt(ClaimReceipt::AwaitingHuman { items })) = decision
+    else {
+        panic!("未开 run 的新链头存在待裁决时应首次通报拦停：{decision:?}");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].task_key,
+        format!("{next_slug}/{}", next_task.local_id)
+    );
+    {
+        let guard = lock(&fx.shared);
+        assert_eq!(
+            event_count_in(&guard, SLUG, "run", "run.driver_detached"),
+            1
+        );
+        assert_eq!(
+            event_count_in(&guard, next_slug, "run", "run.non_progress_stop"),
+            1
+        );
+        assert_eq!(
+            event_count_in(&guard, SLUG, "run", "run.non_progress_stop"),
+            0
+        );
+    }
+    assert_eq!(
+        stop(&fx, &clock, SESSION),
+        StopDecision::Allow,
+        "已通报后再次停止应放行"
+    );
+}
+
+#[test]
+fn node_done_with_empty_chain_head_allows_with_diagnostic_and_skips_claim() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    let empty_head = "empty-chain-head";
+    {
+        let guard = lock(&fx.shared);
+        add_task_in(&guard, &clock, SLUG);
+        ScheduleLog::new(&guard, &clock)
+            .create_chain(PROJECT_KEY, &[SLUG.to_owned(), empty_head.to_owned()])
+            .expect("create chain");
+    }
+    let first = claim(&fx, &clock, SESSION);
+    settle(&fx, &clock, SESSION, &first.local_id);
+    {
+        let guard = lock(&fx.shared);
+        ScheduleLog::new(&guard, &clock)
+            .mark_node_done(PROJECT_KEY, SLUG)
+            .expect("mark node done");
+    }
+
+    let outcome = {
+        let mut guard = lock(&fx.shared);
+        hook_stop_with_diagnostics(
+            &mut guard,
+            &clock,
+            &StopSession {
+                session_id: SESSION,
+                agent_id: SESSION,
+                agent: "claude-code",
+                is_worker: false,
+                paths: None,
+                transcript_path: None,
+            },
+        )
+        .expect("hook stop with diagnostics")
+    };
+    assert_eq!(outcome.decision, StopDecision::Allow);
+    assert_eq!(
+        outcome.diagnostics,
+        vec![format!("链头 {empty_head} 未拆解")]
+    );
+
+    let guard = lock(&fx.shared);
+    assert_eq!(
+        event_count_in(&guard, SLUG, "run", "run.driver_detached"),
+        1,
+        "旧容器应写入 run.driver_detached 解除旧绑定"
+    );
+    assert_eq!(
+        event_count_in(&guard, empty_head, "run", "run.opened"),
+        0,
+        "空链头不应调用 claim_step"
+    );
+    assert_eq!(
+        event_count_in(&guard, empty_head, "run", "run.ended"),
+        0,
+        "空链头不应写入 run.ended"
+    );
+    assert!(
+        forge_dispatch::runs::active_binding(&guard, &clock, SESSION)
+            .expect("active binding")
+            .is_none()
+    );
 }

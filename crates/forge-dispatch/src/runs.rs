@@ -379,12 +379,23 @@ pub fn stop_task_loop(
     let Some(binding) = active_binding(conn, clock, session_id)? else {
         return Err(DispatchError::NotBound);
     };
+    detach_binding(conn, clock, &binding, session_id, DETACH_REASON)?;
+    Ok(binding)
+}
+
+pub fn detach_binding(
+    conn: &Connection,
+    clock: &dyn Clock,
+    binding: &SessionBinding,
+    session_id: &str,
+    reason: &str,
+) -> Result<(), DispatchError> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let outcome = detach_active_in_open_transaction(conn, clock, &binding, session_id);
+    let outcome = detach_active_in_open_transaction(conn, clock, binding, session_id, reason);
     match outcome {
         Ok(()) => {
             conn.execute_batch("COMMIT")?;
-            Ok(binding)
+            Ok(())
         }
         Err(error) => {
             let _ = conn.execute_batch("ROLLBACK");
@@ -398,6 +409,7 @@ fn detach_active_in_open_transaction(
     clock: &dyn Clock,
     binding: &SessionBinding,
     session_id: &str,
+    reason: &str,
 ) -> Result<(), DispatchError> {
     let state = fold(&EventLog::new(conn, clock).list_by_scope(
         &binding.project_key,
@@ -417,7 +429,7 @@ fn detach_active_in_open_transaction(
         session_id: Some(session_id.to_owned()),
         payload: serde_json::to_value(RunDriverDetachedPayload {
             agent: session_identity::executor_label(session_id).to_owned(),
-            reason: DETACH_REASON.to_owned(),
+            reason: reason.to_owned(),
         })?,
     })?;
     Ok(())
