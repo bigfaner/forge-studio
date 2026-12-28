@@ -20,6 +20,16 @@ const TRIAGE_TOOLS: &[&str] = &[
     "mcp__forge__list_bugs",
 ];
 
+fn extra_readonly_tools(name: &str) -> &'static [&'static str] {
+    match name {
+        "ac-auditor" => &["mcp__forge__query_spec", "mcp__forge__forge_resolve_path"],
+        "architect" => &["mcp__forge__list_specs", "mcp__forge__query_spec"],
+        "task-reviewer" => &["mcp__forge__query_spec"],
+        "test-contract-author" => &["mcp__forge__forge_resolve_path"],
+        _ => &[],
+    }
+}
+
 fn with_settlement<'a>(name: &str, mapped: Vec<&'a str>) -> Vec<&'a str> {
     let settlement = if name == "triage-analyst" {
         TRIAGE_TOOLS
@@ -29,6 +39,7 @@ fn with_settlement<'a>(name: &str, mapped: Vec<&'a str>) -> Vec<&'a str> {
     mapped
         .into_iter()
         .chain(settlement.iter().copied())
+        .chain(extra_readonly_tools(name).iter().copied())
         .collect()
 }
 
@@ -108,95 +119,40 @@ fn transformed_snapshot(fixture: &str) -> String {
     format!("{out}{body}{MARKER}\n")
 }
 
+fn expected_claude_tools(name: &str) -> Option<String> {
+    let base = match name {
+        "architect" | "formal-verifier" | "feature-builder" | "refactor-surgeon"
+        | "forge-worker" => "Read, Write, Edit, Grep, Glob, Bash, TodoWrite",
+        "design-reviewer" | "ui-designer" => "Read, Grep, Glob, Write",
+        "security-auditor" | "ac-auditor" => "Read, Grep, Glob, Bash",
+        "task-reviewer" => "Read, Glob, Grep",
+        "test-master" => return None,
+        "ui-craftsman" => "Read, Write, Edit, Grep, Glob, Bash",
+        "tech-writer" => "Read, Write, Edit, Grep, Glob",
+        "test-runner" | "test-script-author" | "test-contract-author" | "test-journey-author" => {
+            "Read, Write, Grep, Glob, Bash, TodoWrite"
+        }
+        "triage-analyst" => return Some(format!("Read, Grep, Glob, {}", TRIAGE_TOOLS.join(", "))),
+        other => unreachable!("未知专家：{other}"),
+    };
+    let mut parts = vec![base.to_owned(), SETTLEMENT_READ_TOOLS.join(", ")];
+    let extra = extra_readonly_tools(name);
+    if !extra.is_empty() {
+        parts.push(extra.join(", "));
+    }
+    Some(parts.join(", "))
+}
+
 #[test]
 fn tool_mapping_follows_replacement_table() {
     for (name, content) in EXPERTS {
         let rendered = must(render_expert(Agent::ClaudeCode.definition(), content));
         let (fm, _) = frontmatter(&rendered);
-        match *name {
-            "architect" | "formal-verifier" | "feature-builder" | "refactor-surgeon"
-            | "forge-worker" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!(
-                        "Read, Write, Edit, Grep, Glob, Bash, TodoWrite, {}",
-                        SETTLEMENT_READ_TOOLS.join(", ")
-                    ),
-                    "{name} 工具白名单"
-                );
-            }
-            "design-reviewer" | "ui-designer" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!(
-                        "Read, Grep, Glob, Write, {}",
-                        SETTLEMENT_READ_TOOLS.join(", ")
-                    ),
-                    "{name} 工具白名单"
-                );
-            }
-            "security-auditor" | "ac-auditor" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!(
-                        "Read, Grep, Glob, Bash, {}",
-                        SETTLEMENT_READ_TOOLS.join(", ")
-                    ),
-                    "{name} 工具白名单"
-                );
-            }
-            "task-reviewer" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!("Read, Glob, Grep, {}", SETTLEMENT_READ_TOOLS.join(", ")),
-                    "{name} 工具白名单"
-                );
-            }
-            "test-master" => {
-                assert!(fm_field(fm, "tools").is_none(), "test-master 不写工具字段");
-            }
-            "ui-craftsman" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!(
-                        "Read, Write, Edit, Grep, Glob, Bash, {}",
-                        SETTLEMENT_READ_TOOLS.join(", ")
-                    ),
-                    "{name} 工具白名单"
-                );
-            }
-            "tech-writer" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!(
-                        "Read, Write, Edit, Grep, Glob, {}",
-                        SETTLEMENT_READ_TOOLS.join(", ")
-                    ),
-                    "{name} 工具白名单"
-                );
-            }
-            "test-runner"
-            | "test-script-author"
-            | "test-contract-author"
-            | "test-journey-author" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!(
-                        "Read, Write, Grep, Glob, Bash, TodoWrite, {}",
-                        SETTLEMENT_READ_TOOLS.join(", ")
-                    ),
-                    "{name} 工具白名单"
-                );
-            }
-            "triage-analyst" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    format!("Read, Grep, Glob, {}", TRIAGE_TOOLS.join(", ")),
-                    "{name} 工具白名单"
-                );
-            }
-            other => unreachable!("未知专家：{other}"),
-        }
+        assert_eq!(
+            fm_field(fm, "tools"),
+            expected_claude_tools(name),
+            "{name} 工具白名单"
+        );
     }
 }
 

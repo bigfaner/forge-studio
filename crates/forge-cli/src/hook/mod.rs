@@ -13,7 +13,8 @@ use clap::{Parser, ValueEnum};
 use forge_dispatch::hooks::{
     DispatchPaths, DispatchTool, MergedWorkerStartInput, PreToolUseDispatch, PreToolUseOutcome,
     WorkerStartInput, WorkerStartOutcome, WorkerStopInput, WorkerStopOutcome,
-    pre_tool_use_dispatch, worker_start, worker_start_merged, worker_stop,
+    lookup_worker_agent_type, pre_tool_use_dispatch, worker_start, worker_start_merged,
+    worker_stop,
 };
 
 use forge_dispatch::session_identity::qualify;
@@ -163,9 +164,7 @@ pub(crate) fn execute_outcome(
     let normalized = qualify_session_ctx(executor_of(args.agent), normalized);
     Ok(match normalized {
         NormalizedInput::PreToolUse { session, call } => match call {
-            ToolCall::StudioMcp { .. } => {
-                pre_tool_use(definition.hook.session_params, &session, &call)
-            }
+            ToolCall::StudioMcp { .. } => pre_tool_use(definition, kernel, &session, &call),
             ToolCall::Dispatch { input } => {
                 dispatch_call(kernel, &session, dispatch_tool(definition, input))
             }
@@ -515,9 +514,101 @@ fn worker_session_id(session: &SessionCtx) -> Option<&str> {
         .or(session.session_id.as_deref())
 }
 
-/// `pre-tool-use` 的 MCP 支路：拦 Studio MCP 工具时并入会话参数后放行——零查库、
-/// 零绑定、不承载业务判定（design §3.0 节点①）；派发支路走 `dispatch_call`。
-fn pre_tool_use(merge: SessionParamMerge, session: &SessionCtx, call: &ToolCall) -> HookOutcome {
+fn pre_tool_use(
+    definition: &AgentDefinition,
+    kernel: &Kernel,
+    session: &SessionCtx,
+    call: &ToolCall,
+) -> HookOutcome {
+    let ToolCall::StudioMcp { tool_name, .. } = call else {
+        return HookOutcome::Pass;
+    };
+    if session.is_worker
+        && let Some(reason) = deny_worker_mcp_call(definition, kernel, session, tool_name)
+    {
+        return HookOutcome::Deny(reason);
+    }
+    merge_session_params(definition.hook.session_params, session, call)
+}
+
+fn bare_mcp_tool_name(tool_name: &str) -> &str {
+    tool_name
+        .strip_prefix("mcp__forge__")
+        .or_else(|| tool_name.strip_prefix("mcp_forge_"))
+        .unwrap_or(tool_name)
+}
+
+fn is_readonly_fallback_tool(bare_tool: &str) -> bool {
+    bare_tool.starts_with("list_")
+        || bare_tool.starts_with("query_")
+        || matches!(
+            bare_tool,
+            "get_bug" | "task_stats" | "forge_dirs" | "forge_resolve_path" | "restore_context"
+        )
+}
+
+fn resolve_worker_agent_type(kernel: &Kernel, session: &SessionCtx) -> Option<String> {
+    let session_id = worker_session_id(session)?;
+    let agent_id = session
+        .agent_id
+        .as_deref()
+        .or(session.session_id.as_deref())?;
+    let guard = kernel.conn.lock().ok()?;
+    lookup_worker_agent_type(&guard, kernel.clock.as_ref(), session_id, agent_id)
+        .ok()
+        .flatten()
+}
+
+fn deny_worker_mcp_call(
+    definition: &AgentDefinition,
+    kernel: &Kernel,
+    session: &SessionCtx,
+    tool_name: &str,
+) -> Option<String> {
+    let bare_tool = bare_mcp_tool_name(tool_name);
+    let agent_type = session
+        .agent_type
+        .as_deref()
+        .filter(|ty| !ty.is_empty())
+        .map(str::to_owned)
+        .or_else(|| resolve_worker_agent_type(kernel, session));
+    match agent_type {
+        Some(expert_name) => {
+            if let Some(allowed) =
+                forge_agents::expert_mcp_allowlist(definition, &kernel.forge_home, &expert_name)
+            {
+                if allowed.iter().any(|allowed_tool| allowed_tool == bare_tool) {
+                    None
+                } else {
+                    Some(format!(
+                        "子代理 {expert_name} 无权调用 Forge MCP 工具 {bare_tool}（不在专家正本 tools 白名单内）"
+                    ))
+                }
+            } else if is_readonly_fallback_tool(bare_tool) {
+                None
+            } else {
+                Some(format!(
+                    "未登记子代理类型 {expert_name} 无权调用写操作 Forge MCP 工具 {bare_tool}（fail-closed 仅放行只读工具）"
+                ))
+            }
+        }
+        None => {
+            if is_readonly_fallback_tool(bare_tool) {
+                None
+            } else {
+                Some(format!(
+                    "未识别身份的子代理无权调用写操作 Forge MCP 工具 {bare_tool}（fail-closed 仅放行只读工具）"
+                ))
+            }
+        }
+    }
+}
+
+fn merge_session_params(
+    merge: SessionParamMerge,
+    session: &SessionCtx,
+    call: &ToolCall,
+) -> HookOutcome {
     let ToolCall::StudioMcp {
         tool_name: _,
         input,
@@ -591,7 +682,7 @@ mod tests {
             agent_type: Some("forge-worker".to_owned()),
             ..session()
         };
-        let merged = super::pre_tool_use(
+        let merged = super::merge_session_params(
             Agent::ClaudeCode.definition().hook.session_params,
             &subagent,
             &ToolCall::StudioMcp {
@@ -615,7 +706,7 @@ mod tests {
 
     #[test]
     fn agy_mcp_merge_overwrite_carries_only_session_params() {
-        let merged = super::pre_tool_use(
+        let merged = super::merge_session_params(
             Agent::Antigravity.definition().hook.session_params,
             &session(),
             &ToolCall::StudioMcp {
@@ -634,13 +725,13 @@ mod tests {
 
     #[test]
     fn dispatch_and_foreign_calls_pass_through_without_session_params() {
-        let outcome = super::pre_tool_use(
+        let outcome = super::merge_session_params(
             Agent::ClaudeCode.definition().hook.session_params,
             &session(),
             &ToolCall::Dispatch { input: None },
         );
         assert_eq!(outcome, HookOutcome::Pass);
-        let outcome = super::pre_tool_use(
+        let outcome = super::merge_session_params(
             Agent::Antigravity.definition().hook.session_params,
             &session(),
             &ToolCall::PassThrough,
@@ -650,7 +741,7 @@ mod tests {
 
     #[test]
     fn mcp_call_without_tool_input_object_passes_through() {
-        let outcome = super::pre_tool_use(
+        let outcome = super::merge_session_params(
             Agent::ClaudeCode.definition().hook.session_params,
             &session(),
             &ToolCall::StudioMcp {
@@ -732,7 +823,7 @@ mod tests {
             agent_type: None,
             is_worker: false,
         };
-        let outcome = super::pre_tool_use(
+        let outcome = super::merge_session_params(
             Agent::Codex.definition().hook.session_params,
             &codex_session,
             &ToolCall::StudioMcp {
@@ -746,5 +837,360 @@ mod tests {
         assert_eq!(updated["session_id"], "codex:thread-1");
         assert_eq!(updated["cwd"], "Z:/proj");
         assert_eq!(updated["slug"], "demo");
+    }
+
+    struct FixedClock(chrono::DateTime<chrono::Utc>);
+
+    impl super::Clock for FixedClock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            self.0
+        }
+    }
+
+    struct NoopProbe;
+
+    impl super::ExpertProbe for NoopProbe {
+        fn is_installed(&self, _name: &str, _ctx: &super::ProbeContext<'_>) -> bool {
+            true
+        }
+    }
+
+    fn test_kernel(tag: &str) -> (super::Kernel, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "forge-cli-hook-allowlist-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp forge_home");
+        let clock: std::sync::Arc<dyn super::Clock> = std::sync::Arc::new(FixedClock(
+            chrono::DateTime::parse_from_rfc3339("2026-12-28T10:00:00Z")
+                .expect("timestamp")
+                .with_timezone(&chrono::Utc),
+        ));
+        let conn = forge_compose::open_forge_db(&dir, clock.as_ref()).expect("open temp db");
+        let kernel = super::Kernel {
+            conn,
+            clock,
+            forge_home: dir.clone(),
+            expert_probe: std::sync::Arc::new(NoopProbe),
+        };
+        (kernel, dir)
+    }
+
+    #[test]
+    fn main_session_is_not_restricted_by_subagent_allowlist() {
+        let (kernel, dir) = test_kernel("main");
+        let args = super::HookArgs {
+            entry: super::EntryArg::PreToolUse,
+            agent: AgentArg::Claude,
+        };
+        let raw = json!({
+            "session_id": "sess-main",
+            "cwd": "/repo",
+            "tool_name": "mcp__forge__create_spec",
+            "tool_input": { "slug": "demo" }
+        })
+        .to_string();
+        let outcome = super::execute_outcome(&args, &kernel, &raw).expect("execute_outcome");
+        assert!(
+            matches!(outcome, HookOutcome::RewriteInput(_)),
+            "{outcome:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_allowlist_checks_builtin_experts_across_three_prefixes() {
+        let (kernel, dir) = test_kernel("prefixes");
+
+        let claude_args = super::HookArgs {
+            entry: super::EntryArg::PreToolUse,
+            agent: AgentArg::Claude,
+        };
+        let allowed_claude = json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "agent_id": "a-1",
+            "agent_type": "ac-auditor",
+            "tool_name": "mcp__forge__query_spec",
+            "tool_input": { "slug": "demo" }
+        })
+        .to_string();
+        let out =
+            super::execute_outcome(&claude_args, &kernel, &allowed_claude).expect("claude ok");
+        assert!(matches!(out, HookOutcome::RewriteInput(_)), "{out:?}");
+
+        let denied_claude = json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "agent_id": "a-1",
+            "agent_type": "ac-auditor",
+            "tool_name": "mcp__forge__create_spec",
+            "tool_input": { "slug": "demo" }
+        })
+        .to_string();
+        let out =
+            super::execute_outcome(&claude_args, &kernel, &denied_claude).expect("claude deny");
+        assert!(
+            matches!(out, HookOutcome::Deny(ref msg) if msg.contains("ac-auditor") && msg.contains("create_spec")),
+            "{out:?}"
+        );
+
+        let agy_args = super::HookArgs {
+            entry: super::EntryArg::PreToolUse,
+            agent: AgentArg::Antigravity,
+        };
+        let agy_eager_allowed = json!({
+            "conversationId": "conv-child",
+            "rootConversationId": "conv-root",
+            "cwd": "/repo",
+            "TypeName": "ac-auditor",
+            "toolCall": {
+                "name": "mcp_forge_forge_resolve_path",
+                "args": { "dest": "spec.dir", "slug": "demo" }
+            }
+        })
+        .to_string();
+        let out = super::execute_outcome(&agy_args, &kernel, &agy_eager_allowed).expect("agy ok");
+        assert!(matches!(out, HookOutcome::RewriteInput(_)), "{out:?}");
+
+        let agy_bare_denied = json!({
+            "conversationId": "conv-child",
+            "rootConversationId": "conv-root",
+            "cwd": "/repo",
+            "TypeName": "triage-analyst",
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "forge",
+                    "ToolName": "record_bug",
+                    "Arguments": { "summary": "x" }
+                }
+            }
+        })
+        .to_string();
+        let out = super::execute_outcome(&agy_args, &kernel, &agy_bare_denied).expect("agy deny");
+        assert!(
+            matches!(out, HookOutcome::Deny(ref msg) if msg.contains("triage-analyst") && msg.contains("record_bug")),
+            "{out:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_allowlist_checks_custom_expert_from_forge_home() {
+        let (kernel, dir) = test_kernel("custom");
+        let custom_dir = dir.join("capabilities").join("experts");
+        std::fs::create_dir_all(&custom_dir).expect("create custom experts dir");
+        std::fs::write(
+            custom_dir.join("custom-checker.md"),
+            "---\nname: custom-checker\ndescription: 自定义检查员\ntools: read, query_task, list_specs\n---\n正文。\n",
+        )
+        .expect("write custom expert");
+
+        let codex_args = super::HookArgs {
+            entry: super::EntryArg::PreToolUse,
+            agent: AgentArg::Codex,
+        };
+        let custom_allowed = json!({
+            "session_id": "thread-1",
+            "cwd": "/repo",
+            "agent_id": "sub-1",
+            "agent_type": "custom-checker",
+            "tool_name": "mcp__forge__list_specs",
+            "tool_input": {}
+        })
+        .to_string();
+        let out = super::execute_outcome(&codex_args, &kernel, &custom_allowed).expect("custom ok");
+        assert!(matches!(out, HookOutcome::RewriteInput(_)), "{out:?}");
+
+        let custom_denied = json!({
+            "session_id": "thread-1",
+            "cwd": "/repo",
+            "agent_id": "sub-1",
+            "agent_type": "custom-checker",
+            "tool_name": "mcp__forge__submit_task",
+            "tool_input": { "slug": "demo", "local_id": "1.1" }
+        })
+        .to_string();
+        let out =
+            super::execute_outcome(&codex_args, &kernel, &custom_denied).expect("custom deny");
+        assert!(
+            matches!(out, HookOutcome::Deny(ref msg) if msg.contains("custom-checker") && msg.contains("submit_task")),
+            "{out:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_without_agent_type_looks_up_identity_recorded_at_worker_start() {
+        let (kernel, dir) = test_kernel("lookup");
+
+        let claude_start = super::HookArgs {
+            entry: super::EntryArg::WorkerStart,
+            agent: AgentArg::Claude,
+        };
+        let start_raw = json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "agent_id": "agent-rev",
+            "agent_type": "task-reviewer"
+        })
+        .to_string();
+        assert_eq!(
+            super::execute_outcome(&claude_start, &kernel, &start_raw).expect("worker start"),
+            HookOutcome::Pass
+        );
+
+        let claude_pre = super::HookArgs {
+            entry: super::EntryArg::PreToolUse,
+            agent: AgentArg::Claude,
+        };
+        let pre_allowed = json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "agent_id": "agent-rev",
+            "tool_name": "mcp__forge__query_spec",
+            "tool_input": { "slug": "demo" }
+        })
+        .to_string();
+        let out = super::execute_outcome(&claude_pre, &kernel, &pre_allowed).expect("lookup allow");
+        assert!(matches!(out, HookOutcome::RewriteInput(_)), "{out:?}");
+
+        let pre_denied = json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "agent_id": "agent-rev",
+            "tool_name": "mcp__forge__add_tasks",
+            "tool_input": { "slug": "demo" }
+        })
+        .to_string();
+        let out = super::execute_outcome(&claude_pre, &kernel, &pre_denied).expect("lookup deny");
+        assert!(
+            matches!(out, HookOutcome::Deny(ref msg) if msg.contains("task-reviewer") && msg.contains("add_tasks")),
+            "{out:?}"
+        );
+
+        let agy_start = super::HookArgs {
+            entry: super::EntryArg::WorkerStart,
+            agent: AgentArg::Antigravity,
+        };
+        let agy_start_raw = json!({
+            "conversationId": "conv-child-1",
+            "rootConversationId": "conv-root-1",
+            "cwd": "/repo",
+            "TypeName": "triage-analyst"
+        })
+        .to_string();
+        assert_eq!(
+            super::execute_outcome(&agy_start, &kernel, &agy_start_raw).expect("agy start"),
+            HookOutcome::Pass
+        );
+
+        let agy_pre = super::HookArgs {
+            entry: super::EntryArg::PreToolUse,
+            agent: AgentArg::Antigravity,
+        };
+        let agy_allow = json!({
+            "conversationId": "conv-child-1",
+            "rootConversationId": "conv-root-1",
+            "cwd": "/repo",
+            "toolCall": {
+                "name": "mcp_forge_submit_triage",
+                "args": { "slug": "demo", "local_id": "1.1" }
+            }
+        })
+        .to_string();
+        let out = super::execute_outcome(&agy_pre, &kernel, &agy_allow).expect("agy lookup allow");
+        assert!(matches!(out, HookOutcome::RewriteInput(_)), "{out:?}");
+
+        let agy_deny = json!({
+            "conversationId": "conv-child-1",
+            "rootConversationId": "conv-root-1",
+            "cwd": "/repo",
+            "toolCall": {
+                "name": "mcp_forge_submit_task",
+                "args": { "slug": "demo", "local_id": "1.1" }
+            }
+        })
+        .to_string();
+        let out = super::execute_outcome(&agy_pre, &kernel, &agy_deny).expect("agy lookup deny");
+        assert!(
+            matches!(out, HookOutcome::Deny(ref msg) if msg.contains("triage-analyst") && msg.contains("submit_task")),
+            "{out:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_and_unregistered_worker_fail_closed_to_readonly_tools() {
+        let (kernel, dir) = test_kernel("fail-closed");
+        let args = super::HookArgs {
+            entry: super::EntryArg::PreToolUse,
+            agent: AgentArg::Claude,
+        };
+
+        for readonly_tool in [
+            "mcp__forge__list_tasks",
+            "mcp__forge__query_spec",
+            "mcp__forge__get_bug",
+            "mcp__forge__task_stats",
+            "mcp__forge__forge_dirs",
+            "mcp__forge__forge_resolve_path",
+            "mcp__forge__restore_context",
+        ] {
+            let unregistered = json!({
+                "session_id": "sess-u",
+                "cwd": "/repo",
+                "agent_id": "agent-unregistered",
+                "tool_name": readonly_tool,
+                "tool_input": {}
+            })
+            .to_string();
+            let out = super::execute_outcome(&args, &kernel, &unregistered).expect("ro allow");
+            assert!(
+                matches!(out, HookOutcome::RewriteInput(_)),
+                "{readonly_tool}: {out:?}"
+            );
+        }
+
+        for write_tool in [
+            "mcp__forge__submit_task",
+            "mcp__forge__claim_task",
+            "mcp__forge__add_tasks",
+            "mcp__forge__record_bug",
+            "mcp__forge__transition_task",
+        ] {
+            let unregistered = json!({
+                "session_id": "sess-u",
+                "cwd": "/repo",
+                "agent_id": "agent-unregistered",
+                "tool_name": write_tool,
+                "tool_input": {}
+            })
+            .to_string();
+            let out = super::execute_outcome(&args, &kernel, &unregistered).expect("write deny");
+            assert!(matches!(out, HookOutcome::Deny(_)), "{write_tool}: {out:?}");
+
+            let unknown_type = json!({
+                "session_id": "sess-u",
+                "cwd": "/repo",
+                "agent_id": "agent-unknown",
+                "agent_type": "mystery-expert",
+                "tool_name": write_tool,
+                "tool_input": {}
+            })
+            .to_string();
+            let out = super::execute_outcome(&args, &kernel, &unknown_type).expect("unknown deny");
+            assert!(
+                matches!(out, HookOutcome::Deny(ref msg) if msg.contains("mystery-expert")),
+                "{write_tool}: {out:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

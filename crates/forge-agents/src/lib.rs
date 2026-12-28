@@ -46,8 +46,8 @@ pub use normalize::{
 };
 pub use probe::{agents_dir, is_expert_file_installed};
 pub use render::{
-    MARKER, RenderError, expert_file, marker_for, render_expert, render_expert_tools,
-    render_method_text, render_skill_files,
+    MARKER, RenderError, expert_file, expert_mcp_allowlist, marker_for, render_expert,
+    render_expert_tools, render_method_text, render_skill_files,
 };
 pub use views::{
     ExpertView, ExternalHook, ExternalMcp, HookEntryView, HookFieldDoc, HookView, MCP_DESCRIPTION,
@@ -84,6 +84,7 @@ mod tests {
         let _: fn(&AgentDefinition, &str) -> Result<SkillFiles, RenderError> = render_skill_files;
         let _: fn(&AgentDefinition, &str) -> Result<String, RenderError> = render_method_text;
         let _: fn(&AgentDefinition, &Path, &str) -> PathBuf = expert_file;
+        let _: fn(&AgentDefinition, &Path, &str) -> Option<Vec<String>> = expert_mcp_allowlist;
         let _: fn(&AgentDefinition) -> &'static str = marker_for;
         let _: fn(&RelPath, &Path) -> PathBuf = RelPath::resolve;
         let _: fn(&AgentDefinition, Scope, &Path, &str, &str) -> SkillView = skill_view;

@@ -29,8 +29,8 @@ use crate::triage::{blocked_reason, pending_of};
 /// 执行超时告警阈值（秒）：worker 已启动且仍在执行超过该值即写 `attempt.stalled` 告警，
 /// 不改任务状态、不记待裁决（spec 2.11）。
 const EXECUTION_TIMEOUT_SECS: i64 = 4 * 3600;
-/// transcript 反查扫描的行数上限（前若干条 user 消息）。
 const TRANSCRIPT_SCAN_LINES: usize = 200;
+const SUBAGENT_IDENTITY_SCOPE: &str = "_subagent";
 
 /// cwd 派生的寻址上下文：项目键、项目检出根与 forge 根，由调用方（forge-cli 装配层）
 /// 从 hook 事件内置 `cwd` 解析后注入；测试内直接构造。
@@ -765,52 +765,89 @@ pub fn worker_start_merged(
         |binding| Ok(Some((binding.project_key, binding.slug))),
     )?;
     let Some((project_key, slug)) = container else {
+        let project_key = input
+            .paths
+            .map_or(SUBAGENT_IDENTITY_SCOPE, |p| p.project_key.as_str());
+        record_subagent_identity(
+            conn,
+            clock,
+            project_key,
+            SUBAGENT_IDENTITY_SCOPE,
+            input.session_id,
+            input.agent_id,
+            input.agent_type,
+        )?;
         return Ok(WorkerStartOutcome::default());
     };
-    let Some(paths) = input.paths else {
-        return Ok(WorkerStartOutcome {
-            inject: None,
-            diagnostics: vec![format!(
-                "worker-start：缺少 cwd 解析上下文，跳过容器 {slug} 注入"
-            )],
-        });
-    };
-    if paths.project_key != project_key {
-        return Ok(WorkerStartOutcome {
-            inject: None,
-            diagnostics: vec![format!(
-                "worker-start：cwd 项目键 {} 与活跃绑定 {project_key} 不一致，跳过注入",
-                paths.project_key
-            )],
-        });
-    }
-    sweep_stalled(conn, clock, &project_key, &slug)?;
-    if input.agent_type == Some(TRIAGE_ANALYST)
-        && let Some((_task_id, local_id)) = pending_triage_task(conn, clock, &project_key, &slug)?
-    {
-        record_analyst_dispatched_for(
+    let (outcome, identity_recorded) =
+        worker_start_merged_in_container(conn, clock, &project_key, &slug, input)?;
+    if !identity_recorded {
+        record_subagent_identity(
             conn,
             clock,
             &project_key,
             &slug,
-            &local_id,
             input.session_id,
+            input.agent_id,
+            input.agent_type,
         )?;
-        let prompt = compose_triage_prompt_for(conn, paths, &slug, &local_id)?;
-        let inject = inline_or_overflow_triage(paths, &slug, &local_id, prompt)?;
-        return Ok(WorkerStartOutcome {
-            inject: Some(inject),
-            diagnostics: Vec::new(),
-        });
+    }
+    Ok(outcome)
+}
+
+fn worker_start_merged_in_container(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    input: &MergedWorkerStartInput<'_>,
+) -> Result<(WorkerStartOutcome, bool), DispatchError> {
+    let Some(paths) = input.paths else {
+        return Ok((
+            WorkerStartOutcome {
+                inject: None,
+                diagnostics: vec![format!(
+                    "worker-start：缺少 cwd 解析上下文，跳过容器 {slug} 注入"
+                )],
+            },
+            false,
+        ));
+    };
+    if paths.project_key != project_key {
+        return Ok((
+            WorkerStartOutcome {
+                inject: None,
+                diagnostics: vec![format!(
+                    "worker-start：cwd 项目键 {} 与活跃绑定 {project_key} 不一致，跳过注入",
+                    paths.project_key
+                )],
+            },
+            false,
+        ));
+    }
+    sweep_stalled(conn, clock, project_key, slug)?;
+    if input.agent_type == Some(TRIAGE_ANALYST)
+        && let Some((_task_id, local_id)) = pending_triage_task(conn, clock, project_key, slug)?
+    {
+        record_analyst_dispatched_for(conn, clock, project_key, slug, &local_id, input.session_id)?;
+        let prompt = compose_triage_prompt_for(conn, paths, slug, &local_id)?;
+        let inject = inline_or_overflow_triage(paths, slug, &local_id, prompt)?;
+        return Ok((
+            WorkerStartOutcome {
+                inject: Some(inject),
+                diagnostics: Vec::new(),
+            },
+            false,
+        ));
     }
     let log = EventLog::new(conn, clock);
-    let events = log.list_by_scope(&project_key, Stream::Attempt, Some(&slug))?;
+    let events = log.list_by_scope(project_key, Stream::Attempt, Some(slug))?;
     let records = fold_attempts(&events);
     let in_flight: Vec<&AttemptRecord> = executing(&records, |task_id| {
-        task_status(conn, &project_key, task_id).ok().flatten()
+        task_status(conn, project_key, task_id).ok().flatten()
     });
     if in_flight.is_empty() {
-        return Ok(WorkerStartOutcome::default());
+        return Ok((WorkerStartOutcome::default(), false));
     }
     let matched: Vec<&AttemptRecord> = in_flight
         .iter()
@@ -818,16 +855,20 @@ pub fn worker_start_merged(
         .filter(|record| type_matches(record, input.agent_type))
         .collect();
     if matched.is_empty() {
-        return handle_merged_mismatch(&log, &project_key, &slug, &in_flight, input);
+        let outcome = handle_merged_mismatch(&log, project_key, slug, &in_flight, input)?;
+        return Ok((outcome, false));
     }
     let attempt =
-        match resolve_merged_target_attempt(&log, &project_key, &slug, &events, &matched, input)? {
+        match resolve_merged_target_attempt(&log, project_key, slug, &events, &matched, input)? {
             Ok(attempt) => attempt,
             Err(diagnostics) => {
-                return Ok(WorkerStartOutcome {
-                    inject: None,
-                    diagnostics,
-                });
+                return Ok((
+                    WorkerStartOutcome {
+                        inject: None,
+                        diagnostics,
+                    },
+                    false,
+                ));
             }
         };
     let brief = compose_task_brief_with(conn, paths, input.validity_domain, attempt)?;
@@ -838,10 +879,13 @@ pub fn worker_start_merged(
         &attempt.claim.local_id,
         &brief,
     )?;
-    Ok(WorkerStartOutcome {
-        inject: Some(inject),
-        diagnostics: Vec::new(),
-    })
+    Ok((
+        WorkerStartOutcome {
+            inject: Some(inject),
+            diagnostics: Vec::new(),
+        },
+        true,
+    ))
 }
 
 fn resolve_merged_target_attempt<'a>(
@@ -867,6 +911,22 @@ fn resolve_merged_target_attempt<'a>(
         return Ok(Ok(record));
     }
     if unstarted.is_empty() && matched.len() == 1 {
+        if let Some(agent_type) = input.agent_type.filter(|ty| !ty.is_empty())
+            && !input.session_id.is_empty()
+            && !input.agent_id.is_empty()
+        {
+            log.append(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: Some(slug.to_owned()),
+                event_type: EventType::AttemptWorkerStarted,
+                entity_id: None,
+                session_id: Some(input.session_id.to_owned()),
+                payload: serde_json::json!({
+                    "worker_agent_id": input.agent_id,
+                    "agent_type": agent_type,
+                }),
+            })?;
+        }
         return Ok(Ok(matched[0]));
     }
     Ok(Err(vec![format!(
@@ -1032,32 +1092,59 @@ pub fn worker_start(
         |binding| Ok(Some((binding.project_key, binding.slug))),
     )?;
     let Some((project_key, slug)) = container else {
+        record_subagent_identity(
+            conn,
+            clock,
+            SUBAGENT_IDENTITY_SCOPE,
+            SUBAGENT_IDENTITY_SCOPE,
+            input.session_id,
+            input.agent_id,
+            input.agent_type,
+        )?;
         return Ok(WorkerStartOutcome::default());
     };
-    sweep_stalled(conn, clock, &project_key, &slug)?;
-    let log = EventLog::new(conn, clock);
-    let events = log.list_by_scope(&project_key, Stream::Attempt, Some(&slug))?;
-    let records = fold_attempts(&events);
-    let in_flight: Vec<&AttemptRecord> = executing(&records, |task_id| {
-        task_status(conn, &project_key, task_id).ok().flatten()
-    });
-    if in_flight.is_empty() {
-        return Ok(WorkerStartOutcome::default());
-    }
-    if input.agent_type == Some(TRIAGE_ANALYST)
-        && container_has_pending_triage(conn, clock, &project_key, &slug)?
-    {
-        return Ok(WorkerStartOutcome::default());
-    }
-    if input.agent_type.is_none() {
-        return worker_start_by_expected_type(
-            &log,
+    let (outcome, identity_recorded) =
+        worker_start_in_container(conn, clock, &project_key, &slug, input)?;
+    if !identity_recorded {
+        record_subagent_identity(
+            conn,
+            clock,
             &project_key,
             &slug,
-            &events,
-            &in_flight,
-            input,
-        );
+            input.session_id,
+            input.agent_id,
+            input.agent_type,
+        )?;
+    }
+    Ok(outcome)
+}
+
+fn worker_start_in_container(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    input: &WorkerStartInput<'_>,
+) -> Result<(WorkerStartOutcome, bool), DispatchError> {
+    sweep_stalled(conn, clock, project_key, slug)?;
+    let log = EventLog::new(conn, clock);
+    let events = log.list_by_scope(project_key, Stream::Attempt, Some(slug))?;
+    let records = fold_attempts(&events);
+    let in_flight: Vec<&AttemptRecord> = executing(&records, |task_id| {
+        task_status(conn, project_key, task_id).ok().flatten()
+    });
+    if in_flight.is_empty() {
+        return Ok((WorkerStartOutcome::default(), false));
+    }
+    if input.agent_type == Some(TRIAGE_ANALYST)
+        && container_has_pending_triage(conn, clock, project_key, slug)?
+    {
+        return Ok((WorkerStartOutcome::default(), false));
+    }
+    if input.agent_type.is_none() {
+        let outcome =
+            worker_start_by_expected_type(&log, project_key, slug, &events, &in_flight, input)?;
+        return Ok((outcome, true));
     }
     let matched_attempts: Vec<&&AttemptRecord> = in_flight
         .iter()
@@ -1068,11 +1155,11 @@ pub fn worker_start(
             .iter()
             .filter(|record| !has_worker_started(&events, &record.attempt_id))
             .collect();
-        if unstarted.len() == 1 {
+        let identity_recorded = if unstarted.len() == 1 {
             let record = **unstarted[0];
             log.append(&DispatchAppend {
-                project_key: project_key.clone(),
-                slug: Some(slug.clone()),
+                project_key: project_key.to_owned(),
+                slug: Some(slug.to_owned()),
                 event_type: EventType::AttemptWorkerStarted,
                 entity_id: Some(record.attempt_id.clone()),
                 session_id: Some(input.session_id.to_owned()),
@@ -1083,18 +1170,24 @@ pub fn worker_start(
                     "matched_generic": input.agent_type == Some(GENERIC_WORKER),
                 }),
             })?;
-        }
-        return Ok(WorkerStartOutcome {
-            inject: Some(input.worker_core.to_owned()),
-            diagnostics: Vec::new(),
-        });
+            true
+        } else {
+            false
+        };
+        return Ok((
+            WorkerStartOutcome {
+                inject: Some(input.worker_core.to_owned()),
+                diagnostics: Vec::new(),
+            },
+            identity_recorded,
+        ));
     }
     let mut outcome = WorkerStartOutcome::default();
     if in_flight.len() == 1 {
         let record = in_flight[0];
         log.append(&DispatchAppend {
-            project_key: project_key.clone(),
-            slug: Some(slug.clone()),
+            project_key: project_key.to_owned(),
+            slug: Some(slug.to_owned()),
             event_type: EventType::AttemptAgentTypeMismatch,
             entity_id: Some(record.attempt_id.clone()),
             session_id: Some(input.session_id.to_owned()),
@@ -1111,7 +1204,7 @@ pub fn worker_start(
             input.agent_type
         ));
     }
-    Ok(outcome)
+    Ok((outcome, false))
 }
 
 /// 类型匹配 = 恰为该尝试的专家名或通用 worker 名（不含 triage-analyst）。
@@ -1228,6 +1321,61 @@ fn fallback_attempt_container(
 #[derive(serde::Deserialize)]
 struct WorkerStartedPayload {
     worker_agent_id: String,
+    #[serde(default)]
+    agent_type: String,
+}
+
+fn record_subagent_identity(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    session_id: &str,
+    agent_id: &str,
+    agent_type: Option<&str>,
+) -> Result<(), DispatchError> {
+    let Some(agent_type) = agent_type.filter(|ty| !ty.is_empty()) else {
+        return Ok(());
+    };
+    if session_id.is_empty() || agent_id.is_empty() {
+        return Ok(());
+    }
+    EventLog::new(conn, clock).append(&DispatchAppend {
+        project_key: project_key.to_owned(),
+        slug: Some(slug.to_owned()),
+        event_type: EventType::AttemptWorkerStarted,
+        entity_id: None,
+        session_id: Some(session_id.to_owned()),
+        payload: serde_json::json!({
+            "worker_agent_id": agent_id,
+            "agent_type": agent_type,
+        }),
+    })?;
+    Ok(())
+}
+
+pub fn lookup_worker_agent_type(
+    conn: &Connection,
+    clock: &dyn Clock,
+    session_id: &str,
+    agent_id: &str,
+) -> Result<Option<String>, DispatchError> {
+    if session_id.is_empty() || agent_id.is_empty() {
+        return Ok(None);
+    }
+    let events = EventLog::new(conn, clock).list_by_session(session_id, Stream::Attempt)?;
+    for event in events.iter().rev() {
+        if event.event_type != EventType::AttemptWorkerStarted {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_str::<WorkerStartedPayload>(&event.payload_json) else {
+            continue;
+        };
+        if payload.worker_agent_id == agent_id && !payload.agent_type.is_empty() {
+            return Ok(Some(payload.agent_type));
+        }
+    }
+    Ok(None)
 }
 
 /// 容器内是否存在处置待提交（按受阻候选逐个核对锚点）。
@@ -1536,5 +1684,110 @@ mod tests {
         let found = transcript_task_id(path.to_string_lossy().as_ref());
         assert_eq!(found.as_deref(), Some("demo-slug/3.2"));
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    struct FixedClock(DateTime<chrono::Utc>);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> DateTime<chrono::Utc> {
+            self.0
+        }
+    }
+
+    fn memory_conn() -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        for migration in crate::migrations::dispatch_migrations() {
+            for stmt in migration.statements {
+                conn.execute_batch(&stmt).expect("apply migration");
+            }
+        }
+        conn
+    }
+
+    fn fixed_clock() -> FixedClock {
+        FixedClock(
+            DateTime::parse_from_rfc3339("2026-12-28T10:00:00Z")
+                .expect("valid timestamp")
+                .with_timezone(&chrono::Utc),
+        )
+    }
+
+    #[test]
+    fn non_loop_worker_start_records_identity_for_claude_and_agy_lookup() {
+        let conn = memory_conn();
+        let clock = fixed_clock();
+
+        let claude_out = worker_start(
+            &conn,
+            &clock,
+            &WorkerStartInput {
+                session_id: "claude-code:sess-1",
+                agent_id: "agent-auditor",
+                agent_type: Some("ac-auditor"),
+                worker_core: "core",
+            },
+        )
+        .expect("claude worker_start");
+        assert_eq!(claude_out, WorkerStartOutcome::default());
+        assert_eq!(
+            lookup_worker_agent_type(&conn, &clock, "claude-code:sess-1", "agent-auditor")
+                .expect("lookup claude"),
+            Some("ac-auditor".to_owned())
+        );
+
+        let agy_out = worker_start(
+            &conn,
+            &clock,
+            &WorkerStartInput {
+                session_id: "agy:root-1",
+                agent_id: "agy:child-review",
+                agent_type: Some("task-reviewer"),
+                worker_core: "core",
+            },
+        )
+        .expect("agy worker_start");
+        assert_eq!(agy_out, WorkerStartOutcome::default());
+        assert_eq!(
+            lookup_worker_agent_type(&conn, &clock, "agy:root-1", "agy:child-review")
+                .expect("lookup agy"),
+            Some("task-reviewer".to_owned())
+        );
+
+        assert_eq!(
+            lookup_worker_agent_type(&conn, &clock, "claude-code:sess-1", "unknown-agent")
+                .expect("lookup unknown"),
+            None
+        );
+
+        let events = EventLog::new(&conn, &clock)
+            .list_by_session("claude-code:sess-1", Stream::Attempt)
+            .expect("list events");
+        assert_eq!(fold_attempts(&events), Vec::new());
+    }
+
+    #[test]
+    fn merged_worker_start_records_identity_for_codex_non_loop_subagent() {
+        let conn = memory_conn();
+        let clock = fixed_clock();
+
+        let out = worker_start_merged(
+            &conn,
+            &clock,
+            &MergedWorkerStartInput {
+                session_id: "codex:thread-1",
+                agent_id: "sub-triage",
+                agent_type: Some("triage-analyst"),
+                worker_core: "core",
+                paths: None,
+                validity_domain: "",
+            },
+        )
+        .expect("codex worker_start_merged");
+        assert_eq!(out, WorkerStartOutcome::default());
+        assert_eq!(
+            lookup_worker_agent_type(&conn, &clock, "codex:thread-1", "sub-triage")
+                .expect("lookup codex"),
+            Some("triage-analyst".to_owned())
+        );
     }
 }

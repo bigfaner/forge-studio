@@ -47,17 +47,110 @@ fn tool_name(definition: &AgentDefinition, tool: &str) -> String {
     format!("{}{tool}", definition.install.tools.mcp_prefix)
 }
 
+const FORGE_MCP_TOOLS: &[&str] = &[
+    "add_tasks",
+    "claim_task",
+    "create_milestone",
+    "create_roadmap",
+    "create_schedule",
+    "create_spec",
+    "forge_dirs",
+    "forge_resolve_path",
+    "get_bug",
+    "knowledge_browse",
+    "knowledge_read",
+    "knowledge_search",
+    "list_bugs",
+    "list_milestones",
+    "list_roadmaps",
+    "list_specs",
+    "list_tasks",
+    "move_milestone",
+    "query_impl_checkpoints",
+    "query_milestone",
+    "query_roadmap",
+    "query_spec",
+    "query_task",
+    "record_bug",
+    "record_impl_checkpoint",
+    "replace_spec_goals",
+    "requeue_task",
+    "resolve_bug",
+    "restore_context",
+    "review_task_ac",
+    "stop_schedule",
+    "stop_task_loop",
+    "submit_task",
+    "submit_triage",
+    "task_stats",
+    "transition_milestone",
+    "transition_roadmap",
+    "transition_spec",
+    "transition_task",
+    "update_bug",
+    "update_milestone",
+    "update_roadmap",
+    "update_schedule",
+    "update_spec",
+    "update_task",
+];
+
+fn host_emits_mcp_tools(definition: &AgentDefinition) -> bool {
+    let prefix = definition.install.tools.mcp_prefix;
+    definition
+        .install
+        .expert_tool_map
+        .entries
+        .iter()
+        .any(|(_, names)| names.iter().any(|name| name.starts_with(prefix)))
+}
+
 fn mapped_tool_names(definition: &AgentDefinition, tool: &str) -> Result<Vec<String>, RenderError> {
-    match definition
+    if let Some((_, names)) = definition
         .install
         .expert_tool_map
         .entries
         .iter()
         .find(|(raw, _)| *raw == tool)
     {
-        Some((_, names)) => Ok(names.iter().map(|name| (*name).to_string()).collect()),
-        None => Err(RenderError::UnmappedTool(tool.to_string())),
+        return Ok(names.iter().map(|name| (*name).to_string()).collect());
     }
+    if FORGE_MCP_TOOLS.contains(&tool) {
+        return Ok(if host_emits_mcp_tools(definition) {
+            vec![tool_name(definition, tool)]
+        } else {
+            Vec::new()
+        });
+    }
+    Err(RenderError::UnmappedTool(tool.to_string()))
+}
+
+#[must_use]
+pub fn expert_mcp_allowlist(
+    definition: &AgentDefinition,
+    forge_home: &Path,
+    expert_name: &str,
+) -> Option<Vec<String>> {
+    let canonical = crate::assets::EXPERTS
+        .iter()
+        .find(|(name, _)| *name == expert_name)
+        .map(|(_, content)| (*content).to_owned())
+        .or_else(|| crate::capabilities::read_expert(forge_home, expert_name).ok())?;
+    let normalized = canonical.replace("\r\n", "\n");
+    let (fields, _) = parse_expert_frontmatter(&normalized).ok()?;
+    let prefix = definition.install.tools.mcp_prefix;
+    let tools = fields
+        .tools
+        .into_iter()
+        .map(|tool| {
+            tool.strip_prefix(prefix)
+                .or_else(|| tool.strip_prefix("mcp__forge__"))
+                .or_else(|| tool.strip_prefix("mcp_forge_"))
+                .unwrap_or(tool)
+                .to_owned()
+        })
+        .collect();
+    Some(tools)
 }
 
 pub fn render_expert_tools(
@@ -1070,5 +1163,40 @@ developer_instructions = "开发正文。\n"
             ),
             Err(RenderError::MalformedFrontmatter)
         );
+    }
+
+    #[test]
+    fn expert_mcp_allowlist_covers_builtin_and_custom_experts() {
+        let dir =
+            std::env::temp_dir().join(format!("forge-agents-allowlist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let custom_dir = dir.join("capabilities").join("experts");
+        std::fs::create_dir_all(&custom_dir).expect("create custom experts dir");
+        std::fs::write(
+            custom_dir.join("custom-auditor.md"),
+            "---\nname: custom-auditor\ndescription: 自定义审计员\ntools: read, query_spec, mcp__forge__list_tasks\n---\n正文。\n",
+        )
+        .expect("write custom expert");
+
+        let ac_tools = expert_mcp_allowlist(Agent::ClaudeCode.definition(), &dir, "ac-auditor")
+            .expect("ac-auditor should exist");
+        assert!(ac_tools.contains(&"query_spec".to_owned()));
+        assert!(ac_tools.contains(&"forge_resolve_path".to_owned()));
+        assert!(ac_tools.contains(&"submit_task".to_owned()));
+
+        let master_tools =
+            expert_mcp_allowlist(Agent::Antigravity.definition(), &dir, "test-master")
+                .expect("test-master should exist");
+        assert_eq!(master_tools, Vec::<String>::new());
+
+        let custom_tools = expert_mcp_allowlist(Agent::Codex.definition(), &dir, "custom-auditor")
+            .expect("custom expert should be loaded");
+        assert_eq!(custom_tools, vec!["read", "query_spec", "list_tasks"]);
+
+        assert_eq!(
+            expert_mcp_allowlist(Agent::ClaudeCode.definition(), &dir, "non-existent"),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
