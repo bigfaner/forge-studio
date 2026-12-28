@@ -52,4 +52,5 @@ scenario_modules!(
     scope_delete_cascade,
     settings,
     keyboard,
+    design_parity,
 );
