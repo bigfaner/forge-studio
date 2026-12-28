@@ -15,8 +15,11 @@ use std::os::windows::fs::OpenOptionsExt;
 use forge_infra::forge_home::settings::{self, FILE_NAME, StudioSettings};
 use forge_infra::forge_home::zshrc::{self, MARKER, ZshrcError};
 use forge_infra::forge_home::{
-    ForgeCliLevel, FoundLevel, PlaceErrorCode, PlacementState, discover_forge_home, forge_cli_path,
-    forge_cli_sibling, locate_forge_cli, pathext_candidates, place_forge_cli, validate_explicit,
+    ForgeCliLevel, ForgeDbCandidate, FoundLevel, PlaceErrorCode, PlacementState,
+    clear_global_pointer, detect_forge_db_candidates, discover_forge_home, forge_cli_path,
+    forge_cli_sibling, forge_db_path, global_pointer_path, locate_forge_cli, pathext_candidates,
+    place_forge_cli, read_global_pointer, user_default_root, validate_explicit,
+    write_global_pointer,
 };
 use forge_infra::ports::EnvProbe;
 use serde_json::json;
@@ -94,25 +97,25 @@ impl EnvProbe for FakeProbe {
     }
 }
 
-fn build_level1(probe: &mut FakeProbe, home: &Path) -> PathBuf {
-    let root = home.join("candidate-level1");
+fn build_env_forge_home(probe: &mut FakeProbe, home: &Path) -> PathBuf {
+    let root = home.join("candidate-env");
     probe.set_var("FORGE_HOME", &root.to_string_lossy());
     root
 }
 
-fn build_level2(probe: &mut FakeProbe, home: &Path) -> PathBuf {
-    let root = home.join("candidate-level2").join("forge");
-    probe.set_var("DSH_HOME", &home.join("candidate-level2").to_string_lossy());
-    root
+fn build_pointer_root(probe: &FakeProbe, home: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let root = home.join("candidate-pointer");
+    write_global_pointer(probe, &root)?;
+    Ok(root)
 }
 
-fn build_level3(probe: &mut FakeProbe, home: &Path) -> PathBuf {
+fn build_appdata_root(probe: &mut FakeProbe, home: &Path) -> PathBuf {
     let root = home
-        .join("candidate-level3")
+        .join("candidate-appdata")
         .join("dsh-desktop")
         .join("harness")
         .join("forge");
-    probe.set_var("APPDATA", &home.join("candidate-level3").to_string_lossy());
+    probe.set_var("APPDATA", &home.join("candidate-appdata").to_string_lossy());
     root
 }
 
@@ -120,40 +123,80 @@ fn build_level3(probe: &mut FakeProbe, home: &Path) -> PathBuf {
 fn forge_home_env_hit_takes_first_level() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let root = build_level1(&mut probe, tmp.path());
-    probe.mark_db(&root);
+    let env_root = build_env_forge_home(&mut probe, tmp.path());
+    let pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let user_default = user_default_root(&probe);
+    let appdata_root = build_appdata_root(&mut probe, tmp.path());
+    probe.mark_db(&env_root);
+    probe.mark_db(&pointer_root);
+    probe.mark_db(&user_default);
+    probe.mark_db(&appdata_root);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
-    assert_eq!(result.root, root);
+    assert_eq!(result.root, env_root);
     assert_eq!(result.level, FoundLevel::EnvForgeHome);
     assert!(!result.created);
     Ok(())
 }
 
 #[test]
-fn level1_without_db_falls_to_level2() -> Result<(), Box<dyn Error>> {
+fn env_without_db_falls_to_global_pointer() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let level1 = build_level1(&mut probe, tmp.path());
-    let level2 = build_level2(&mut probe, tmp.path());
-    probe.mark_db(&level2);
+    let env_root = build_env_forge_home(&mut probe, tmp.path());
+    let pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let user_default = user_default_root(&probe);
+    probe.mark_db(&pointer_root);
+    probe.mark_db(&user_default);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
-    assert_ne!(result.root, level1, "库文件不在的前一级不得命中");
-    assert_eq!(result.root, level2);
-    assert_eq!(result.level, FoundLevel::EnvDshHome);
+    assert_ne!(result.root, env_root, "库文件不在的前一级不得命中");
+    assert_eq!(result.root, pointer_root);
+    assert_eq!(result.level, FoundLevel::GlobalPointer);
     assert!(!result.created);
     Ok(())
 }
 
 #[test]
-fn level2_without_db_falls_to_appdata_level() -> Result<(), Box<dyn Error>> {
+fn global_pointer_without_db_falls_to_user_default() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let _level1 = build_level1(&mut probe, tmp.path());
-    let _level2 = build_level2(&mut probe, tmp.path());
-    let level3 = build_level3(&mut probe, tmp.path());
-    probe.mark_db(&level3);
+    let _env_root = build_env_forge_home(&mut probe, tmp.path());
+    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let user_default = user_default_root(&probe);
+    let appdata_root = build_appdata_root(&mut probe, tmp.path());
+    probe.mark_db(&user_default);
+    probe.mark_db(&appdata_root);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
-    assert_eq!(result.root, level3);
+    assert_eq!(result.root, user_default);
+    assert_eq!(result.level, FoundLevel::UserDefault);
+    assert!(!result.created);
+    Ok(())
+}
+
+#[test]
+fn user_default_beats_appdata_when_both_exist() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let user_default = user_default_root(&probe);
+    let appdata_root = build_appdata_root(&mut probe, tmp.path());
+    probe.mark_db(&user_default);
+    probe.mark_db(&appdata_root);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
+    assert_eq!(result.root, user_default);
+    assert_eq!(result.level, FoundLevel::UserDefault);
+    assert!(!result.created);
+    Ok(())
+}
+
+#[test]
+fn user_default_without_db_falls_to_appdata_level() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let _env_root = build_env_forge_home(&mut probe, tmp.path());
+    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let appdata_root = build_appdata_root(&mut probe, tmp.path());
+    probe.mark_db(&appdata_root);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
+    assert_eq!(result.root, appdata_root);
     assert_eq!(result.level, FoundLevel::AppData);
     assert!(!result.created);
     Ok(())
@@ -163,9 +206,9 @@ fn level2_without_db_falls_to_appdata_level() -> Result<(), Box<dyn Error>> {
 fn no_level_hits_falls_to_user_default_and_creates() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let _level1 = build_level1(&mut probe, tmp.path());
-    let _level2 = build_level2(&mut probe, tmp.path());
-    let _level3 = build_level3(&mut probe, tmp.path());
+    let _env_root = build_env_forge_home(&mut probe, tmp.path());
+    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let _appdata_root = build_appdata_root(&mut probe, tmp.path());
     let expected = tmp.path().join(".dsh").join("forge");
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
     assert_eq!(result.root, expected);
@@ -180,10 +223,10 @@ fn no_level_hits_falls_to_user_default_and_creates() -> Result<(), Box<dyn Error
 fn missing_env_vars_are_skipped() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let level3 = build_level3(&mut probe, tmp.path());
-    probe.mark_db(&level3);
+    let appdata_root = build_appdata_root(&mut probe, tmp.path());
+    probe.mark_db(&appdata_root);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
-    assert_eq!(result.root, level3);
+    assert_eq!(result.root, appdata_root);
     assert_eq!(result.level, FoundLevel::AppData);
     Ok(())
 }
@@ -192,12 +235,12 @@ fn missing_env_vars_are_skipped() -> Result<(), Box<dyn Error>> {
 fn empty_env_var_is_treated_as_missing() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let level2 = build_level2(&mut probe, tmp.path());
+    let pointer_root = build_pointer_root(&probe, tmp.path())?;
     probe.set_var("FORGE_HOME", "   ");
-    probe.mark_db(&level2);
+    probe.mark_db(&pointer_root);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
-    assert_eq!(result.root, level2);
-    assert_eq!(result.level, FoundLevel::EnvDshHome);
+    assert_eq!(result.root, pointer_root);
+    assert_eq!(result.level, FoundLevel::GlobalPointer);
     Ok(())
 }
 
@@ -205,9 +248,9 @@ fn empty_env_var_is_treated_as_missing() -> Result<(), Box<dyn Error>> {
 fn create_dir_failure_returns_error_with_reason() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let _level1 = build_level1(&mut probe, tmp.path());
-    let _level2 = build_level2(&mut probe, tmp.path());
-    let _level3 = build_level3(&mut probe, tmp.path());
+    let _env_root = build_env_forge_home(&mut probe, tmp.path());
+    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let _appdata_root = build_appdata_root(&mut probe, tmp.path());
     fs::create_dir_all(tmp.path().join(".dsh").join("forge").join("db"))?;
     fs::write(
         tmp.path()
@@ -223,6 +266,136 @@ fn create_dir_failure_returns_error_with_reason() -> Result<(), Box<dyn Error>> 
         io::ErrorKind::AlreadyExists,
         "失败原因应为建目录撞上占位文件，而非折叠成布尔：{error}"
     );
+    Ok(())
+}
+
+#[test]
+fn global_pointer_read_write_clear_roundtrip() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let probe = FakeProbe::with_home(tmp.path());
+    let pointer = global_pointer_path(&probe);
+    assert_eq!(pointer, tmp.path().join(".dsh").join("forge-home"));
+    assert_eq!(read_global_pointer(&probe)?, None);
+
+    let first = tmp.path().join("first-root");
+    write_global_pointer(&probe, &first)?;
+    assert_eq!(read_global_pointer(&probe)?, Some(first));
+    assert_eq!(
+        dir_entries(&tmp.path().join(".dsh"))?,
+        vec!["forge-home".to_owned()],
+        "原子写入后不得残留临时文件"
+    );
+
+    let second = tmp.path().join("second-root");
+    write_global_pointer(&probe, &second)?;
+    assert_eq!(read_global_pointer(&probe)?, Some(second));
+
+    let err = write_global_pointer(&probe, Path::new("relative/root"))
+        .expect_err("相对路径不得写入全局根指针");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+    fs::write(&pointer, "   \n")?;
+    assert_eq!(read_global_pointer(&probe)?, None);
+
+    fs::write(&pointer, "relative/root\n")?;
+    assert_eq!(read_global_pointer(&probe)?, None);
+
+    clear_global_pointer(&probe)?;
+    assert!(!pointer.exists());
+    clear_global_pointer(&probe)?;
+    Ok(())
+}
+
+#[test]
+fn detect_forge_db_candidates_lists_all_existing_in_priority_order() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let env_root = build_env_forge_home(&mut probe, tmp.path());
+    let pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let user_default = user_default_root(&probe);
+    let appdata_root = build_appdata_root(&mut probe, tmp.path());
+    probe.mark_db(&env_root);
+    probe.mark_db(&pointer_root);
+    probe.mark_db(&user_default);
+    probe.mark_db(&appdata_root);
+
+    let candidates = detect_forge_db_candidates(&probe);
+    assert_eq!(
+        candidates,
+        vec![
+            ForgeDbCandidate {
+                db_path: forge_db_path(&env_root),
+                root: env_root,
+                level: FoundLevel::EnvForgeHome,
+            },
+            ForgeDbCandidate {
+                db_path: forge_db_path(&pointer_root),
+                root: pointer_root,
+                level: FoundLevel::GlobalPointer,
+            },
+            ForgeDbCandidate {
+                db_path: forge_db_path(&user_default),
+                root: user_default,
+                level: FoundLevel::UserDefault,
+            },
+            ForgeDbCandidate {
+                db_path: forge_db_path(&appdata_root),
+                root: appdata_root,
+                level: FoundLevel::AppData,
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn detect_forge_db_candidates_deduplicates_same_db_path() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let user_default = user_default_root(&probe);
+    let appdata_root = build_appdata_root(&mut probe, tmp.path());
+    write_global_pointer(&probe, &user_default)?;
+    probe.mark_db(&user_default);
+
+    let single = detect_forge_db_candidates(&probe);
+    assert_eq!(
+        single,
+        vec![ForgeDbCandidate {
+            db_path: forge_db_path(&user_default),
+            root: user_default.clone(),
+            level: FoundLevel::GlobalPointer,
+        }]
+    );
+
+    write_global_pointer(&probe, &appdata_root)?;
+    probe.mark_db(&appdata_root);
+    let both = detect_forge_db_candidates(&probe);
+    assert_eq!(
+        both,
+        vec![
+            ForgeDbCandidate {
+                db_path: forge_db_path(&appdata_root),
+                root: appdata_root,
+                level: FoundLevel::GlobalPointer,
+            },
+            ForgeDbCandidate {
+                db_path: forge_db_path(&user_default),
+                root: user_default,
+                level: FoundLevel::UserDefault,
+            },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn detect_forge_db_candidates_empty_when_no_db_exists() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let _env_root = build_env_forge_home(&mut probe, tmp.path());
+    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let _appdata_root = build_appdata_root(&mut probe, tmp.path());
+    assert_eq!(detect_forge_db_candidates(&probe), Vec::new());
     Ok(())
 }
 
