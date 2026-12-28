@@ -186,6 +186,10 @@ fn build_fixture(project_key: &str) {
             .expect("流转夹具 spec 至待验收");
     }
     let bugs = BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(WallClock));
+    record_overview_open_bug(&bugs, project_key);
+}
+
+fn record_overview_open_bug(bugs: &BugService, project_key: &str) {
     bugs.record_bug(
         &RecordBugInput {
             project_key: project_key.to_owned(),

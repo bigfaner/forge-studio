@@ -1025,6 +1025,13 @@ fn no_cli_banner_scenario() -> Scenario {
             );
         })),
         Step::Snapshot("placeholder"),
+    ]);
+    steps.extend(no_cli_settings_landing_steps());
+    scenario("integration-no-cli-banner", steps)
+}
+
+fn no_cli_settings_landing_steps() -> Vec<Step> {
+    let mut steps = vec![
         click("去设置", id("integration-go-settings")),
         settle_when("落到设置页首屏", |studio, window, _| {
             studio.current_page() == PageId::Settings
@@ -1040,7 +1047,6 @@ fn no_cli_banner_scenario() -> Scenario {
             let page = page_of(studio, PageId::Settings)
                 .downcast::<forge_ui::pages::settings::SettingsPage>()
                 .unwrap_or_else(|_| panic!("落地页应为设置页"));
-            // 设置页文本未注册 test_text：生效路径读页面状态，画面以截图取证。
             assert_eq!(
                 page.read(cx).effective_path_label(),
                 "当前生效：未找到",
@@ -1056,16 +1062,16 @@ fn no_cli_banner_scenario() -> Scenario {
             );
         })),
         Step::Snapshot("landed-settings"),
-    ]);
+    ];
     steps.extend(click_sidebar(PageId::Integration));
-    steps.extend([settle_when(
+    steps.push(settle_when(
         "回集成页横幅仍在",
         |studio, window, _| {
             studio.current_page() == PageId::Integration
                 && visible(window, "integration-no-forge-cli")
         },
-    )]);
-    scenario("integration-no-cli-banner", steps)
+    ));
+    steps
 }
 
 /// ⑦：MCP 登记内容过期时用户级格「待更新」琥珀 + 「更新」。
