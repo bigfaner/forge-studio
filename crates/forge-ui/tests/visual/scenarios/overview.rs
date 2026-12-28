@@ -10,6 +10,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use forge_dispatch::DispatchService;
 use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
+use forge_dispatch::escalations::{BRANCH_CHECK_KIND, EscalationOpenInput, open_escalation};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::studio_read::{
     AttemptPage, AttemptPageInput, BugIdInput, BugListPage, BugStats, BugStatsInput,
@@ -33,7 +34,9 @@ use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionS
 use forge_task::add::{AddTaskInput, add_task};
 use forge_task::add::{BatchAddTaskItem, BatchAddTasksInput, batch_add_tasks};
 use forge_task::audit::AuditActor;
+use forge_task::claim::{ClaimInput, claim};
 use forge_task::machines::TaskStatus;
+use forge_task::submit::{SubmitInput, SubmitResult, submit};
 use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::Studio;
 use forge_ui::catalog;
@@ -77,6 +80,8 @@ const DEC_SPEC_TITLE: &str = "走查裁决规格";
 const DEC_BLOCKED_SLUG: &str = "ov-dec";
 const DEC_BLOCKED_LOCAL: &str = "ov-dec-blocked";
 const DEC_BLOCKED_TITLE: &str = "走查受阻任务";
+const DEC_ROLLBACK_LOCAL: &str = "ov-dec-rollback";
+const DEC_ROLLBACK_TITLE: &str = "走查回滚失败任务";
 
 struct WallClock;
 impl Clock for WallClock {
@@ -209,22 +214,7 @@ fn record_overview_open_bug(bugs: &BugService, project_key: &str) {
     .expect("记开放 bug");
 }
 
-/// 待裁决夹具：追加一份带正文的待验收 spec（chip 文档在场）与一个受阻任务
-/// （全部经生产写径，与概览 KPI 夹具同库叠加；批内幂等同 build_fixture）。
-fn build_decision_fixture(project_key: &str) {
-    let home = catalog::forge_home();
-    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
-    let specs = SpecService::from_shared(Arc::clone(&conn));
-    if specs
-        .find_spec(project_key, DEC_SPEC_SLUG)
-        .expect("查走查裁决 spec 失败")
-        .is_some()
-    {
-        return;
-    }
-    let writer = FsDocWriter {
-        project_root: home.join("project"),
-    };
+fn seed_decision_spec(specs: &SpecService, writer: &FsDocWriter, project_key: &str) {
     specs
         .create_spec(
             &CreateSpecInput {
@@ -241,7 +231,7 @@ fn build_decision_fixture(project_key: &str) {
                 doc_content: Some("# 走查裁决文档\n\n裁决正文段落。\n".to_owned()),
                 milestone_id: None,
             },
-            &writer,
+            writer,
             WallClock.now(),
         )
         .expect("建走查裁决 spec");
@@ -260,49 +250,164 @@ fn build_decision_fixture(project_key: &str) {
                     note: None,
                     actor: TransitionActor::PluginTool,
                 },
-                &writer,
+                writer,
                 WallClock.now(),
             )
             .expect("流转走查裁决 spec 至待验收");
     }
+}
+
+fn seed_blocked_decision_task(home: &Path, project_key: &str) {
+    let conn = forge_compose::open_forge_db(home, &WallClock).expect("临时库打开失败");
+    let guard = conn.lock().expect("连接锁");
+    let added = batch_add_tasks(
+        &guard,
+        &WallClock,
+        &BatchAddTasksInput {
+            project_key,
+            slug: DEC_BLOCKED_SLUG,
+            spec_tiers: None,
+            tasks: &[BatchAddTaskItem {
+                local_id: DEC_BLOCKED_LOCAL,
+                title: DEC_BLOCKED_TITLE,
+                brief: None,
+                acceptance_criteria_json: Some(r#"["走查受阻任务判据"]"#),
+                priority: None,
+                tiers_json: Some(r#"["internal-api"]"#),
+                scope_json: None,
+                context_json: None,
+                depends_on: &[],
+                before: &[],
+            }],
+        },
+    )
+    .expect("建走查受阻任务");
+    let blocked_id = added[0].task_id.clone();
+    transition_human(
+        &guard,
+        &WallClock,
+        &TransitionInput {
+            project_key,
+            task_id: &blocked_id,
+            to_status: TaskStatus::Blocked,
+            reason: "走查受阻：待裁决卡样例",
+        },
+        AuditActor::Core,
+    )
+    .expect("流转走查受阻任务");
+    open_escalation(
+        &guard,
+        &WallClock,
+        &EscalationOpenInput {
+            project_key,
+            slug: DEC_BLOCKED_SLUG,
+            kind: "triage_over_limit",
+            task_id: &blocked_id,
+            local_id: DEC_BLOCKED_LOCAL,
+            detail: "走查受阻：处置超限待裁决",
+            session_id: None,
+        },
+    )
+    .expect("登记走查受阻待裁决");
+}
+
+fn seed_rollback_decision_task(home: &Path, project_key: &str) {
+    let conn = forge_compose::open_forge_db(home, &WallClock).expect("临时库打开失败");
+    let mut guard = conn.lock().expect("连接锁");
+    let added = batch_add_tasks(
+        &guard,
+        &WallClock,
+        &BatchAddTasksInput {
+            project_key,
+            slug: DEC_BLOCKED_SLUG,
+            spec_tiers: None,
+            tasks: &[BatchAddTaskItem {
+                local_id: DEC_ROLLBACK_LOCAL,
+                title: DEC_ROLLBACK_TITLE,
+                brief: None,
+                acceptance_criteria_json: Some(r#"["走查回滚失败任务判据"]"#),
+                priority: None,
+                tiers_json: Some(r#"["chore"]"#),
+                scope_json: None,
+                context_json: None,
+                depends_on: &[],
+                before: &[],
+            }],
+        },
+    )
+    .expect("建走查回滚失败任务");
+    let rollback_id = added[0].task_id.clone();
+    claim(
+        &mut guard,
+        &WallClock,
+        &ClaimInput {
+            project_key,
+            slug: DEC_BLOCKED_SLUG,
+            local_id: Some(DEC_ROLLBACK_LOCAL),
+            session_id: "walkthrough:ov-dec-rollback",
+            predicate: None,
+        },
+    )
+    .expect("领取走查回滚失败任务");
+    submit(
+        &mut guard,
+        &WallClock,
+        &SubmitInput {
+            project_key,
+            slug: DEC_BLOCKED_SLUG,
+            local_id: DEC_ROLLBACK_LOCAL,
+            result: SubmitResult::Success,
+            summary: Some("走查已完成待回滚"),
+            blocked: None,
+            ac_results_json: Some(r#"[{"criterion":"走查回滚失败任务判据","met":true}]"#),
+            commit_hash: None,
+            files: None,
+            file_groups: None,
+            gates: None,
+            evidence: None,
+            evidence_debt: None,
+            checkout_root: None,
+            session_id: Some("walkthrough:ov-dec-rollback"),
+            key_decisions: &[],
+            notes: None,
+        },
+    )
+    .expect("结算走查回滚失败任务为已完成");
+    open_escalation(
+        &guard,
+        &WallClock,
+        &EscalationOpenInput {
+            project_key,
+            slug: DEC_BLOCKED_SLUG,
+            kind: BRANCH_CHECK_KIND,
+            task_id: &rollback_id,
+            local_id: DEC_ROLLBACK_LOCAL,
+            detail: "走查回滚失败：提交分支校验回滚失败",
+            session_id: None,
+        },
+    )
+    .expect("登记走查回滚失败待裁决");
+}
+
+fn build_decision_fixture(project_key: &str) {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    if specs
+        .find_spec(project_key, DEC_SPEC_SLUG)
+        .expect("查走查裁决 spec 失败")
+        .is_some()
     {
-        let guard = conn.lock().expect("连接锁");
-        let added = batch_add_tasks(
-            &guard,
-            &WallClock,
-            &BatchAddTasksInput {
-                project_key,
-                slug: DEC_BLOCKED_SLUG,
-                spec_tiers: None,
-                tasks: &[BatchAddTaskItem {
-                    local_id: DEC_BLOCKED_LOCAL,
-                    title: DEC_BLOCKED_TITLE,
-                    brief: None,
-                    acceptance_criteria_json: Some(r#"["走查受阻任务判据"]"#),
-                    priority: None,
-                    tiers_json: Some(r#"["internal-api"]"#),
-                    scope_json: None,
-                    context_json: None,
-                    depends_on: &[],
-                    before: &[],
-                }],
-            },
-        )
-        .expect("建走查受阻任务");
-        let task_id = added.first().expect("建卡回执缺任务").task_id.clone();
-        transition_human(
-            &guard,
-            &WallClock,
-            &TransitionInput {
-                project_key,
-                task_id: &task_id,
-                to_status: TaskStatus::Blocked,
-                reason: "走查受阻：待裁决卡样例",
-            },
-            AuditActor::Core,
-        )
-        .expect("流转走查受阻任务");
+        return;
     }
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    seed_decision_spec(&specs, &writer, project_key);
+    drop(specs);
+    drop(conn);
+    seed_blocked_decision_task(&home, project_key);
+    seed_rollback_decision_task(&home, project_key);
 }
 
 /// 内核行集同源核对：与页面同一聚合读面（KernelDecisions）读待裁决行。
@@ -454,8 +559,8 @@ fn expect_rows_match_kernel() -> Expect {
             "页面待裁决行数应与内核 pending_decisions 行集同源"
         );
         assert!(
-            rows.len() >= 2,
-            "夹具应至少产出待验收行与受阻行，实际 {} 行",
+            rows.len() >= 3,
+            "夹具应至少产出待验收行、受阻异常行与回滚失败行，实际 {} 行",
             rows.len()
         );
         for row in &kernel {
@@ -478,6 +583,7 @@ fn expect_rows_match_kernel() -> Expect {
                 "{describe} 应有布局尺寸，实测 {:?}",
                 button.bounds()
             );
+            button
         };
         let spec_key = decision_row_key(DEC_SPEC_TITLE);
         expect_button_visible(window, "dec-reject", &spec_key, "待验收行动作「打回」按钮");
@@ -494,17 +600,45 @@ fn expect_rows_match_kernel() -> Expect {
             "待验收行动作「核对 AC」按钮",
         );
         let blocked_key = decision_row_key(DEC_BLOCKED_TITLE);
-        expect_button_visible(
+        let blocked_fix = expect_button_visible(
             window,
             "dec-fix",
             &blocked_key,
-            "受阻行动作「批准派生修复卡」按钮",
+            "受阻行动作「手动派生修复卡」按钮",
         );
-        expect_button_visible(
+        assert_eq!(
+            blocked_fix.label(),
+            Some("手动派生修复卡"),
+            "受阻异常行主按钮文案应为「手动派生修复卡」"
+        );
+        let blocked_interrupt = expect_button_visible(
             window,
             "dec-interrupt",
             &blocked_key,
             "受阻行动作「转中断」按钮",
+        );
+        assert_eq!(
+            blocked_interrupt.label(),
+            Some("转中断"),
+            "受阻异常行次按钮文案应为「转中断」"
+        );
+        let rollback_key = decision_row_key(DEC_ROLLBACK_TITLE);
+        assert!(
+            window
+                .try_find(named(format!("dec-fix-{rollback_key}")))
+                .is_none(),
+            "回滚失败行不得渲染派生修复卡按钮"
+        );
+        let rollback_interrupt = expect_button_visible(
+            window,
+            "dec-interrupt",
+            &rollback_key,
+            "回滚失败行动作「转中断」按钮",
+        );
+        assert_eq!(
+            rollback_interrupt.label(),
+            Some("转中断"),
+            "回滚失败行按钮文案应为「转中断」"
         );
     })
 }
@@ -676,6 +810,7 @@ fn kpi_scenario() -> Scenario {
 fn decisions_scenario() -> Scenario {
     let dec_key: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(None));
     let blocked_key: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let rollback_key: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(None));
     Scenario {
         ignored: false,
         name: "overview-decisions",
@@ -686,6 +821,7 @@ fn decisions_scenario() -> Scenario {
                 action: Box::new({
                     let dec_key = std::rc::Rc::clone(&dec_key);
                     let blocked_key = std::rc::Rc::clone(&blocked_key);
+                    let rollback_key = std::rc::Rc::clone(&rollback_key);
                     move |_, _, _| {
                         build_decision_fixture(PROJECT_KEY);
                         dec_key
@@ -694,6 +830,9 @@ fn decisions_scenario() -> Scenario {
                         blocked_key
                             .borrow_mut()
                             .replace(decision_row_key(DEC_BLOCKED_TITLE));
+                        rollback_key
+                            .borrow_mut()
+                            .replace(decision_row_key(DEC_ROLLBACK_TITLE));
                     }
                 }),
             },
@@ -789,27 +928,95 @@ fn decisions_scenario() -> Scenario {
                 window.try_find(eid("notification")).is_some()
             }),
             settle_row_gone(std::rc::Rc::clone(&dec_key)),
+            Step::ExpectState(Box::new({
+                let blocked_key = std::rc::Rc::clone(&blocked_key);
+                let rollback_key = std::rc::Rc::clone(&rollback_key);
+                move |studio, window, cx| {
+                    let view = page_of(studio, PageId::Overview);
+                    let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
+                    let rows: Vec<DecisionItem> = page.read(cx).decisions().to_vec();
+                    assert!(
+                        !rows.iter().any(|row| row.title == DEC_SPEC_TITLE),
+                        "验收通过后该裁决行应退场，实际 {rows:?}"
+                    );
+                    let blocked = key_of(&blocked_key);
+                    assert!(
+                        rows.iter().any(|row| row.key == blocked),
+                        "受阻行应在验收后保留"
+                    );
+                    assert!(
+                        window
+                            .try_find(named(format!("ov-dec-row-{blocked}")))
+                            .is_some(),
+                        "受阻行元素应在场"
+                    );
+                    let rollback = key_of(&rollback_key);
+                    assert!(
+                        rows.iter().any(|row| row.key == rollback),
+                        "回滚失败行应在验收后保留"
+                    );
+                    assert!(
+                        window
+                            .try_find(named(format!("ov-dec-row-{rollback}")))
+                            .is_some(),
+                        "回滚失败行元素应在场"
+                    );
+                }
+            })),
+            Step::Snapshot("overview-decisions-accepted"),
+            runtime_click("受阻行点击「手动派生修复卡」", {
+                let blocked_key = std::rc::Rc::clone(&blocked_key);
+                move || anchor(format!("dec-fix-{}", key_of(&blocked_key)))
+            }),
+            settle_row_gone(std::rc::Rc::clone(&blocked_key)),
+            Step::ExpectState(Box::new({
+                let blocked_key = std::rc::Rc::clone(&blocked_key);
+                let rollback_key = std::rc::Rc::clone(&rollback_key);
+                move |studio, window, cx| {
+                    let view = page_of(studio, PageId::Overview);
+                    let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
+                    let rows: Vec<DecisionItem> = page.read(cx).decisions().to_vec();
+                    let blocked = key_of(&blocked_key);
+                    assert!(
+                        !rows.iter().any(|row| row.key == blocked),
+                        "点击手动派生修复卡后受阻行应退场，实际 {rows:?}"
+                    );
+                    assert!(
+                        window
+                            .try_find(named(format!("ov-dec-row-{blocked}")))
+                            .is_none(),
+                        "点击手动派生修复卡后受阻行元素应移除"
+                    );
+                    let rollback = key_of(&rollback_key);
+                    assert!(
+                        rows.iter().any(|row| row.key == rollback),
+                        "回滚失败行应在受阻行派生后保留"
+                    );
+                }
+            })),
+            Step::Snapshot("overview-decisions-blocked-derived"),
+            runtime_click("回滚失败行点击「转中断」", {
+                let rollback_key = std::rc::Rc::clone(&rollback_key);
+                move || anchor(format!("dec-interrupt-{}", key_of(&rollback_key)))
+            }),
+            settle_row_gone(std::rc::Rc::clone(&rollback_key)),
             Step::ExpectState(Box::new(move |studio, window, cx| {
                 let view = page_of(studio, PageId::Overview);
                 let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                 let rows: Vec<DecisionItem> = page.read(cx).decisions().to_vec();
+                let rollback = key_of(&rollback_key);
                 assert!(
-                    !rows.iter().any(|row| row.title == DEC_SPEC_TITLE),
-                    "验收通过后该裁决行应退场，实际 {rows:?}"
-                );
-                let blocked = key_of(&blocked_key);
-                assert!(
-                    rows.iter().any(|row| row.key == blocked),
-                    "受阻行应在验收后保留"
+                    !rows.iter().any(|row| row.key == rollback),
+                    "点击转中断后回滚失败行应退场，实际 {rows:?}"
                 );
                 assert!(
                     window
-                        .try_find(named(format!("ov-dec-row-{blocked}")))
-                        .is_some(),
-                    "受阻行元素应在场"
+                        .try_find(named(format!("ov-dec-row-{rollback}")))
+                        .is_none(),
+                    "点击转中断后回滚失败行元素应移除"
                 );
             })),
-            Step::Snapshot("overview-decisions-accepted"),
+            Step::Snapshot("overview-decisions-rollback-interrupted"),
         ],
     }
 }
@@ -1763,7 +1970,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
 /// 项目切换入口到达："" 公共桶在全量跑里被前序场景累积，精确等值会假红。
 /// 壳徽标是跨项目聚合（全量跑含 shell-badge 等前序夹具），只作下限 + 聚合
 /// 不变式；其余计数对独立项目逐面精确。
-const CONSISTENCY_PENDING: u64 = 3;
+const CONSISTENCY_PENDING: u64 = 4;
 const CONSISTENCY_ACCEPTANCE: u64 = 2;
 const CONSISTENCY_OPEN_BUGS: u64 = 1;
 const COUNT_PROJECT_KEY: &str = "walk-ov-count";
