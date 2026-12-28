@@ -52,6 +52,10 @@ use forge_dispatch::studio_read::ReadError;
 use forge_infra::forge_home::{PlaceError, forge_cli_sibling, place_forge_cli};
 use forge_infra::ports::SystemClock;
 
+pub mod command_palette;
+pub mod nav_history;
+pub mod shortcuts;
+
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.;
