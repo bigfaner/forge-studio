@@ -151,6 +151,7 @@ const GRILLING: &str = SKILLS[0].1;
 const EXPERT_NAMES: &[&str] = &[
     "architect",
     "design-reviewer",
+    "code-reviewer",
     "formal-verifier",
     "ui-designer",
     "test-master",

@@ -138,6 +138,7 @@ fn run_ok(
 const EXPERT_NAMES: &[&str] = &[
     "architect",
     "design-reviewer",
+    "code-reviewer",
     "formal-verifier",
     "ui-designer",
     "test-master",
