@@ -6,11 +6,16 @@ use std::rc::Rc;
 use std::cell::RefCell;
 
 use forge_infra::forge_home::settings::{self, StudioSettings};
+use forge_infra::forge_home::{
+    clear_global_pointer, forge_db_path, global_pointer_path, read_global_pointer,
+    user_default_root,
+};
+use forge_infra::ports::EnvProbe;
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::pages::PageId;
 use forge_ui::pages::settings::SettingsPage;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Size, Window, px, size};
 
@@ -32,6 +37,11 @@ const MISSING_PATH_KEYS: &str = "/ n o n e x i s t e n t - w a l k / f o r g e -
 
 const CLI_KEY_ID: &str = "kv-key-Forge CLI 可执行文件路径";
 const ENV_KEY_ID: &str = "kv-key-共享库路径";
+const FORGE_HOME_ACTIVE_ID: &str = "settings-forge-home-active";
+const FORGE_HOME_SAVE_ID: &str = "settings-forge-home-save";
+const FORGE_HOME_STATUS_ID: &str = "settings-forge-home-status";
+const FORGE_HOME_CONFLICT_ID: &str = "settings-forge-home-conflict";
+const FORGE_DB_PATH_ID: &str = "settings-forge-db-path";
 
 
 fn settings_state(studio: &Studio) -> gpui_kit::Entity<SettingsPage> {
@@ -443,8 +453,194 @@ mod macos {
     }
 }
 
+struct WalkHomeProbe(PathBuf);
+
+impl WalkHomeProbe {
+    fn current() -> Self {
+        Self(catalog::forge_home())
+    }
+}
+
+impl EnvProbe for WalkHomeProbe {
+    fn env_var(&self, name: &str) -> Option<String> {
+        match name {
+            "FORGE_HOME" | "HOME" | "USERPROFILE" => Some(self.0.display().to_string()),
+            _ => None,
+        }
+    }
+
+    fn path_exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn cwd(&self) -> PathBuf {
+        self.0.clone()
+    }
+}
+
+fn expect_forge_home_conflict(
+    studio: &Studio,
+    window: &Window,
+    cx: &App,
+    secondary_root: &Path,
+) {
+    let page = settings_state(studio).read(cx);
+    let active_root = catalog::forge_home();
+    let active_db = forge_db_path(&active_root);
+    let secondary_db = forge_db_path(secondary_root);
+    assert_eq!(page.active_forge_home(), active_root.as_path());
+    assert_eq!(page.active_db_path(), active_db);
+    assert!(
+        page.forge_db_candidates().len() >= 2,
+        "多库共存时应探测到至少两个 forge.db 候选"
+    );
+    let warning = page
+        .forge_home_conflict_warning()
+        .expect("多库共存时应显式提示冲突告警");
+    assert!(
+        warning.contains(&active_db.display().to_string()),
+        "冲突告警应包含当前所读库路径：{warning}"
+    );
+    assert!(
+        warning.contains(&secondary_db.display().to_string()),
+        "冲突告警应包含冲突候选库路径：{warning}"
+    );
+    assert!(visible(window, FORGE_HOME_ACTIVE_ID));
+    assert!(visible(window, FORGE_DB_PATH_ID));
+    assert!(visible(window, FORGE_HOME_CONFLICT_ID));
+    assert!(
+        bounds_of(window, FORGE_HOME_CONFLICT_ID).origin.y
+            < bounds_of(window, FORGE_HOME_ACTIVE_ID).origin.y,
+        "多库冲突告警应位于当前数据目录行之上"
+    );
+    assert_eq!(page.forge_home_input_value(cx), "");
+    assert!(page.forge_home_error().is_none() && page.forge_home_save_enabled());
+}
+
+fn expect_forge_home_switched(studio: &Studio, window: &Window, cx: &App, target: &Path) {
+    let probe = WalkHomeProbe::current();
+    let page = settings_state(studio).read(cx);
+    assert_eq!(
+        read_global_pointer(&probe).expect("读取全局根指针"),
+        Some(target.to_path_buf())
+    );
+    assert!(global_pointer_path(&probe).exists());
+    assert_eq!(page.forge_home_input_value(cx), target.display().to_string());
+    assert!(page.forge_home_error().is_none());
+    assert!(visible(window, FORGE_HOME_STATUS_ID));
+    let warning = page
+        .forge_home_conflict_warning()
+        .expect("切换后多库共存仍应保留冲突告警");
+    assert!(
+        warning.contains(&page.active_db_path().display().to_string()),
+        "切换后冲突告警仍应指明当前所读库路径：{warning}"
+    );
+}
+
+fn forge_home_conflict_and_switch_scenario() -> Scenario {
+    let secondary_root = Rc::new(RefCell::new(None::<PathBuf>));
+    let target_root = Rc::new(RefCell::new(None::<PathBuf>));
+    let secondary_seed = Rc::clone(&secondary_root);
+    let secondary_expect = Rc::clone(&secondary_root);
+    let secondary_cleanup = Rc::clone(&secondary_root);
+    let target_seed = Rc::clone(&target_root);
+    let target_input = Rc::clone(&target_root);
+    let target_settle = Rc::clone(&target_root);
+    let target_expect = Rc::clone(&target_root);
+
+    let mut steps = viewport_steps();
+    steps.push(Step::Act {
+        describe: "隔离预置第二候选 forge.db 并清空全局根指针",
+        action: Box::new(move |_, _, _| {
+            let probe = WalkHomeProbe::current();
+            clear_global_pointer(&probe).expect("清理全局根指针");
+            let secondary = user_default_root(&probe);
+            let secondary_db = forge_db_path(&secondary);
+            std::fs::create_dir_all(secondary_db.parent().expect("模拟第二库目录"))
+                .expect("创建模拟第二库目录");
+            std::fs::write(&secondary_db, b"").expect("写入模拟第二库占位文件");
+            *secondary_seed.borrow_mut() = Some(secondary);
+            *target_seed.borrow_mut() = Some(catalog::forge_home().join("switched-forge-home"));
+        }),
+    });
+    steps.extend(open_settings_from_sidebar());
+    steps.push(settle_when(
+        "forge_home 快照与多库冲突告警就绪",
+        |studio, window, cx| {
+            let page = settings_state(studio).read(cx);
+            page.forge_home_ready()
+                && visible(window, FORGE_HOME_ACTIVE_ID)
+                && visible(window, FORGE_HOME_CONFLICT_ID)
+                && visible(window, FORGE_HOME_SAVE_ID)
+        },
+    ));
+    steps.push(Step::ExpectState(Box::new(move |studio, window, cx| {
+        let secondary = secondary_expect.borrow().clone().expect("预置第二候选目录");
+        expect_forge_home_conflict(studio, window, cx, &secondary);
+    })));
+    steps.push(Step::Snapshot("conflict"));
+    steps.push(Step::Act {
+        describe: "输入目标绝对路径以切换 forge_home",
+        action: Box::new(move |studio, window, cx| {
+            let target = target_input
+                .borrow()
+                .as_ref()
+                .expect("目标切换路径")
+                .display()
+                .to_string();
+            let page = settings_state(studio.read(cx));
+            page.update(cx, |page, cx| {
+                page.set_forge_home_input(&target, window, cx);
+            });
+        }),
+    });
+    steps.push(click("点击保存全局根指针", id(FORGE_HOME_SAVE_ID)));
+    steps.push(settle_when("全局根指针写入落盘", move |studio, _, cx| {
+        let Some(target) = target_settle.borrow().clone() else {
+            return false;
+        };
+        let probe = WalkHomeProbe::current();
+        let page = settings_state(studio).read(cx);
+        page.forge_home_save_enabled()
+            && page.forge_home_input_value(cx) == target.display().to_string()
+            && read_global_pointer(&probe).ok().flatten().as_deref() == Some(target.as_path())
+    }));
+    steps.push(Step::ExpectState(Box::new(move |studio, window, cx| {
+        let target = target_expect.borrow().clone().expect("目标切换路径");
+        expect_forge_home_switched(studio, window, cx, &target);
+    })));
+    steps.push(Step::Snapshot("switched"));
+    steps.push(Step::Act {
+        describe: "切换暗色主题取证",
+        action: Box::new(|_, _, cx| Theme::change(ThemeMode::Dark, None, cx)),
+    });
+    steps.push(settle_when("暗色主题生效", |_, _, cx| {
+        cx.theme().mode.is_dark()
+    }));
+    steps.push(Step::Snapshot("switched-dark"));
+    steps.push(Step::Act {
+        describe: "恢复亮色主题并清理隔离模拟文件",
+        action: Box::new(move |_, _, cx| {
+            Theme::change(ThemeMode::Light, None, cx);
+            let probe = WalkHomeProbe::current();
+            let _ = clear_global_pointer(&probe);
+            if let Some(secondary) = secondary_cleanup.borrow().as_ref() {
+                let _ = std::fs::remove_file(forge_db_path(secondary));
+            }
+        }),
+    });
+    steps.push(settle_when("亮色主题恢复", |_, _, cx| {
+        !cx.theme().mode.is_dark()
+    }));
+    scenario("settings-forge-home-conflict-and-switch", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    let mut all = vec![default_scenario(), missing_path_scenario()];
+    let mut all = vec![
+        default_scenario(),
+        missing_path_scenario(),
+        forge_home_conflict_and_switch_scenario(),
+    ];
     #[cfg(target_os = "macos")]
     all.push(macos::toggle_scenario());
     all
