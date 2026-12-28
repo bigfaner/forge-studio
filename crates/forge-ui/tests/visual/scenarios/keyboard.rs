@@ -25,7 +25,8 @@ use forge_ui::shell::shortcuts::Action;
 use forge_ui::shell::secondary_keystroke_source;
 use forge_ui::shell::command_palette::keystroke_source;
 use forge_ui::skills_page::{SkillView, SkillsPage};
-use gpui_kit::component::IndexPath;
+use gpui_kit::component::theme::Theme;
+use gpui_kit::component::{ActiveTheme as _, IndexPath, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
 use forge_ui::Studio;
 use gpui_kit::{App, ElementId, Point, SharedString, Size, Window, px};
@@ -303,6 +304,23 @@ fn command_palette_scenario() -> Scenario {
         studio.palette_open() && window.try_find(IndexPath::new(0)).is_some()
     }));
     steps.push(Step::Snapshot("command-palette-open"));
+    steps.extend([
+        Step::Act {
+            describe: "切暗主题",
+            action: Box::new(|_, _, cx| Theme::change(ThemeMode::Dark, None, cx)),
+        },
+        settle_when("暗主题生效", |_, _, cx| cx.theme().mode.is_dark()),
+        Step::ExpectState(expect_palette(["切换到 Palette Alpha", "Palette Beta"])),
+        Step::Snapshot("command-palette-open-dark"),
+        Step::Act {
+            describe: "恢复 Studio Light",
+            action: Box::new(|_, _, cx| {
+                Theme::change(ThemeMode::Light, None, cx);
+                forge_ui::apply_studio_theme(cx);
+            }),
+        },
+        settle_when("亮主题恢复", |_, _, cx| !cx.theme().mode.is_dark()),
+    ]);
     steps.push(Step::Keystrokes { text: "escape" });
     steps.push(settle_when("Esc 关闭面板", |studio, window, _| {
         !studio.palette_open() && window.try_find(ElementId::from("command")).is_none()
