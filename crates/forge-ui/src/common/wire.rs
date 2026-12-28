@@ -650,6 +650,9 @@ impl TreeRailState {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        // 键盘 ↑ / ↓ 只改树自身的选中索引，不回流 `selected`；重建前先以树当前选中覆盖，
+        // 否则 `set_items` 清空选中后会弹回上一次点击 / 回填的行。
+        self.selected = self.render_selection(cx);
         let filtering = !self.filter_query.trim().is_empty();
         let (filtered_model, auto_expanded) = filter_tree_model(&self.model, &self.filter_query);
         let effective_expanded: HashSet<String> = if filtering {
@@ -2429,6 +2432,70 @@ mod tests {
             }],
             ..TreeRailModel::default()
         }
+    }
+
+    #[gpui_kit::test]
+    fn rebuild_keeps_selection_moved_by_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::actions::SelectDown;
+        use gpui_kit::test::TestWindowExt;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut model = windowed_model();
+        model.standalone = (0..7)
+            .map(|ix| spec(&format!("free-{ix}"), TreeStatus::Neutral))
+            .collect();
+        let (rail, cx) = cx
+            .add_window_view(|_, cx| TreeRailState::new(model.clone(), Rc::new(|_, _, _| {}), cx));
+        let tree = rail.read_with(cx, |rail, _| rail.tree.clone());
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| tree.focus(window, cx));
+            window.render_frame(cx);
+        });
+        let moved = TreeRowKey::Spec {
+            slug: "free-1".to_owned(),
+            standalone: true,
+        };
+        for _ in 0..10 {
+            if rail.read_with(cx, TreeRailState::render_selection) == Some(moved.clone()) {
+                break;
+            }
+            cx.dispatch_action(SelectDown);
+            cx.update(TestWindowExt::render_frame);
+        }
+        rail.read_with(cx, |rail, cx| {
+            assert_eq!(rail.render_selection(cx), Some(moved.clone()));
+        });
+
+        // 树原生 ↑ / ↓ 只改 `selected_ix`（上面按键即经此落点）；不重渲染直接 rebuild
+        // （数据重读 / 筛选 / 展开更多 / chevron 折叠），选中须停在键盘落点，不弹回旧行。
+        let next = TreeRowKey::Spec {
+            slug: "free-2".to_owned(),
+            standalone: true,
+        };
+        cx.update(|_, cx| {
+            tree.update(cx, |tree, cx| {
+                let ix = tree.index_of(&SharedString::from("sp-free-2"));
+                tree.set_selected_index(ix, cx);
+            });
+            rail.update(cx, |rail, cx| {
+                assert_eq!(rail.selected(), Some(&moved), "重建前尚未回流");
+                rail.set_model(model, cx);
+            });
+        });
+        rail.read_with(cx, |rail, cx| {
+            assert_eq!(rail.selected(), Some(&next));
+            assert_eq!(rail.render_selection(cx), Some(next.clone()));
+            assert_eq!(
+                rail.tree
+                    .read(cx)
+                    .selected_entry()
+                    .map(|e| e.item().id.clone()),
+                Some(SharedString::from("sp-free-2"))
+            );
+        });
     }
 
     #[test]

@@ -148,22 +148,19 @@ impl EscapeExits {
         let guard = EscapeExitGuard(Rc::new(()));
         cx.default_global::<Self>()
             .exits
+            .retain(|(_, token, _)| token.strong_count() > 0);
+        cx.default_global::<Self>()
+            .exits
             .push((layer, Rc::downgrade(&guard.0), exit));
         guard
     }
 
-    fn prune(cx: &mut App) {
-        cx.default_global::<Self>()
-            .exits
-            .retain(|(_, token, _)| token.strong_count() > 0);
+    pub fn has_active(layer: EscapeLayer, cx: &App) -> bool {
+        Self::live(layer, cx).iter().any(|exit| (exit.active)(cx))
     }
 
-    fn has_active(layer: EscapeLayer, cx: &mut App) -> bool {
-        let exits = Self::live(layer, cx);
-        exits.iter().any(|exit| (exit.active)(cx))
-    }
-
-    fn fire(layer: EscapeLayer, window: &mut Window, cx: &mut App) -> bool {
+    /// Esc 退层：执行第一个有可退之物的出口。
+    pub fn fire(layer: EscapeLayer, window: &mut Window, cx: &mut App) -> bool {
         let exits = Self::live(layer, cx);
         let Some(exit) = exits.into_iter().find(|exit| (exit.active)(cx)) else {
             return false;
@@ -172,12 +169,21 @@ impl EscapeExits {
         true
     }
 
-    fn live(layer: EscapeLayer, cx: &mut App) -> Vec<EscapeExit> {
-        Self::prune(cx);
-        cx.default_global::<Self>()
-            .exits
-            .iter()
+    /// 放弃路径：本层在场出口全部执行退出动作，不看 `active`
+    /// （无改动的编辑器也要退出；未在编辑态的页面自行空操作）。
+    pub fn fire_all(layer: EscapeLayer, window: &mut Window, cx: &mut App) {
+        for exit in Self::live(layer, cx) {
+            (exit.exit)(window, cx);
+        }
+    }
+
+    fn live(layer: EscapeLayer, cx: &App) -> Vec<EscapeExit> {
+        let exits = cx.try_global::<Self>().map(|exits| &exits.exits);
+        exits
+            .into_iter()
+            .flat_map(|exits| exits.iter())
             .filter(|(registered, _, _)| *registered == layer)
+            .filter(|(_, token, _)| token.strong_count() > 0)
             .map(|(_, _, exit)| EscapeExit {
                 active: Rc::clone(&exit.active),
                 exit: Rc::clone(&exit.exit),
@@ -205,7 +211,12 @@ fn defer_escape_exit(layer: EscapeLayer, studio: &Entity<Studio>, window: &Windo
 }
 
 /// 登记出口先于壳内建动作；出口的探针可读壳实体，故不能在壳的 update 内触发。
+/// Edit 层例外：在场出口即未保存改动，Esc 先弹放弃确认，确认后由壳统一放弃。
 fn run_escape_exit(layer: EscapeLayer, studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    if layer == EscapeLayer::Edit && EscapeExits::has_active(layer, cx) {
+        studio.update(cx, |studio, cx| studio.exit_dirty_edit(window, cx));
+        return;
+    }
     if EscapeExits::fire(layer, window, cx) {
         return;
     }
@@ -601,7 +612,6 @@ pub struct Studio {
     focus_restore: OnceCell<Subscription>,
     escape_window: OnceCell<AnyWindowHandle>,
     escape_arbiter: OnceCell<Subscription>,
-    escape_edit_exit: OnceCell<EscapeExitGuard>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,7 +749,6 @@ impl Studio {
             focus_restore: OnceCell::new(),
             escape_window: OnceCell::new(),
             escape_arbiter: OnceCell::new(),
-            escape_edit_exit: OnceCell::new(),
         };
         let key_bindings = studio_key_bindings(cx);
         cx.bind_keys(key_bindings);
@@ -1200,30 +1209,6 @@ impl Studio {
         self.record_history();
     }
 
-    fn has_unsaved_capability_edit(&self, cx: &App) -> bool {
-        match self.current {
-            PageId::Skills => self
-                .views
-                .get(&PageId::Skills)
-                .and_then(|view| {
-                    view.clone()
-                        .downcast::<crate::skills_page::SkillsPage>()
-                        .ok()
-                })
-                .is_some_and(|page| page.read(cx).has_unsaved_changes()),
-            PageId::Experts => self
-                .views
-                .get(&PageId::Experts)
-                .and_then(|view| {
-                    view.clone()
-                        .downcast::<crate::experts_page::ExpertsPage>()
-                        .ok()
-                })
-                .is_some_and(|page| page.read(cx).has_unsaved_changes()),
-            _ => false,
-        }
-    }
-
     #[must_use]
     pub fn palette_open(&self) -> bool {
         self.palette.is_some()
@@ -1364,29 +1349,14 @@ impl Studio {
         }
     }
 
-    fn register_capability_edit_exit(cx: &mut Context<Self>) -> EscapeExitGuard {
-        let studio = cx.entity().downgrade();
-        let probe = studio.clone();
-        EscapeExits::register(
-            EscapeLayer::Edit,
-            cx,
-            EscapeExit::new(
-                move |cx| {
-                    probe
-                        .upgrade()
-                        .is_some_and(|studio| studio.read(cx).is_edit_dirty(cx))
-                },
-                move |window, cx| {
-                    if let Some(studio) = studio.upgrade() {
-                        studio.update(cx, |studio, cx| studio.exit_dirty_edit(window, cx));
-                    }
-                },
-            ),
-        )
+    /// 脏检查只看页面登记的 Edit 层出口，壳不认识具体页面类型。
+    fn has_unsaved_capability_edit(cx: &App) -> bool {
+        EscapeExits::has_active(EscapeLayer::Edit, cx)
     }
 
-    fn is_edit_dirty(&self, cx: &App) -> bool {
-        self.has_unsaved_capability_edit(cx)
+    /// 放弃编辑执行页面登记的退出动作。
+    fn discard_capability_edit(window: &mut Window, cx: &mut App) {
+        EscapeExits::fire_all(EscapeLayer::Edit, window, cx);
     }
 
     fn exit_dirty_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1446,8 +1416,8 @@ impl Studio {
         cx: &mut Context<Self>,
         resume: HistoryResume,
     ) {
-        if !self.has_unsaved_capability_edit(cx) {
-            self.discard_capability_edit(cx);
+        if !Self::has_unsaved_capability_edit(cx) {
+            Self::discard_capability_edit(window, cx);
             resume(self, cx);
             return;
         }
@@ -1456,9 +1426,11 @@ impl Studio {
         widgets::open_unsaved_guard_dialog(
             window,
             cx,
-            Rc::new(move |_, cx| {
+            Rc::new(move |window, cx| {
                 let _ = studio.upgrade().map(|studio| {
-                    studio.update(cx, |studio, cx| studio.discard_then_resume(&resume, cx));
+                    studio.update(cx, |studio, cx| {
+                        studio.discard_then_resume(window, &resume, cx);
+                    });
                 });
             }),
         );
@@ -1466,10 +1438,11 @@ impl Studio {
 
     fn discard_then_resume(
         &mut self,
+        window: &mut Window,
         resume: &RefCell<Option<HistoryResume>>,
         cx: &mut Context<Self>,
     ) {
-        self.discard_capability_edit(cx);
+        Self::discard_capability_edit(window, cx);
         if let Some(resume) = resume.borrow_mut().take() {
             resume(self, cx);
         }
@@ -1558,36 +1531,12 @@ impl Studio {
         }
     }
 
-    fn discard_capability_edit(&mut self, cx: &mut App) {
-        match self.current {
-            PageId::Skills => {
-                if let Some(page) = self.views.get(&PageId::Skills).and_then(|view| {
-                    view.clone()
-                        .downcast::<crate::skills_page::SkillsPage>()
-                        .ok()
-                }) {
-                    page.update(cx, crate::skills_page::SkillsPage::cancel_edit);
-                }
-            }
-            PageId::Experts => {
-                if let Some(page) = self.views.get(&PageId::Experts).and_then(|view| {
-                    view.clone()
-                        .downcast::<crate::experts_page::ExpertsPage>()
-                        .ok()
-                }) {
-                    page.update(cx, crate::experts_page::ExpertsPage::cancel_edit);
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn guarded_open_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if page == self.current {
             return;
         }
-        if !self.has_unsaved_capability_edit(cx) {
-            self.discard_capability_edit(cx);
+        if !Self::has_unsaved_capability_edit(cx) {
+            Self::discard_capability_edit(window, cx);
             self.open_page(page);
             cx.notify();
             return;
@@ -1596,10 +1545,10 @@ impl Studio {
         widgets::open_unsaved_guard_dialog(
             window,
             cx,
-            Rc::new(move |_, cx| {
+            Rc::new(move |window, cx| {
                 let _ = studio.upgrade().map(|studio| {
                     studio.update(cx, |studio, cx| {
-                        studio.discard_capability_edit(cx);
+                        Studio::discard_capability_edit(window, cx);
                         studio.open_page(page);
                         cx.notify();
                     });
@@ -1614,8 +1563,8 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.has_unsaved_capability_edit(cx) {
-            self.discard_capability_edit(cx);
+        if !Self::has_unsaved_capability_edit(cx) {
+            Self::discard_capability_edit(window, cx);
             self.switch_project(&project_key, cx);
             return;
         }
@@ -1623,11 +1572,11 @@ impl Studio {
         widgets::open_unsaved_guard_dialog(
             window,
             cx,
-            Rc::new(move |_, cx| {
+            Rc::new(move |window, cx| {
                 let project_key = project_key.clone();
                 let _ = studio.upgrade().map(|studio| {
                     studio.update(cx, |studio, cx| {
-                        studio.discard_capability_edit(cx);
+                        Studio::discard_capability_edit(window, cx);
                         studio.switch_project(&project_key, cx);
                     });
                 });
@@ -1636,8 +1585,8 @@ impl Studio {
     }
 
     fn guarded_jump_back(&mut self, depth: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_unsaved_capability_edit(cx) {
-            self.discard_capability_edit(cx);
+        if !Self::has_unsaved_capability_edit(cx) {
+            Self::discard_capability_edit(window, cx);
             self.jump_back(depth, cx);
             return;
         }
@@ -1645,10 +1594,10 @@ impl Studio {
         widgets::open_unsaved_guard_dialog(
             window,
             cx,
-            Rc::new(move |_, cx| {
+            Rc::new(move |window, cx| {
                 let _ = studio.upgrade().map(|studio| {
                     studio.update(cx, |studio, cx| {
-                        studio.discard_capability_edit(cx);
+                        Studio::discard_capability_edit(window, cx);
                         studio.jump_back(depth, cx);
                     });
                 });
@@ -1663,8 +1612,8 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.has_unsaved_capability_edit(cx) {
-            self.discard_capability_edit(cx);
+        if !Self::has_unsaved_capability_edit(cx) {
+            Self::discard_capability_edit(window, cx);
             self.navigate(target, selection);
             cx.notify();
             return;
@@ -1673,12 +1622,12 @@ impl Studio {
         widgets::open_unsaved_guard_dialog(
             window,
             cx,
-            Rc::new(move |_, cx| {
+            Rc::new(move |window, cx| {
                 let target = target.clone();
                 let selection = selection.clone();
                 let _ = studio.upgrade().map(|studio| {
                     studio.update(cx, |studio, cx| {
-                        studio.discard_capability_edit(cx);
+                        Studio::discard_capability_edit(window, cx);
                         studio.navigate(target, selection);
                         cx.notify();
                     });
@@ -3107,8 +3056,6 @@ impl Render for Studio {
             })
         });
         self.escape_window.get_or_init(|| window.window_handle());
-        self.escape_edit_exit
-            .get_or_init(|| Self::register_capability_edit_exit(cx));
         let studio = cx.entity().downgrade();
         self.escape_arbiter
             .get_or_init(|| cx.intercept_keystrokes(Self::escape_interceptor(studio)));
@@ -3251,7 +3198,6 @@ mod tests {
             focus_restore: OnceCell::new(),
             escape_window: OnceCell::new(),
             escape_arbiter: OnceCell::new(),
-            escape_edit_exit: OnceCell::new(),
         }
     }
 
@@ -5220,9 +5166,22 @@ mod tests {
         let _filter = register_exit(&studio, cx, EscapeLayer::Filter, "filter", &fired);
         let edit = register_exit(&studio, cx, EscapeLayer::Edit, "edit", &fired);
 
+        // Edit 层在场出口即未保存改动：Esc 先弹放弃确认，确认后才执行出口。
         press_in_window(window, "escape", cx);
         cx.run_until_parked();
-        assert_eq!(*fired.borrow(), ["edit"], "单次只退最靠前的 Edit 层");
+        assert!(fired.borrow().is_empty(), "确认前不执行出口");
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(
+                window
+                    .find(ElementId::from("unsaved-guard-discard"))
+                    .visible(),
+                "Edit 层有在场出口时 Esc 先弹放弃确认"
+            );
+            window.click(ElementId::from("unsaved-guard-discard"), cx);
+            window.render_frame(cx);
+        })
+        .expect("确认放弃");
+        assert_eq!(*fired.borrow(), ["edit"], "确认后执行 Edit 层出口");
         studio.read_with(cx, |studio, _| assert!(!studio.right_drawer_collapsed()));
 
         press_in_window(window, "escape", cx);

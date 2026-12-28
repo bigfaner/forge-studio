@@ -23,6 +23,7 @@ use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
 use crate::catalog::{self, Entry};
 use crate::common::widgets::{self, CapabilityListKey};
 use crate::pages::{NavEvent, PageSeed};
+use crate::shell::{EscapeExit, EscapeExitGuard, EscapeExits, EscapeLayer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {
@@ -251,6 +252,7 @@ pub struct ExpertsPage {
     _search_events: Subscription,
     _name_events: Subscription,
     _source_events: Subscription,
+    _escape_edit_exit: EscapeExitGuard,
 }
 
 impl std::fmt::Debug for ExpertsPage {
@@ -334,6 +336,7 @@ pub fn build<W: 'static>(
                 }
             },
         );
+        let escape_edit_exit = escape_edit_exit(cx);
         let mut page = ExpertsPage {
             state,
             search,
@@ -353,10 +356,38 @@ pub fn build<W: 'static>(
             _search_events: search_events,
             _name_events: name_events,
             _source_events: source_events,
+            _escape_edit_exit: escape_edit_exit,
         };
         page.reload_scan(cx);
         page
     })
+}
+
+/// 脏编辑经壳的 Edit 层登记面向外暴露：`active` 报告未保存改动，`exit` 放弃编辑；
+/// 凭证随页面存活，页面卸载即注销。
+fn escape_edit_exit(cx: &mut Context<ExpertsPage>) -> EscapeExitGuard {
+    let page = cx.weak_entity();
+    let probe = page.clone();
+    EscapeExits::register(
+        EscapeLayer::Edit,
+        cx,
+        EscapeExit::new(
+            move |cx| {
+                probe
+                    .upgrade()
+                    .is_some_and(|page| page.read(cx).has_unsaved_changes())
+            },
+            move |_, cx| {
+                if let Some(page) = page.upgrade() {
+                    page.update(cx, |page, cx| {
+                        if page.is_editing() {
+                            page.cancel_edit(cx);
+                        }
+                    });
+                }
+            },
+        ),
+    )
 }
 
 fn expert_source(name: &str) -> Option<&'static str> {

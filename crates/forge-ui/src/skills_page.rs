@@ -24,6 +24,7 @@ use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
 use crate::catalog::{self, Entry};
 use crate::common::widgets::{self, CapabilityListKey, TreeState};
 use crate::pages::{NavEvent, PageSeed};
+use crate::shell::{EscapeExit, EscapeExitGuard, EscapeExits, EscapeLayer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillView {
@@ -401,6 +402,7 @@ pub struct SkillsPage {
     _source_events: Subscription,
     _edit_tree_events: Subscription,
     _view_tree_events: Subscription,
+    _escape_edit_exit: EscapeExitGuard,
 }
 
 impl std::fmt::Debug for SkillsPage {
@@ -507,6 +509,7 @@ pub fn build<W: 'static>(
         let view_tree_events = cx.observe_in(&view_tree, window, |page, tree, window, cx| {
             page.follow_tree_file(&tree, true, window, cx);
         });
+        let escape_edit_exit = escape_edit_exit(cx);
         let mut page = SkillsPage {
             state,
             search,
@@ -534,10 +537,38 @@ pub fn build<W: 'static>(
             _source_events: source_events,
             _edit_tree_events: edit_tree_events,
             _view_tree_events: view_tree_events,
+            _escape_edit_exit: escape_edit_exit,
         };
         page.reload_scan(cx);
         page
     })
+}
+
+/// 脏编辑经壳的 Edit 层登记面向外暴露：`active` 报告未保存改动，`exit` 放弃编辑；
+/// 凭证随页面存活，页面卸载即注销。
+fn escape_edit_exit(cx: &mut Context<SkillsPage>) -> EscapeExitGuard {
+    let page = cx.weak_entity();
+    let probe = page.clone();
+    EscapeExits::register(
+        EscapeLayer::Edit,
+        cx,
+        EscapeExit::new(
+            move |cx| {
+                probe
+                    .upgrade()
+                    .is_some_and(|page| page.read(cx).has_unsaved_changes())
+            },
+            move |_, cx| {
+                if let Some(page) = page.upgrade() {
+                    page.update(cx, |page, cx| {
+                        if page.is_editing() {
+                            page.cancel_edit(cx);
+                        }
+                    });
+                }
+            },
+        ),
+    )
 }
 
 fn skill_source(name: &str) -> Option<&'static str> {
