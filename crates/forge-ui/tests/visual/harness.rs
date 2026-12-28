@@ -1422,32 +1422,36 @@ fn take_recorded_failures() -> Vec<String> {
     RECORDED_FAILURES.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
 }
 
-/// 同场景字节相同截图的检出台账：未经渲染收敛的两次落图画面零变化即说明截图落在
-/// 动画中间帧或画面根本没动，这样的截图不能作证据。经过 settle_render 收敛的落图
-/// 已验证每帧都稳定且新鲜，两次收敛落图全等是合法稳态（同一页面状态两次取证），
-/// 不判红。按场景分槽，`run` 开头清空。
+/// 同场景连续两次不同名截图字节相同说明画面未变化，判红；经中间不同帧再回到
+/// 原状态（如 展开 → 收起 → 再展开）属合法稳态回环，不判红。跨场景同字节仍判红。
 #[derive(Default)]
 struct SnapshotHashLedger {
     seen: std::collections::HashMap<u64, (String, String)>,
+    last_per_scenario: std::collections::HashMap<String, (String, u64)>,
 }
 
 impl SnapshotHashLedger {
     fn record(&mut self, scenario: &str, name: &str, hash: u64) -> Option<String> {
-        if let Some((first_scenario, first_name)) = self.seen.get(&hash) {
-            if first_scenario != scenario {
-                return Some(format!(
-                    "跨场景截图 {scenario}/{name} 与 {first_scenario}/{first_name} 字节相同"
-                ));
-            }
-            if first_name != name {
-                return Some(format!(
-                    "同场景截图 {scenario}/{name} 与 {first_name} 字节相同"
-                ));
-            }
-            return None;
+        if let Some((first_scenario, first_name)) = self.seen.get(&hash)
+            && first_scenario != scenario
+        {
+            return Some(format!(
+                "跨场景截图 {scenario}/{name} 与 {first_scenario}/{first_name} 字节相同"
+            ));
+        }
+        if let Some((prev_name, prev_hash)) = self.last_per_scenario.get(scenario)
+            && *prev_hash == hash
+            && prev_name != name
+        {
+            return Some(format!(
+                "同场景截图 {scenario}/{name} 与 {prev_name} 字节相同"
+            ));
         }
         self.seen
-            .insert(hash, (scenario.to_owned(), name.to_owned()));
+            .entry(hash)
+            .or_insert_with(|| (scenario.to_owned(), name.to_owned()));
+        self.last_per_scenario
+            .insert(scenario.to_owned(), (name.to_owned(), hash));
         None
     }
 }
@@ -1554,6 +1558,10 @@ fn snapshot_hash_ledger_flags_same_scenario_different_name_duplicates() {
     );
     assert!(ledger.record("s", "first", 7).is_none());
     assert!(ledger.record("s", "third", 8).is_none());
+    assert!(
+        ledger.record("s", "reopened", 7).is_none(),
+        "经不同帧再回到原状态应允许落图"
+    );
 }
 
 #[test]
