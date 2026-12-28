@@ -1,19 +1,55 @@
-//! 键盘与导航历史走查：顶栏后退/前进按钮无历史时禁用、切页后启用并点击回退，
-//! 快捷键沿历史前进/后退，脏编辑态回退先弹离开确认。
+//! 键盘走查：顶栏后退/前进按钮无历史时禁用、切页后启用并点击回退，
+//! 快捷键沿历史前进/后退，脏编辑态回退先弹离开确认；⌘K 快速跳转面板在
+//! 任意页打开并聚焦输入、键入过滤、回车直达。
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use forge_ui::pages::PageId;
 use forge_ui::shell::NavDirection;
+use forge_ui::shell::command_palette::keystroke_source;
+use gpui_kit::component::IndexPath;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, Point, Window};
+use forge_ui::Studio;
+use gpui_kit::{App, ElementId, Point, Window};
 
 use super::support::{click, click_sidebar, scenario, settle_projects_loaded, skills_state};
 use crate::harness::{Expect, Scenario, Step, frame, id, probe_point, settle_when};
 
+fn palette_row_labels(window: &Window) -> Vec<String> {
+    (0..64)
+        .filter_map(|row| window.try_find(IndexPath::new(row)))
+        .filter_map(|row| row.label().map(str::to_owned))
+        .collect()
+}
+
+/// 面板在场：`Command` 容器可见、输入框持有窗口焦点、可见行含期望标签。
+/// 列表是虚拟化的，只对首屏行做包含断言，不做全量相等。
+fn expect_palette(visible_rows: impl Into<Vec<&'static str>>) -> Expect {
+    let visible_rows: Vec<&'static str> = visible_rows.into();
+    Box::new(move |studio: &Studio, window: &Window, cx: &App| {
+        let command = window.find(ElementId::from("command"));
+        assert!(command.visible(), "⌘K 面板应在场");
+        let labels = palette_row_labels(window);
+        for label in &visible_rows {
+            assert!(
+                labels.iter().any(|row| row == label),
+                "面板应含「{label}」：{labels:?}"
+            );
+        }
+        let palette_focus = studio
+            .palette_focus_handle(cx)
+            .expect("面板会话在场");
+        assert_eq!(
+            window.focused(cx),
+            Some(palette_focus),
+            "面板输入框持有焦点"
+        );
+    })
+}
+
 fn expect_history(page: PageId, back: bool, forward: bool) -> Expect {
-    Box::new(move |studio: &forge_ui::Studio, window: &Window, _: &gpui_kit::App| {
+    Box::new(move |studio: &Studio, window: &Window, _: &App| {
         assert_eq!(studio.current_page(), page);
         assert_eq!(studio.can_go(NavDirection::Back), back, "后退可用态");
         assert_eq!(studio.can_go(NavDirection::Forward), forward, "前进可用态");
@@ -144,6 +180,94 @@ fn nav_history_scenario() -> Scenario {
     scenario("keyboard-nav-history", steps)
 }
 
+fn press_palette_key() -> Step {
+    Step::Act {
+        describe: "按下 ⌘K",
+        action: Box::new(|_, window, cx| {
+            let key = gpui_kit::Keystroke::parse_with_os(&keystroke_source(), cx.platform_info().os)
+                .expect("面板键位映射为合法 keystroke");
+            window.dispatch_keystroke(key, cx);
+        }),
+    }
+}
+
+fn command_palette_scenario() -> Scenario {
+    let mut steps = vec![settle_projects_loaded()];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend([
+        settle_when("技能页收敛", |studio, _, _| {
+            studio.current_page() == PageId::Skills
+        }),
+        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+            assert!(
+                window.find(ElementId::from("palette-trigger")).visible(),
+                "顶栏常驻 ⌘K 按钮"
+            );
+            assert!(
+                window.try_find(ElementId::from("command")).is_none(),
+                "未按 ⌘K 前无面板"
+            );
+        })),
+        press_palette_key(),
+        settle_when("⌘K 面板在场且收敛", |_, window, _| {
+            window
+                .try_find(ElementId::from("command"))
+                .is_some_and(|command| command.visible())
+                && window.try_find(IndexPath::new(0)).is_some()
+        }),
+        Step::ExpectState(expect_palette([
+            "概览走查项目",
+            "切换到 首屏走查项目乙",
+            "项目概览",
+            "Bug 台账",
+            "Agent · 集成总览",
+            "Agent · 技能",
+            "Agent · 专家",
+            "Agent · MCP",
+        ])),
+        Step::Snapshot("command-palette-open"),
+        Step::Keystrokes { text: "s e t" },
+        settle_when("键入过滤后只剩设置", |_, window, _| {
+            let rows = palette_row_labels(window);
+            rows.len() == 1 && rows[0] == "设置"
+        }),
+        Step::ExpectState(expect_palette(["设置"])),
+        Step::Snapshot("command-palette-filtered"),
+        Step::Keystrokes { text: "enter" },
+        settle_when("回车直达设置页且面板退场", |studio, window, _| {
+            studio.current_page() == PageId::Settings
+                && window.try_find(ElementId::from("command")).is_none()
+        }),
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, _: &App| {
+            assert!(
+                window.try_find(ElementId::from("command")).is_none(),
+                "确认后面板关闭"
+            );
+            assert!(!studio.palette_open(), "壳层面板态随显示收口");
+            assert!(
+                studio.can_go(NavDirection::Back),
+                "面板跳转经 1.2 历史栈"
+            );
+        })),
+        Step::Snapshot("command-palette-jumped"),
+        press_palette_key(),
+        settle_when("再次 ⌘K 打开面板", |_, window, _| {
+            window
+                .try_find(ElementId::from("command"))
+                .is_some_and(|command| command.visible())
+        }),
+        Step::Keystrokes { text: "escape" },
+        settle_when("Esc 关闭面板", |_, window, _| {
+            window.try_find(ElementId::from("command")).is_none()
+        }),
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, _: &App| {
+            assert_eq!(studio.current_page(), PageId::Settings, "Esc 不导航");
+            assert!(!studio.palette_open());
+        })),
+    ]);
+    scenario("keyboard-command-palette", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![nav_history_scenario()]
+    vec![nav_history_scenario(), command_palette_scenario()]
 }

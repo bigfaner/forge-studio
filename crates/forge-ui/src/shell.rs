@@ -11,6 +11,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{
@@ -19,15 +20,16 @@ use gpui_kit::component::sidebar::{
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, Anchor, AnyElement, AnyView, App, AppContext as _, Axis, Context, DragMoveEvent,
-    ElementId, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyBindingContextPredicate, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    ElementId, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyBindingContextPredicate, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::catalog;
@@ -52,6 +54,7 @@ use crate::studio_read::{
     production_reader, shell_project_counts, stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color};
+use command_palette::{PaletteSession, PaletteTarget};
 use forge_dispatch::studio_read::ReadError;
 use forge_infra::forge_home::{PlaceError, forge_cli_sibling, place_forge_cli};
 use forge_infra::ports::SystemClock;
@@ -60,7 +63,10 @@ pub mod command_palette;
 pub mod nav_history;
 pub mod shortcuts;
 
-gpui_kit::actions!(studio, [NavigateBack, NavigateForward]);
+gpui_kit::actions!(
+    studio,
+    [NavigateBack, NavigateForward, ToggleCommandPalette]
+);
 
 const KEY_CONTEXT: &str = "Studio";
 
@@ -167,6 +173,19 @@ fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
                 Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
             }
         })
+        .chain([
+            match KeyBinding::load(
+                &command_palette::keystroke_source(),
+                Box::new(ToggleCommandPalette),
+                Some(Rc::clone(&context)),
+                false,
+                None,
+                cx,
+            ) {
+                Ok(binding) => binding,
+                Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
+            },
+        ])
         .collect()
 }
 
@@ -285,6 +304,9 @@ pub struct Studio {
     subscriptions: HashMap<PageId, [Subscription; 2]>,
     /// 当前项目内的浏览历史：项目切换即重置，回退/前进沿此栈走。
     history: NavHistory<HistoryEntry>,
+    /// ⌘K 面板会话：打开期间在场；关闭由窗口对话框层的事实态收口（见 `render`）。
+    palette: Option<PaletteSession>,
+    palette_dialog: Option<DialogId>,
     focus_handle: OnceCell<FocusHandle>,
 }
 
@@ -417,6 +439,8 @@ impl Studio {
             tree_sync: TreeSync::Idle,
             subscriptions: HashMap::new(),
             history: NavHistory::new(root_history_entry()),
+            palette: None,
+            palette_dialog: None,
             focus_handle: OnceCell::new(),
         };
         let key_bindings = studio_key_bindings(cx);
@@ -903,6 +927,17 @@ impl Studio {
     }
 
     #[must_use]
+    pub fn palette_open(&self) -> bool {
+        self.palette.is_some()
+    }
+
+    #[must_use]
+    pub fn palette_focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        self.palette
+            .as_ref()
+            .map(|session| session.state.read(cx).focus_handle(cx))
+    }
+
     pub fn can_go(&self, direction: NavDirection) -> bool {
         match direction {
             NavDirection::Back => self.history.can_back(),
@@ -997,6 +1032,67 @@ impl Studio {
     fn reset_history(&mut self) {
         let entry = self.history_entry();
         self.history = NavHistory::new(entry);
+    }
+
+    /// ⌘K / 顶栏按钮：已开则聚焦输入，未开则按当前壳状态建索引并开面板。
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.palette.as_ref().map(|session| session.state.clone()) {
+            state.update(cx, |state, cx| state.focus(window, cx));
+            return;
+        }
+        let rail_model = self.rail.as_ref().map(|rail| rail.read(cx).model().clone());
+        let session = PaletteSession::new(
+            window,
+            cx,
+            command_palette::index(self.projects(), self.project_key(), rail_model.as_ref()),
+        );
+        let studio = cx.entity().downgrade();
+        let state = session.state.clone();
+        let entries = Rc::clone(&session.entries);
+        self.palette_dialog = Some(window.open_dialog(cx, move |dialog, _, cx| {
+            dialog
+                .w(px(560.))
+                .title("快速跳转")
+                .keyboard(true)
+                .overlay(true)
+                .margin_top(px(80.))
+                .child(command_palette::command(&state, &entries, &studio, cx))
+        }));
+        self.palette = Some(session);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.palette_dialog.take() else {
+            return;
+        };
+        self.palette = None;
+        window.close_dialog_by_id(dialog, cx);
+        cx.notify();
+    }
+
+    fn confirm_palette(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self
+            .palette
+            .as_ref()
+            .and_then(|session| session.target_at(row, cx))
+        else {
+            return;
+        };
+        self.close_palette(window, cx);
+        self.jump_from_palette(target, window, cx);
+    }
+
+    fn jump_from_palette(
+        &mut self,
+        target: PaletteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            PaletteTarget::Project(key) => self.guarded_switch_project(key, window, cx),
+            PaletteTarget::Nav(nav) => self.guarded_navigate(nav, None, window, cx),
+        }
     }
 
     fn discard_capability_edit(&mut self, cx: &mut App) {
@@ -1249,6 +1345,7 @@ impl Studio {
                     )
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border))
                     .child(self.render_project_switch(cx))
+                    .child(palette_trigger(cx))
                     .child(self.render_nav_history(cx))
                     .child(self.render_crumbs(window, cx)),
             )
@@ -1959,6 +2056,15 @@ fn nav_level(target: &NavTarget) -> Option<u8> {
     }
 }
 
+fn palette_trigger(cx: &Context<Studio>) -> impl IntoElement + use<> {
+    Button::new("palette-trigger")
+        .ghost()
+        .small()
+        .tooltip("快速跳转")
+        .child(command_palette::shortcut_kbd(cx.platform_info().os))
+        .on_click(cx.listener(|studio, _, window, cx| studio.toggle_palette(window, cx)))
+}
+
 fn root_history_entry() -> HistoryEntry {
     HistoryEntry {
         page: PAGES[0].meta.id,
@@ -2526,6 +2632,10 @@ impl Render for Studio {
         if self.tree_sync == TreeSync::Pending {
             self.sync_tree_and_crumbs(cx);
         }
+        if self.palette.is_some() && !window.has_active_dialog(cx) {
+            self.palette = None;
+            self.palette_dialog = None;
+        }
         let theme = cx.theme().clone();
         let focus_handle = self.focus_handle.get_or_init(|| cx.focus_handle()).clone();
         if window.focused(cx).is_none() {
@@ -2559,6 +2669,9 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|studio, _: &NavigateForward, window, cx| {
                 studio.navigate_history(NavDirection::Forward, window, cx);
+            }))
+            .on_action(cx.listener(|studio, _: &ToggleCommandPalette, window, cx| {
+                studio.toggle_palette(window, cx);
             }))
             .size_full()
             .bg(theme.background)
@@ -2597,6 +2710,9 @@ impl Render for Studio {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use gpui_kit::Keystroke;
+    use gpui_kit::component::IndexPath;
 
     use gpui_kit::test::TestWindowExt as _;
 
@@ -2646,6 +2762,8 @@ mod tests {
             tree_sync: TreeSync::Idle,
             subscriptions: HashMap::new(),
             history: NavHistory::new(root_history_entry()),
+            palette: None,
+            palette_dialog: None,
             focus_handle: OnceCell::new(),
         }
     }
@@ -2922,22 +3040,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn statusbar_shows_no_command_palette_hint(cx: &mut gpui_kit::TestAppContext) {
+    fn statusbar_has_no_command_palette_hint_but_top_bar_does(cx: &mut gpui_kit::TestAppContext) {
         let calls = Arc::new(AtomicU64::new(0));
         let (window, _) = open_studio(cx, counting_loader(&calls));
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            let palette_hint = gpui_kit::base::test_support::texts(window)
+            let status_bar = window.find(ElementId::from("statusbar")).bounds();
+            let palette_hint_in_status_bar = gpui_kit::base::test_support::texts(window)
                 .into_iter()
-                .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+                .filter(|text| text.visible() && status_bar.contains(&text.bounds().origin))
                 .any(|text| {
                     let value = text.text();
                     value == "⌘K" || value == "命令面板" || value == "forge.db"
                 });
             assert!(
-                !palette_hint,
-                "状态栏不应再显示「⌘K 命令面板」提示或常驻 forge.db"
+                !palette_hint_in_status_bar,
+                "状态栏不应显示「⌘K 命令面板」提示或常驻 forge.db"
+            );
+            let trigger = window.find(ElementId::from("palette-trigger"));
+            assert!(trigger.visible(), "顶栏应常驻 ⌘K 快速跳转按钮");
+            let trigger_bounds = trigger.bounds();
+            assert!(
+                trigger_bounds.origin.y < status_bar.origin.y,
+                "⌘K 按钮应在顶栏而非状态栏"
             );
         })
         .expect("渲染失败");
@@ -4293,11 +4419,9 @@ mod tests {
             (NavDirection::Back, PageId::Overview),
         ] {
             cx.update_window(window.into(), |_, window, cx| {
-                let key = gpui_kit::Keystroke::parse_with_os(
-                    &direction.keystroke_source(),
-                    cx.platform_info().os,
-                )
-                .expect("键位表映射为合法 keystroke");
+                let key =
+                    Keystroke::parse_with_os(&direction.keystroke_source(), cx.platform_info().os)
+                        .expect("键位表映射为合法 keystroke");
                 window.dispatch_keystroke(key, cx);
                 window.render_frame(cx);
             })
@@ -4306,6 +4430,165 @@ mod tests {
                 assert_eq!(studio.current_page(), expected, "{direction:?}");
             });
         }
+    }
+
+    fn press_in_window(
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        source: &str,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            let key = Keystroke::parse_with_os(source, cx.platform_info().os)
+                .unwrap_or_else(|_| panic!("按键 {source} 应是合法 keystroke"));
+            window.dispatch_keystroke(key, cx);
+            window.render_frame(cx);
+        })
+        .expect("按键分发");
+    }
+
+    fn palette_row_labels(window: &mut Window, cx: &mut App) -> Vec<String> {
+        window.render_frame(cx);
+        (0..64)
+            .map(|row| window.try_find(IndexPath::new(row)))
+            .take_while(Option::is_some)
+            .filter_map(|row| row.and_then(|row| row.label().map(str::to_owned)))
+            .collect()
+    }
+
+    fn visible_texts(window: &mut Window, cx: &mut App) -> Vec<String> {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+            .map(|text| text.text().to_owned())
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn secondary_k_opens_palette_focuses_input_filters_and_confirms_jump(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, studio) = open_studio_with_history(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(
+                window.find(ElementId::from("palette-trigger")).visible(),
+                "顶栏常驻 ⌘K 按钮"
+            );
+            let texts = visible_texts(window, cx);
+            assert!(
+                texts.iter().any(|text| text.contains('K') && (text.contains("⌘") || text.contains("Ctrl"))),
+                "顶栏按钮显示键帽：{texts:?}"
+            );
+            assert!(
+                !window.has_active_dialog(cx),
+                "未按 ⌘K 前无面板"
+            );
+        })
+        .expect("首帧");
+
+        studio.update(cx, |studio, cx| {
+            studio.open_page(PageId::Ledger);
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("进入台账页");
+
+        let palette_key = command_palette::keystroke_source();
+        press_in_window(window, &palette_key, cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(window.has_active_dialog(cx), "⌘K 打开面板");
+            let labels = palette_row_labels(window, cx);
+            assert!(
+                labels.iter().any(|l| l == "设置"),
+                "索引含设置页：{labels:?}"
+            );
+            assert!(
+                labels.iter().any(|l| l == "Agent · 技能"),
+                "索引含 Agent 五分段：{labels:?}"
+            );
+            for page in [
+                "Agent · 集成总览",
+                "Agent · 专家",
+                "Agent · MCP",
+                "Agent · Hooks",
+            ] {
+                assert!(
+                    labels.contains(&page.to_owned()),
+                    "索引含 {page}：{labels:?}"
+                );
+            }
+            let palette_focus = studio
+                .read_with(cx, Studio::palette_focus_handle)
+                .expect("面板会话在场");
+            assert_eq!(
+                Some(palette_focus),
+                window.focused(cx),
+                "焦点落在面板输入框"
+            );
+        })
+        .expect("打开面板");
+
+        press_in_window(window, "s", cx);
+        press_in_window(window, "e", cx);
+        press_in_window(window, "t", cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            let labels = palette_row_labels(window, cx);
+            assert_eq!(labels, ["设置"], "键入 set 后只剩设置：{labels:?}");
+            let input = window.find(IndexPath::new(0)).label().map(str::to_owned);
+            assert_eq!(input.as_deref(), Some("设置"), "首行高亮为设置");
+        })
+        .expect("键入过滤");
+
+        press_in_window(window, "enter", cx);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("回车后渲染");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Settings, "回车直达设置页");
+            assert!(studio.can_go(NavDirection::Back), "跳转经历史栈");
+        });
+        assert!(
+            !cx.update_window(window.into(), |_, window, cx| window.has_active_dialog(cx))
+                .expect("读对话框态"),
+            "确认后面板关闭"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn secondary_k_toggles_and_escape_closes_palette(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, studio) = open_studio_with_history(cx);
+        let palette_key = command_palette::keystroke_source();
+        press_in_window(window, &palette_key, cx);
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| window.has_active_dialog(cx))
+                .expect("读对话框态"),
+            "首次 ⌘K 打开"
+        );
+        press_in_window(window, &palette_key, cx);
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| window.has_active_dialog(cx))
+                .expect("读对话框态"),
+            "已开时再按 ⌘K 保持打开（聚焦输入）"
+        );
+        let page_before = studio.read_with(cx, |studio, _| studio.current_page());
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("Esc 后渲染");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), page_before, "Esc 不导航");
+        });
+        assert!(
+            !cx.update_window(window.into(), |_, window, cx| window.has_active_dialog(cx))
+                .expect("读对话框态"),
+            "Esc 关闭面板"
+        );
+        studio.read_with(cx, |studio, _| assert!(!studio.palette_open()));
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("关闭后渲染");
+        studio.read_with(cx, |studio, _| assert!(!studio.palette_open()));
     }
 
     #[gpui_kit::test]
