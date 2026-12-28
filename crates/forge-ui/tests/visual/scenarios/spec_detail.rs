@@ -3596,6 +3596,33 @@ fn task_dialog_scenario() -> Scenario {
     }
 }
 
+fn parity_task_transition_scenario() -> Scenario {
+    let mut steps = vec![fixture_act("生产写径构造任务弹窗夹具", &[], || {
+        build_partial_fixture(PARTIAL_SLUG, "sd-dp");
+    })];
+    steps.extend(open_task_dialog_steps(PARTIAL_SLUG, "sd-dp-partial"));
+    steps.extend([
+        Step::Snapshot("source-task-detail"),
+        click("头部状态 pill（→ 任务流转弹窗）", by("task-dlg-status")),
+        settle_when("任务流转边在场", |_, window, _| {
+            window.try_find(eid("tr-edge-0")).is_some_and(|el| el.visible())
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            for edge in ["tr-edge-0", "tr-edge-1", "tr-edge-2"] {
+                assert!(window.find(eid(edge)).visible(), "{edge} 应可见");
+            }
+            assert!(window.try_find(eid("tr-note-block")).is_none());
+        })),
+        Step::Snapshot("task-transition"),
+    ]);
+    Scenario {
+        name: "parity-task-transition",
+        size: gpui_kit::size(px(1280.), px(840.)),
+        ignored: true,
+        steps,
+    }
+}
+
 /// detail-task-dialog-partial 场景（1600 宽取证）：三段任务 → 简报 / 范围 /
 /// 上下文 / 最近结算 / 运行证据缺段不渲染；依赖 pill 点击同页换弹窗目标
 /// （不发 NavTarget），换绑后前置任务段随之换绑。
@@ -4428,6 +4455,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         sticky_scenario(),
         doc_folder_toast_scenario(),
         task_dialog_scenario(),
+        parity_task_transition_scenario(),
         task_dialog_partial_scenario(),
     ]
 }

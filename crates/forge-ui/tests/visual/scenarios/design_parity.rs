@@ -678,6 +678,64 @@ fn active_list_scroll_scenario(page: PageId, list: &'static str, name: &'static 
     parity_data(name, steps)
 }
 
+fn custom_detail_scenario(page: PageId, name: &'static str) -> Scenario {
+    let (search, toggle, edit, delete) = match page {
+        PageId::Skills => (
+            "skills-search-input",
+            "skill-toggle-paritycustom",
+            "skill-edit-paritycustom",
+            "skill-delete-paritycustom",
+        ),
+        PageId::Experts => (
+            "experts-search-input",
+            "expert-toggle-paritycustom",
+            "expert-edit-paritycustom",
+            "expert-delete-paritycustom",
+        ),
+        _ => unreachable!(),
+    };
+    let mut steps = vec![Step::Act {
+        describe: "预置自定义条目",
+        action: Box::new(move |_, _, _| {
+            let home = catalog::forge_home();
+            let source = "---\nname: paritycustom\ndescription: 原型对照\n---\n\n自定义正文";
+            match page {
+                PageId::Skills => {
+                    forge_agents::capabilities::save_skill(
+                        &home,
+                        "paritycustom",
+                        &std::collections::BTreeMap::from([(
+                            std::path::PathBuf::from("SKILL.md"),
+                            source.as_bytes().to_vec(),
+                        )]),
+                    )
+                    .expect("预置技能");
+                }
+                PageId::Experts => {
+                    forge_agents::capabilities::save_expert(&home, "paritycustom", source)
+                        .expect("预置专家");
+                }
+                _ => unreachable!(),
+            }
+        }),
+    }];
+    steps.extend(super::support::click_sidebar(page));
+    steps.extend([
+        click("搜索自定义条目", id(search)),
+        Step::Keystrokes { text: "paritycustom" },
+        settle_stable(toggle),
+        click("选择自定义条目", id("entry-card-0")),
+        settle_stable(edit),
+        Step::ExpectState(Box::new(move |_, window, _| {
+            for name in [toggle, edit, delete] {
+                assert!(window.find(ElementId::from(name)).visible(), "{name} 应可见");
+            }
+        })),
+    ]);
+    steps.extend(dark_snapshots("light", "dark"));
+    parity_data(name, steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         overview_scenario(),
@@ -693,6 +751,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         settings_scenario(),
         command_palette_scenario(),
         project_overflow_scenario(),
+        custom_detail_scenario(PageId::Skills, "parity-custom-skill"),
+        custom_detail_scenario(PageId::Experts, "parity-custom-expert"),
         active_list_scroll_scenario(PageId::Skills, "skill-list", "parity-skill-scroll-active"),
         active_list_scroll_scenario(
             PageId::Experts,
