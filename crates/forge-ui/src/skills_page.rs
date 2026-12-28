@@ -15,14 +15,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
 use crate::catalog::{self, Entry};
-use crate::common::widgets::{self, TreeState};
+use crate::common::widgets::{self, CapabilityListKey, TreeState};
 use crate::pages::{NavEvent, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,6 +393,7 @@ pub struct SkillsPage {
     /// 装配种子是否已应用（首个快照重建状态；此后写径回流不重置用户状态）。
     scan_seeded: bool,
     list_scroll: ScrollHandle,
+    list_focus: FocusHandle,
     pending_scroll_to: Option<String>,
     _search_events: Subscription,
     _name_events: Subscription,
@@ -497,6 +498,7 @@ pub fn build<W: 'static>(
                 }
             },
         );
+        let list_focus = cx.focus_handle();
         let edit_tree = cx.new(|cx| TreeState::new(cx));
         let view_tree = cx.new(|cx| TreeState::new(cx));
         let edit_tree_events = cx.observe_in(&edit_tree, window, |page, tree, window, cx| {
@@ -519,6 +521,7 @@ pub fn build<W: 'static>(
             pending_selection: seed.selection.clone(),
             scan_seeded: false,
             list_scroll: ScrollHandle::default(),
+            list_focus,
             pending_scroll_to: None,
             edit_tree,
             view_tree,
@@ -789,6 +792,10 @@ impl SkillsPage {
         let Some(name) = self.pending_scroll_to.take() else {
             return;
         };
+        self.scroll_entry_into_view(&name);
+    }
+
+    fn scroll_entry_into_view(&self, name: &str) {
         let entries = self.scan_entries();
         if let Some(ix) = self
             .state
@@ -796,7 +803,34 @@ impl SkillsPage {
             .iter()
             .position(|entry| entry.name == name)
         {
-            self.list_scroll.scroll_to_item(ix);
+            widgets::scroll_card_into_view(&self.list_scroll, ix);
+        }
+    }
+
+    fn on_list_key(&mut self, key: CapabilityListKey, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.scan_entries();
+        let target = match key {
+            CapabilityListKey::Confirm => self.state.selected.clone(),
+            CapabilityListKey::Prev | CapabilityListKey::Next => {
+                let names: Vec<String> = self
+                    .state
+                    .visible(&entries)
+                    .into_iter()
+                    .map(|entry| entry.name.clone())
+                    .collect();
+                widgets::adjacent_entry_name(
+                    self.state.selected.as_deref(),
+                    &names,
+                    key == CapabilityListKey::Next,
+                )
+            }
+        };
+        let Some(name) = target else {
+            return;
+        };
+        self.request_select_entry(name.clone(), window, cx);
+        if self.state.selected.as_deref() == Some(name.as_str()) {
+            self.scroll_entry_into_view(&name);
         }
     }
 
@@ -1569,7 +1603,13 @@ impl SkillsPage {
                 )
             })
             .collect();
-        let list = widgets::capability_list_container("skill-list", &self.list_scroll, cards);
+        let list = widgets::capability_list_container(
+            "skill-list",
+            &self.list_scroll,
+            &self.list_focus,
+            cx.listener(|page, key, window, cx| page.on_list_key(*key, window, cx)),
+            cards,
+        );
         widgets::capability_left_pane(cx, "skills-search-input", &self.search, list)
     }
 

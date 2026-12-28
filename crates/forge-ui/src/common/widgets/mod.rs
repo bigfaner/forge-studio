@@ -38,9 +38,10 @@ pub use capability_dialogs::{
     delete_target_row, open_delete_cascade_dialog, open_unsaved_guard_dialog,
 };
 pub use capability_shell::{
-    CapabilityEntryItem, CapabilityHeaderActionsSpec, capability_entry_card,
+    CAPABILITY_LIST_CONTEXT, CapabilityEntryItem, CapabilityHeaderActionsSpec, CapabilityListKey,
+    ListConfirm, ListDown, ListUp, adjacent_entry_name, capability_entry_card,
     capability_header_actions, capability_left_pane, capability_list_container,
-    capability_split_shell,
+    capability_split_shell, scroll_card_into_view,
 };
 pub use clipboard::copy_button;
 pub use crumbs_bar::crumbs_bar;

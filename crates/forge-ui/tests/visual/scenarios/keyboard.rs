@@ -1,21 +1,27 @@
 //! 键盘走查：顶栏后退/前进按钮无历史时禁用、切页后启用并点击回退，
 //! 快捷键沿历史前进/后退，脏编辑态回退先弹离开确认；⌘K 快速跳转面板在
-//! 任意页打开并聚焦输入、键入过滤、回车直达；⌘B / ⌘⇧B 切换左树与右栏零竖条收起/展开。
+//! 任意页打开并聚焦输入、键入过滤、回车直达；⌘B / ⌘⇧B 切换左树与右栏零竖条收起/展开；
+//! 技能 / 专家列表持焦点时 ↑ / ↓ 移动焦点并滚入视口、Enter 打开，搜索框内的方向键归输入框。
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use forge_ui::catalog;
 use forge_ui::pages::PageId;
 use forge_ui::shell::NavDirection;
 use forge_ui::shell::shortcuts::Action;
 use forge_ui::shell::secondary_keystroke_source;
 use forge_ui::shell::command_palette::keystroke_source;
+use forge_ui::skills_page::SkillView;
 use gpui_kit::component::IndexPath;
 use gpui_kit::test::TestWindowExt as _;
 use forge_ui::Studio;
-use gpui_kit::{App, ElementId, Point, Window, px};
+use gpui_kit::{App, ElementId, Point, SharedString, Window, px};
 
-use super::support::{click, click_sidebar, scenario, settle_projects_loaded, skills_state};
+use super::support::{
+    capability_home, click, click_sidebar, experts_state, scenario, settle_projects_loaded,
+    skills_state,
+};
 use crate::harness::{Expect, Scenario, Step, frame, id, probe_point, settle_when};
 
 fn palette_row_labels(window: &Window) -> Vec<String> {
@@ -352,10 +358,172 @@ fn panel_toggle_scenario() -> Scenario {
     scenario("keyboard-panel-toggles", steps)
 }
 
+/// 预置 16 个自定义技能，让技能列表溢出视口以验证焦点项滚动跟随。
+fn preset_list_skills() -> Step {
+    Step::Act {
+        describe: "预置自定义技能列表",
+        action: Box::new(|_, _, _| {
+            for ix in 0..16 {
+                let name = format!("kb-list-{ix:02}");
+                let dir = capability_home()
+                    .join("capabilities")
+                    .join("skills")
+                    .join(&name);
+                std::fs::create_dir_all(&dir).expect("创建技能正本目录");
+                std::fs::write(
+                    dir.join("SKILL.md"),
+                    format!("---\nname: {name}\ndescription: 列表键盘走查 {ix:02}\n---\n\n正文\n"),
+                )
+                .expect("写入 SKILL.md");
+            }
+        }),
+    }
+}
+
+fn card_bounds(window: &Window, ix: usize) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    window
+        .find(ElementId::from(SharedString::from(format!("entry-card-{ix}"))))
+        .bounds()
+}
+
+fn card_in_view(window: &Window, list: &'static str, ix: usize) -> bool {
+    let list = window.find(ElementId::from(list)).bounds();
+    let card = card_bounds(window, ix);
+    card.origin.y >= list.origin.y
+        && card.origin.y + card.size.height <= list.origin.y + list.size.height
+}
+
+fn entry_names(entries: Vec<catalog::Entry>) -> Vec<String> {
+    entries.into_iter().map(|entry| entry.name).collect()
+}
+
+fn selected_ix(selected: Option<&str>, names: &[String]) -> Option<usize> {
+    selected.and_then(|selected| names.iter().position(|name| name == selected))
+}
+
+fn expect_skill_focus(ix: usize) -> Expect {
+    Box::new(move |studio: &Studio, window: &Window, cx: &App| {
+        let names = entry_names(catalog::skills());
+        assert_eq!(
+            selected_ix(skills_state(studio, cx).selected.as_deref(), &names),
+            Some(ix),
+            "焦点项应为第 {ix} 项"
+        );
+        assert!(
+            card_in_view(window, "skill-list", ix),
+            "焦点项 {ix} 应在列表视口内"
+        );
+    })
+}
+
+/// 等到当前选中项（即列表焦点项）滚入列表视口。
+fn settle_focus_in_view(list: &'static str, names: fn() -> Vec<String>, selected: fn(&Studio, &App) -> Option<String>) -> Step {
+    settle_when("焦点项滚入列表视口", move |studio, window, cx| {
+        let names = names();
+        selected_ix(selected(studio, cx).as_deref(), &names)
+            .is_some_and(|ix| card_in_view(window, list, ix))
+    })
+}
+
+fn skills_selected(studio: &Studio, cx: &App) -> Option<String> {
+    skills_state(studio, cx).selected.clone()
+}
+
+fn experts_selected(studio: &Studio, cx: &App) -> Option<String> {
+    experts_state(studio, cx).selected.clone()
+}
+
+fn list_navigation_scenario() -> Scenario {
+    let mut steps = vec![preset_list_skills(), settle_projects_loaded()];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend([
+        click("点击首个技能卡使列表持焦点", id("entry-card-0")),
+        Step::ExpectState(expect_skill_focus(0)),
+        Step::Snapshot("list-focus-first"),
+        Step::Keystrokes { text: "down" },
+        settle_focus_in_view("skill-list", || entry_names(catalog::skills()), skills_selected),
+        Step::ExpectState(expect_skill_focus(1)),
+        Step::Keystrokes { text: "down down down down" },
+        settle_focus_in_view("skill-list", || entry_names(catalog::skills()), skills_selected),
+        Step::ExpectState(expect_skill_focus(5)),
+        Step::Snapshot("list-focus-down"),
+        Step::Keystrokes { text: "up" },
+        Step::ExpectState(expect_skill_focus(4)),
+    ]);
+    let last = move |studio: &Studio, cx: &App| {
+        let names = entry_names(catalog::skills());
+        assert_eq!(
+            selected_ix(skills_state(studio, cx).selected.as_deref(), &names),
+            Some(names.len() - 1),
+            "首项再按 ↑ 回绕到末项"
+        );
+    };
+    steps.extend([
+        Step::Keystrokes { text: "up up up up up" },
+        settle_focus_in_view("skill-list", || entry_names(catalog::skills()), skills_selected),
+        Step::ExpectState(Box::new(move |studio, window, cx| {
+            last(studio, cx);
+            let names = entry_names(catalog::skills());
+            assert!(
+                card_in_view(window, "skill-list", names.len() - 1),
+                "回绕到末项后应滚入视口"
+            );
+        })),
+        Step::Snapshot("list-focus-wrap-bottom"),
+        Step::Keystrokes { text: "down" },
+        settle_focus_in_view("skill-list", || entry_names(catalog::skills()), skills_selected),
+        Step::ExpectState(expect_skill_focus(0)),
+        Step::Keystrokes { text: "enter" },
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            let state = skills_state(studio, cx);
+            assert_eq!(state.view, SkillView::Source, "Enter 打开焦点项源文");
+            assert_eq!(
+                selected_ix(state.selected.as_deref(), &entry_names(catalog::skills())),
+                Some(0)
+            );
+        })),
+        Step::Snapshot("list-enter-open"),
+        click("聚焦技能搜索框", id("skills-search-input")),
+        Step::Keystrokes { text: "down down" },
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            assert_eq!(
+                selected_ix(skills_state(studio, cx).selected.as_deref(), &entry_names(catalog::skills())),
+                Some(0),
+                "搜索框内的方向键归输入框，不移动列表焦点"
+            );
+        })),
+        Step::Snapshot("list-search-input-keeps-arrows"),
+    ]);
+    scenario("keyboard-list-navigation", steps)
+}
+
+fn experts_list_scenario() -> Scenario {
+    let mut steps = vec![settle_projects_loaded()];
+    steps.extend(click_sidebar(PageId::Experts));
+    steps.extend([
+        click("点击首个专家卡使列表持焦点", id("entry-card-0")),
+        Step::Keystrokes { text: "down" },
+        settle_focus_in_view("expert-list", || entry_names(catalog::experts()), experts_selected),
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let names = entry_names(catalog::experts());
+            assert_eq!(
+                selected_ix(experts_state(studio, cx).selected.as_deref(), &names),
+                Some(1),
+                "专家列表 ↓ 焦点落到第二项"
+            );
+            assert!(card_in_view(window, "expert-list", 1));
+        })),
+        Step::Snapshot("experts-list-focus-down"),
+    ]);
+    scenario("keyboard-experts-list-navigation", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         nav_history_scenario(),
         command_palette_scenario(),
         panel_toggle_scenario(),
+        list_navigation_scenario(),
+        experts_list_scenario(),
     ]
 }

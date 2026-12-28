@@ -99,6 +99,13 @@ const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 3] = [
     }),
 ];
 
+/// 技能 / 专家列表（`widgets::CAPABILITY_LIST_CONTEXT` 上下文）的 ↑ / ↓ / Enter。
+const LIST_KEY_ACTIONS: [(&str, ActionFactory); 3] = [
+    ("up", || Box::new(widgets::ListUp)),
+    ("down", || Box::new(widgets::ListDown)),
+    ("enter", || Box::new(widgets::ListConfirm)),
+];
+
 /// 1.1 键位表的修饰位 → gpui keystroke 语法片段。
 const KEYSTROKE_MODIFIERS: [(shortcuts::Modifiers, &str); 4] = [
     (shortcuts::Modifiers::CONTROL, "ctrl"),
@@ -224,6 +231,25 @@ fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
                 Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
             }
         }))
+        .chain(capability_list_key_bindings(cx))
+        .collect()
+}
+
+fn capability_list_key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let context = Rc::new(
+        match KeyBindingContextPredicate::parse(widgets::CAPABILITY_LIST_CONTEXT) {
+            Ok(predicate) => predicate,
+            Err(_) => unreachable!("键位上下文是静态合法语法"),
+        },
+    );
+    LIST_KEY_ACTIONS
+        .iter()
+        .map(|(key, action)| {
+            match KeyBinding::load(key, action(), Some(Rc::clone(&context)), false, None, cx) {
+                Ok(binding) => binding,
+                Err(_) => unreachable!("列表键位只含合法键名"),
+            }
+        })
         .collect()
 }
 
@@ -3651,6 +3677,167 @@ mod tests {
         studio.read_with(cx, |studio, _| {
             assert!(studio.milestone_crumb_labels().is_empty());
         });
+    }
+
+    fn press_list_key(
+        window: gpui_kit::WindowHandle<Studio>,
+        key: &'static str,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            let key = Keystroke::parse_with_os(key, cx.platform_info().os)
+                .expect("列表键位映射为合法 keystroke");
+            window.dispatch_keystroke(key, cx);
+            window.render_frame(cx);
+        })
+        .expect("列表按键分发");
+    }
+
+    fn skills_visible(
+        studio: &Entity<Studio>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (usize, Option<usize>) {
+        let page = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
+            .expect("技能页已挂载")
+            .downcast::<crate::skills_page::SkillsPage>()
+            .expect("技能页类型匹配");
+        page.read_with(cx, |page, _| {
+            let entries = page.scan_entries();
+            let visible = page.state().visible(&entries);
+            (
+                visible.len(),
+                page.state()
+                    .selected
+                    .as_ref()
+                    .and_then(|name| visible.iter().position(|entry| &entry.name == name)),
+            )
+        })
+    }
+
+    fn experts_visible(
+        studio: &Entity<Studio>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (usize, Option<usize>) {
+        let page = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
+            .expect("专家页已挂载")
+            .downcast::<crate::experts_page::ExpertsPage>()
+            .expect("专家页类型匹配");
+        page.read_with(cx, |page, _| {
+            let entries = page.scan_entries();
+            let visible = page.state().visible(&entries);
+            (
+                visible.len(),
+                page.state()
+                    .selected
+                    .as_ref()
+                    .and_then(|name| visible.iter().position(|entry| &entry.name == name)),
+            )
+        })
+    }
+
+    fn click_card(
+        window: gpui_kit::WindowHandle<Studio>,
+        ix: usize,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(card_id(ix), cx);
+            window.render_frame(cx);
+        })
+        .expect("点击条目卡");
+    }
+
+    fn card_id(ix: usize) -> ElementId {
+        ElementId::from(SharedString::from(format!("entry-card-{ix}")))
+    }
+
+    fn expect_card_inside_list(
+        window: gpui_kit::WindowHandle<Studio>,
+        list: &'static str,
+        ix: usize,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let list = window.find(ElementId::from(list)).bounds();
+            let card = window.find(card_id(ix)).bounds();
+            assert!(
+                card.origin.y >= list.origin.y
+                    && card.origin.y + card.size.height <= list.origin.y + list.size.height,
+                "焦点项 {ix} 应滚入视口：list {list:?} card {card:?}"
+            );
+        })
+        .expect("焦点项视口断言");
+    }
+
+    #[gpui_kit::test]
+    fn skills_list_arrow_keys_move_focus_and_enter_opens_only_when_list_focused(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (window, studio) = open_studio(cx, counting_loader(&Arc::new(AtomicU64::new(0))));
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| studio.open_page(PageId::Skills));
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("首帧渲染");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("扫描回流后渲染");
+        let (count, _) = skills_visible(&studio, cx);
+        assert!(count >= 4, "断言需可回绕列表，实际 {count} 项");
+        let last = count - 1;
+
+        click_card(window, 0, cx);
+        assert_eq!(skills_visible(&studio, cx).1, Some(0));
+        press_list_key(window, "down", cx);
+        assert_eq!(skills_visible(&studio, cx).1, Some(1));
+        expect_card_inside_list(window, "skill-list", 1, cx);
+        press_list_key(window, "up", cx);
+        assert_eq!(skills_visible(&studio, cx).1, Some(0));
+        press_list_key(window, "up", cx);
+        assert_eq!(skills_visible(&studio, cx).1, Some(last), "端点回绕");
+        expect_card_inside_list(window, "skill-list", last, cx);
+        press_list_key(window, "enter", cx);
+        assert_eq!(
+            skills_visible(&studio, cx).1,
+            Some(last),
+            "回车打开当前焦点项"
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("skills-search-input", cx);
+            window.render_frame(cx);
+        })
+        .expect("聚焦搜索框");
+        press_list_key(window, "down", cx);
+        assert_eq!(
+            skills_visible(&studio, cx).1,
+            Some(last),
+            "搜索框内的方向键归输入框，不移动列表焦点"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn experts_list_arrow_keys_move_focus(cx: &mut gpui_kit::TestAppContext) {
+        let (window, studio) = open_studio(cx, counting_loader(&Arc::new(AtomicU64::new(0))));
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| studio.open_page(PageId::Experts));
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("首帧渲染");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("扫描回流后渲染");
+        let (count, _) = experts_visible(&studio, cx);
+        assert!(count >= 2, "断言需至少两项，实际 {count} 项");
+
+        click_card(window, 0, cx);
+        assert_eq!(experts_visible(&studio, cx).1, Some(0));
+        press_list_key(window, "down", cx);
+        assert_eq!(experts_visible(&studio, cx).1, Some(1));
+        expect_card_inside_list(window, "expert-list", 1, cx);
     }
 
     fn open_studio_for_home(

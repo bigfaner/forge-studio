@@ -6,10 +6,11 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, px,
+    Action, AnyElement, App, ClickEvent, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
+use std::rc::Rc;
 
 use super::detail::entry_toggle;
 use super::entry::{EntryCard, entry_card};
@@ -99,15 +100,77 @@ pub fn capability_left_pane(
         .into_any_element()
 }
 
+gpui_kit::actions!(capability_list, [ListUp, ListDown, ListConfirm]);
+
+/// 技能 / 专家列表容器的键位上下文，`shell` 的 `bind_keys` 只在此上下文注册 ↑ / ↓ / Enter。
+pub const CAPABILITY_LIST_CONTEXT: &str = "CapabilityList";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapabilityListKey {
+    Prev,
+    Next,
+    Confirm,
+}
+
+type ListKeyHandler = Rc<dyn Fn(&CapabilityListKey, &mut Window, &mut App)>;
+
+/// 列表焦点从当前项移到相邻可见项：无选中项时 ↓ 落首项、↑ 落末项，端点回绕。
+#[must_use]
+pub fn adjacent_entry_name(
+    selected: Option<&str>,
+    names: &[String],
+    forward: bool,
+) -> Option<String> {
+    let len = names.len();
+    if len == 0 {
+        return None;
+    }
+    let ix = selected.and_then(|selected| names.iter().position(|name| name == selected));
+    let next = match (ix, forward) {
+        (Some(ix), true) => (ix + 1) % len,
+        (Some(ix), false) => (ix + len - 1) % len,
+        (None, true) => 0,
+        (None, false) => len - 1,
+    };
+    Some(names[next].clone())
+}
+
+fn list_key_action<A: Action>(
+    on_key: ListKeyHandler,
+    key: CapabilityListKey,
+) -> impl Fn(&A, &mut Window, &mut App) {
+    move |_, window, cx| on_key(&key, window, cx)
+}
+
+/// 条目卡滚入视口：`vertical_scrollbar` 把滚动条层注入为容器首子元素，卡片的子下标从 1 起。
+pub fn scroll_card_into_view(scroll_handle: &ScrollHandle, card_ix: usize) {
+    scroll_handle.scroll_to_item(card_ix + 1);
+}
+
+/// 列表容器持焦点时 ↑ / ↓ / Enter 经 `on_key` 上抛；搜索框在容器外，输入框内的方向键归输入框。
 #[must_use]
 pub fn capability_list_container(
     id: &'static str,
     scroll_handle: &ScrollHandle,
+    focus: &FocusHandle,
+    on_key: impl Fn(&CapabilityListKey, &mut Window, &mut App) + 'static,
     cards: Vec<AnyElement>,
 ) -> AnyElement {
+    let on_key: ListKeyHandler = Rc::new(on_key);
     div()
         .id(id)
         .test_support()
+        .key_context(CAPABILITY_LIST_CONTEXT)
+        .track_focus(focus)
+        .on_action(list_key_action::<ListUp>(
+            Rc::clone(&on_key),
+            CapabilityListKey::Prev,
+        ))
+        .on_action(list_key_action::<ListDown>(
+            Rc::clone(&on_key),
+            CapabilityListKey::Next,
+        ))
+        .on_action(list_key_action::<ListConfirm>(on_key, CapabilityListKey::Confirm))
         .size_full()
         .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
         .track_scroll(scroll_handle)
@@ -184,4 +247,45 @@ pub fn capability_split_shell(
             ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adjacent_entry_name;
+
+    fn names(values: &[&str]) -> Vec<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn adjacent_entry_wraps_at_both_ends() {
+        let list = names(&["a", "b", "c"]);
+        assert_eq!(
+            adjacent_entry_name(Some("c"), &list, true).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            adjacent_entry_name(Some("a"), &list, false).as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            adjacent_entry_name(Some("a"), &list, true).as_deref(),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn adjacent_entry_without_selection_lands_on_matching_end() {
+        let list = names(&["a", "b"]);
+        assert_eq!(adjacent_entry_name(None, &list, true).as_deref(), Some("a"));
+        assert_eq!(
+            adjacent_entry_name(None, &list, false).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            adjacent_entry_name(Some("filtered-out"), &list, false).as_deref(),
+            Some("b")
+        );
+        assert_eq!(adjacent_entry_name(None, &[], true), None);
+    }
 }
