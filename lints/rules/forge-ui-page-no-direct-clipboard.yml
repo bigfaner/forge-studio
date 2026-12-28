@@ -4,6 +4,7 @@ severity: error
 files:
   - "crates/forge-ui/src/*_page.rs"
   - "crates/forge-ui/src/shell.rs"
+  - "crates/forge-ui/src/shell/**/*.rs"
 message: "页面文件直接取用 gpui-kit Clipboard；复制按钮必须经 widgets 预设"
 note: |
   修复：改用 forge-ui widgets 预设（widgets::copy_button），页面只传语义不传样式。

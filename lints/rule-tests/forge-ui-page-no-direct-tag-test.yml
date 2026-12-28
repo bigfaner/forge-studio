@@ -12,6 +12,9 @@ valid:
   - |
     use gpui_kit::component::tag::TagVariants as _;
     fn v(t: gpui_kit::component::tag::TagVariant) -> bool { t.is_success() }
+  - |
+    // shell/ 子模块经 widgets 预设取 Tag
+    fn chip(cx: &gpui_kit::App) -> impl IntoElement { crate::widgets::status_tag(cx) }
 invalid:
   - |
     use gpui_kit::component::tag::Tag;
@@ -23,3 +26,5 @@ invalid:
     fn chip() -> impl IntoElement {
         gpui_kit::component::tag::Tag::new("ok")
     }
+  - |
+    fn chip() -> impl IntoElement { gpui_kit::component::tag::Tag::new("ok") }

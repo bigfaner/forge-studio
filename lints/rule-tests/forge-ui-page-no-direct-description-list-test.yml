@@ -11,6 +11,8 @@ valid:
   - |
     use gpui_kit::component::table::{Column, DataTable};
     fn t() -> Column { Column::new("name") }
+  - |
+    fn kv(cx: &gpui_kit::App) -> impl IntoElement { crate::widgets::kv_row(cx, "k", "v") }
 invalid:
   - |
     use gpui_kit::component::description_list::{DescriptionList, DescriptionItem};
@@ -20,3 +22,5 @@ invalid:
     fn kv() -> impl IntoElement {
         gpui_kit::component::description_list::DescriptionList::new()
     }
+  - |
+    fn kv() -> impl IntoElement { gpui_kit::component::description_list::DescriptionList::new() }

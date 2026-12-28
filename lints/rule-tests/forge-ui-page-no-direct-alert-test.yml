@@ -11,6 +11,8 @@ valid:
   - |
     use gpui_kit::component::notification::Notification;
     fn n() -> Notification { Notification::new("saved") }
+  - |
+    fn notice() -> impl IntoElement { crate::widgets::warning_alert("x") }
 invalid:
   - |
     use gpui_kit::component::alert::Alert;
@@ -22,3 +24,5 @@ invalid:
     fn tip() -> impl IntoElement {
         gpui_kit::component::alert::Alert::warning("注意")
     }
+  - |
+    fn notice() -> impl IntoElement { gpui_kit::component::alert::Alert::new("x") }

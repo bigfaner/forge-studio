@@ -4,6 +4,7 @@ severity: error
 files:
   - "crates/forge-ui/src/lib.rs"
   - "crates/forge-ui/src/shell.rs"
+  - "crates/forge-ui/src/shell/**/*.rs"
 message: "forge-ui 启动期禁止在构造函数（new / init）内同步做聚合读（load_shell_counts / task_stats / project_counts / list_*）"
 note: |
   修复：构造期只登记读入口（CountsLoader / ProjectListSource 等函数指针或闭包），

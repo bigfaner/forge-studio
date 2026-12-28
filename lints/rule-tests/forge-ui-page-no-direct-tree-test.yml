@@ -14,6 +14,8 @@ valid:
   - |
     use gpui_kit::component::resizable::{h_resizable, resizable_panel};
     fn r() -> impl IntoElement { h_resizable("pane") }
+  - |
+    fn rail() -> Entity<crate::widgets::TreeState> { crate::widgets::file_list_rail() }
 invalid:
   - |
     use gpui_kit::component::tree::TreeState;
@@ -25,3 +27,5 @@ invalid:
     fn state(cx: &mut gpui_kit::App) -> gpui_kit::Entity<gpui_kit::component::tree::TreeState> {
         cx.new(|cx| gpui_kit::component::tree::TreeState::new(cx))
     }
+  - |
+    fn rail() -> Entity<gpui_kit::component::tree::TreeState> { Entity::new(gpui_kit::component::tree::TreeState::new()) }

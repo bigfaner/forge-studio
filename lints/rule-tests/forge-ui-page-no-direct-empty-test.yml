@@ -11,6 +11,8 @@ valid:
   - |
     use gpui_kit::component::dialog::DialogFooter;
     fn f() -> DialogFooter { DialogFooter::default() }
+  - |
+    fn blank() -> impl IntoElement { crate::widgets::empty_state("none") }
 invalid:
   - |
     use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
@@ -20,3 +22,5 @@ invalid:
     fn blank() -> impl IntoElement {
         gpui_kit::component::empty::Empty::new()
     }
+  - |
+    fn blank() -> impl IntoElement { gpui_kit::component::empty::Empty::new() }

@@ -11,6 +11,8 @@ valid:
   - |
     use gpui_kit::component::resizable::{h_resizable, resizable_panel};
     fn r() -> impl IntoElement { h_resizable("pane") }
+  - |
+    fn row() -> impl IntoElement { crate::widgets::entry_card() }
 invalid:
   - |
     use gpui_kit::component::list::ListItem;
@@ -22,3 +24,5 @@ invalid:
     fn item() -> impl IntoElement {
         gpui_kit::component::list::ListItem::new("entry-1")
     }
+  - |
+    fn row() -> impl IntoElement { gpui_kit::component::list::ListItem::new("row") }

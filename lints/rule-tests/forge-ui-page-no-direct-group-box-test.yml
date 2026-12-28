@@ -11,6 +11,8 @@ valid:
   - |
     use gpui_kit::component::sidebar::{Sidebar, SidebarMenu};
     fn sb() -> Sidebar { Sidebar::new() }
+  - |
+    fn group() -> impl IntoElement { crate::widgets::kv_group("g") }
 invalid:
   - |
     use gpui_kit::component::group_box::GroupBox;
@@ -24,3 +26,5 @@ invalid:
     fn box_() -> impl IntoElement {
         gpui_kit::component::group_box::GroupBox::primary()
     }
+  - |
+    fn group() -> impl IntoElement { gpui_kit::component::group_box::GroupBox::new("g") }

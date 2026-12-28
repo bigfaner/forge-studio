@@ -11,6 +11,8 @@ valid:
   - |
     use gpui_kit::component::button::Button;
     fn b() -> Button { Button::new("copy") }
+  - |
+    fn copy(id: &'static str) -> impl IntoElement { crate::widgets::copy_button(id) }
 invalid:
   - |
     use gpui_kit::component::clipboard::Clipboard;
@@ -22,3 +24,5 @@ invalid:
     fn cp() -> impl IntoElement {
         gpui_kit::component::clipboard::Clipboard::new("abc")
     }
+  - |
+    fn copy(id: &'static str) -> impl IntoElement { gpui_kit::component::clipboard::Clipboard::new(id) }

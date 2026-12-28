@@ -22,6 +22,9 @@ valid:
         .detach();
         Self {}
     }
+  - |
+    // shell/ 子模块：退层出口构造期只登记动作，不做同步读
+    pub fn new(active: impl Fn() -> bool, exit: impl Fn()) -> Self { EscapeExit::new(active, exit) }
 invalid:
   - |
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -51,4 +54,9 @@ invalid:
     pub fn new() -> Self {
         let p = project_counts(&root);
         Self { p }
+    }
+  - |
+    pub fn new() -> Self {
+        let rows = list_skills(&root);
+        Self { rows }
     }

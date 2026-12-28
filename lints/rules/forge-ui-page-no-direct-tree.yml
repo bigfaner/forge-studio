@@ -4,6 +4,7 @@ severity: error
 files:
   - "crates/forge-ui/src/*_page.rs"
   - "crates/forge-ui/src/shell.rs"
+  - "crates/forge-ui/src/shell/**/*.rs"
 message: "页面文件直接取用 gpui-kit tree 模块（Tree/TreeState/TreeItem 等）；文件树必须经 widgets 预设 file_list"
 note: |
   修复：页面经 widgets 再导出的 TreeState 持有树状态（编辑态与只读态各一 Entity<TreeState>），
