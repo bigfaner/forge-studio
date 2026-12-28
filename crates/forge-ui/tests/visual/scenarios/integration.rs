@@ -23,9 +23,9 @@ use super::skills::{BADGE_PROJ_KEY, badge_fixture_steps};
 use super::support::{
     agent_card_ix, click, click_sidebar, click_toast, expect_dialog, expect_no_report_line,
     expect_toast_count, expect_toasts_disjoint, expect_viewport, hover_toast_stack,
-    integration_state, page_of, page_text, reload_studio, scenario, scenarios_on, select_project_steps,
-    select_row, select_row_visible, settle_dialog_stable, settle_toasts, settle_toasts_placed,
-    text_under, visible_toasts,
+    integration_state, page_of, page_text, reload_studio, scenario, scenarios_on,
+    select_project_steps, select_row, select_row_visible, settle_dialog_stable, settle_toasts,
+    settle_toasts_placed, text_under, visible_toasts,
 };
 
 use crate::harness::{Anchor, Scenario, Step, id, settle_stable, settle_when};
@@ -211,27 +211,45 @@ fn fingerprint(hook: bool) -> Scenario {
         ),
         Step::Snapshot("filtered"),
         Step::Act {
-            describe: "点击筛选结果的查看快捷入口",
-            action: Box::new(move |_, window, cx| {
-                let ix = row.get().expect("匹配行");
-                let key = ElementId::from(SharedString::from(format!("goto-{ix}")));
-                let button = window.find(key.clone());
-                assert_eq!(button.label(), Some("查看 ↗"));
-                assert!(
-                    button.visible() && button.bounds().bottom() <= window.viewport_size().height
-                );
-                crate::harness::click(window, &Anchor::By(key), cx);
+            describe: "点击筛选结果的详情快捷入口",
+            action: Box::new({
+                let row = std::rc::Rc::clone(&row);
+                move |_, window, cx| {
+                    let ix = row.get().expect("匹配行");
+                    let key = ElementId::from(SharedString::from(format!("detail-{ix}")));
+                    let button = window.find(key.clone());
+                    assert_eq!(button.label(), Some("详情"));
+                    assert!(
+                        button.visible()
+                            && button.bounds().bottom() <= window.viewport_size().height
+                    );
+                    crate::harness::click(window, &Anchor::By(key), cx);
+                }
             }),
         },
-        settle_when("进入卡片页并展开", move |studio, window, cx| {
-            studio.current_page() == page
-                && super::support::capability_page_ready(studio, page, cx)
-                && visible(window, expanded)
+        settle_when("行内详情 Popover 展开", {
+            let row = std::rc::Rc::clone(&row);
+            move |_, window, _| {
+                let ix = row.get().expect("匹配行");
+                window
+                    .try_find(ElementId::from(SharedString::from(format!(
+                        "detail-pop-{ix}-content"
+                    ))))
+                    .is_some_and(|node| node.visible())
+            }
         }),
-        settle_stable("展开收敛", expanded),
         Step::ExpectState(Box::new(move |studio, window, _| {
-            assert_eq!(studio.current_page(), page);
-            assert!(visible(window, expanded));
+            let _ = expanded;
+            assert_eq!(studio.current_page(), PageId::Integration);
+            let ix = row.get().expect("匹配行");
+            assert!(
+                window
+                    .try_find(ElementId::from(SharedString::from(format!(
+                        "detail-pop-{ix}-content"
+                    ))))
+                    .is_some_and(|node| node.visible())
+            );
+            let _ = page;
         })),
         Step::Snapshot("expanded"),
     ]);
@@ -920,9 +938,7 @@ fn toast_no_jump_steps(landed: std::rc::Rc<std::cell::RefCell<Option<String>>>) 
 
 fn viewport_1280_steps() -> Vec<Step> {
     vec![
-        Step::Resize {
-            size: CLI_VIEWPORT,
-        },
+        Step::Resize { size: CLI_VIEWPORT },
         Step::ExpectState(expect_viewport(CLI_VIEWPORT)),
     ]
 }
@@ -930,7 +946,9 @@ fn viewport_1280_steps() -> Vec<Step> {
 fn find_placeholder_row(window: &Window) -> Option<usize> {
     (0..8).find(|ix| {
         window
-            .try_find(SharedString::from(format!("integration-row-{ix}-placeholder")))
+            .try_find(SharedString::from(format!(
+                "integration-row-{ix}-placeholder"
+            )))
             .is_some_and(|el| el.visible())
     })
 }
@@ -952,8 +970,12 @@ fn no_cli_banner_scenario() -> Scenario {
         }),
         Step::ExpectState(Box::new(|studio, window, cx| {
             expect_integration_selected(studio, window, cx);
-            let banner = window.find(ElementId::from("integration-no-forge-cli")).bounds();
-            let picker = window.find(ElementId::from("integration-agent-picker")).bounds();
+            let banner = window
+                .find(ElementId::from("integration-no-forge-cli"))
+                .bounds();
+            let picker = window
+                .find(ElementId::from("integration-agent-picker"))
+                .bounds();
             assert!(
                 banner.origin.y >= picker.bottom(),
                 "横幅应紧贴页头之下：banner={banner:?} picker={picker:?}"
@@ -963,7 +985,9 @@ fn no_cli_banner_scenario() -> Scenario {
                 CLI_MISSING_BANNER,
                 "横幅文案"
             );
-            let go = window.find(ElementId::from("integration-go-settings")).bounds();
+            let go = window
+                .find(ElementId::from("integration-go-settings"))
+                .bounds();
             assert!(
                 go.origin.x >= banner.origin.x
                     && go.right() <= banner.right()
@@ -1023,7 +1047,9 @@ fn no_cli_banner_scenario() -> Scenario {
                 "落地页应显示当前生效为未找到"
             );
             assert!(!visible(window, "settings-forge-cli-path-error"));
-            let input = window.find(ElementId::from("settings-forge-cli-path")).bounds();
+            let input = window
+                .find(ElementId::from("settings-forge-cli-path"))
+                .bounds();
             assert!(
                 input.bottom() <= window.viewport_size().height,
                 "设置页首屏应含 Forge CLI 输入框"
@@ -1032,10 +1058,13 @@ fn no_cli_banner_scenario() -> Scenario {
         Step::Snapshot("landed-settings"),
     ]);
     steps.extend(click_sidebar(PageId::Integration));
-    steps.extend([settle_when("回集成页横幅仍在", |studio, window, _| {
-        studio.current_page() == PageId::Integration
-            && visible(window, "integration-no-forge-cli")
-    })]);
+    steps.extend([settle_when(
+        "回集成页横幅仍在",
+        |studio, window, _| {
+            studio.current_page() == PageId::Integration
+                && visible(window, "integration-no-forge-cli")
+        },
+    )]);
     scenario("integration-no-cli-banner", steps)
 }
 
@@ -1067,7 +1096,12 @@ fn mcp_stale_scenario() -> Scenario {
             let tag = window
                 .try_find(ElementId::from("tag-待更新"))
                 .filter(gpui_kit::test::ElementSnapshot::visible)
-                .unwrap_or_else(|| panic!("MCP 行应显示「待更新」：{}", row_text(window, ix).unwrap_or_default()));
+                .unwrap_or_else(|| {
+                    panic!(
+                        "MCP 行应显示「待更新」：{}",
+                        row_text(window, ix).unwrap_or_default()
+                    )
+                });
             let entry = window
                 .find(ElementId::from(SharedString::from(format!(
                     "integration-row-{ix}-entry"

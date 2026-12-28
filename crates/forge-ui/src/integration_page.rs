@@ -18,6 +18,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::spinner::Spinner;
@@ -28,10 +29,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::Studio;
@@ -332,23 +333,6 @@ fn nav_event_of(row: &IntegrationRow) -> Option<NavEvent> {
             target: NavTarget::Selection(selection),
             selection: Some(row.name.clone()),
         });
-    }
-    if row.can_open_card() {
-        return match row.kind {
-            IntegrationKind::Hook => Some(NavEvent {
-                target: NavTarget::AgentHooks {
-                    expand: row.hook_entry.map(|entry| entry.key().to_owned()),
-                },
-                selection: None,
-            }),
-            IntegrationKind::Mcp => Some(NavEvent {
-                target: NavTarget::AgentMcp {
-                    expand: Some(row.name.clone()),
-                },
-                selection: None,
-            }),
-            IntegrationKind::Skill | IntegrationKind::Expert => None,
-        };
     }
     None
 }
@@ -1089,6 +1073,88 @@ fn render_scope_cell(
     }
 }
 
+fn render_detail_popover(row_ix: usize, row: &IntegrationRow, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let scope_line = |label: &str, cell: &ScopeCell| {
+        let status = match &cell.state {
+            CellState::Status(status) => widgets::status_word(catalog::entry_status(*status)),
+            CellState::Registry => "注册表（需手工核对）",
+            CellState::External => "已安装（外部）",
+            CellState::Disabled => "已禁用",
+            CellState::NoProject => "未选项目",
+            CellState::Absent => "无",
+            CellState::Unsupported => "不支持",
+        };
+        let path_text = cell
+            .rel_path
+            .clone()
+            .filter(|p| !p.is_empty())
+            .or_else(|| cell.path.as_ref().map(|path| path.display().to_string()))
+            .unwrap_or_else(|| "—".to_owned());
+        v_flex()
+            .gap(px(2.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label.to_owned()),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(muted).child(status)),
+            )
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child(path_text),
+            )
+    };
+    let mut box_el = v_flex()
+        .id(SharedString::from(format!("detail-pop-{row_ix}-content")))
+        .test_support()
+        .w(px(380.))
+        .gap(px(8.))
+        .p(px(2.))
+        .child(
+            v_flex()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .child(row.name.clone()),
+                )
+                .child(div().text_size(px(11.5)).text_color(muted).child(format!(
+                    "{} · {}",
+                    row.kind.label(),
+                    row.origin.label()
+                ))),
+        );
+    if !row.summary.is_empty() {
+        box_el = box_el.child(
+            div()
+                .p(px(8.))
+                .rounded(theme.radius)
+                .bg(theme.secondary)
+                .font_family(mono.clone())
+                .text_size(px(11.5))
+                .child(row.summary.clone()),
+        );
+    }
+    box_el
+        .child(scope_line("用户级", &row.user))
+        .child(scope_line("项目级", &row.project))
+        .into_any_element()
+}
+
 impl IntegrationDelegate {
     fn render_entry(&self, row_ix: usize, row: IntegrationRow, cx: &App) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
@@ -1179,11 +1245,6 @@ impl IntegrationDelegate {
     }
 
     fn render_shortcut(&self, row_ix: usize, row: &IntegrationRow) -> AnyElement {
-        let goto_label = if row.can_open_canonical() {
-            "正本 ↗"
-        } else {
-            "查看 ↗"
-        };
         div()
             .id(SharedString::from(format!(
                 "integration-row-{row_ix}-action"
@@ -1195,7 +1256,7 @@ impl IntegrationDelegate {
                     Button::new(SharedString::from(format!("goto-{row_ix}")))
                         .outline()
                         .small()
-                        .label(goto_label)
+                        .label("正本 ↗")
                         .on_click(move |_, _, cx| {
                             let _ = page.update(cx, |_, cx: &mut Context<IntegrationPage>| {
                                 cx.emit(event.clone());
@@ -1203,6 +1264,26 @@ impl IntegrationDelegate {
                         }),
                 )
             })
+            .when(
+                matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp),
+                |cell| {
+                    let row_owned = row.clone();
+                    cell.child(
+                        Popover::new(SharedString::from(format!("detail-pop-{row_ix}")))
+                            .anchor(Anchor::TopRight)
+                            .offset(px(6.))
+                            .trigger(
+                                Button::new(SharedString::from(format!("detail-{row_ix}")))
+                                    .outline()
+                                    .small()
+                                    .label("详情"),
+                            )
+                            .content(move |_: &mut PopoverState, _, cx| {
+                                render_detail_popover(row_ix, &row_owned, cx)
+                            }),
+                    )
+                },
+            )
             .when(row.can_adopt(), |cell| {
                 let page = self.page.clone();
                 let row_for_adopt = row.clone();
@@ -3860,24 +3941,8 @@ mod tests {
                 selection: Some("grilling".into()),
             })
         );
-        assert_eq!(
-            nav_event_of(&hook),
-            Some(NavEvent {
-                target: NavTarget::AgentHooks {
-                    expand: Some(HookEntry::PreToolUse.key().to_owned()),
-                },
-                selection: None,
-            })
-        );
-        assert_eq!(
-            nav_event_of(&mcp),
-            Some(NavEvent {
-                target: NavTarget::AgentMcp {
-                    expand: Some("forge".into()),
-                },
-                selection: None,
-            })
-        );
+        assert_eq!(nav_event_of(&hook), None);
+        assert_eq!(nav_event_of(&mcp), None);
         assert_eq!(nav_event_of(&ext_hook), None);
         assert_eq!(nav_event_of(&ext_mcp), None);
     }
