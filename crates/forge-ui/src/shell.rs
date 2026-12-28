@@ -4412,6 +4412,98 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn escape_clears_clicked_milestone_pin(cx: &mut gpui_kit::TestAppContext) {
+        use crate::pages::project::milestone::MilestonePage;
+        use crate::pages::project::milestone_data::module_ac_node;
+        use forge_infra::ports::Clock as _;
+        use forge_spec::milestone::CreateMilestoneInput;
+        use forge_spec::roadmap::{AcEntryInput, CreateRoadmapInput};
+        use forge_spec::service::SpecService;
+
+        let home = tempfile::tempdir().expect("临时根");
+        let conn = forge_compose::open_forge_db(home.path(), &TestClock).expect("建临时库");
+        let specs = SpecService::from_shared(conn);
+        let roadmap = specs
+            .create_roadmap(
+                &CreateRoadmapInput {
+                    project_key: "proj-a".to_owned(),
+                    slug: "rm-a".to_owned(),
+                    title: "路线图".to_owned(),
+                    brief: None,
+                    ac_entries: Some(vec![AcEntryInput {
+                        id: Some("R-AC1".to_owned()),
+                        criterion: "产品判据".to_owned(),
+                        address: None,
+                    }]),
+                },
+                TestClock.now(),
+            )
+            .expect("建路线图");
+        let milestone = specs
+            .create_milestone(
+                &CreateMilestoneInput {
+                    roadmap_id: roadmap.id,
+                    title: "里程碑".to_owned(),
+                    brief: None,
+                    ac_entries: Some(vec![forge_spec::milestone::AcEntryInput {
+                        id: Some("M1-AC1".to_owned()),
+                        criterion: "模块判据".to_owned(),
+                        address: Some("R-AC1".to_owned()),
+                    }]),
+                },
+                TestClock.now(),
+            )
+            .expect("建里程碑");
+
+        let (window, studio, reader) = open_studio_for_home(home.path(), cx);
+        studio.update(cx, |studio, cx| {
+            studio.forge_root = home.path().to_path_buf();
+            studio.reader = reader;
+            studio.project_key = Some("proj-a".to_owned());
+            studio.navigate(
+                NavTarget::Milestone {
+                    roadmap: "rm-a".to_owned(),
+                    id: milestone.id,
+                },
+                None,
+            );
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("渲染里程碑");
+        cx.run_until_parked();
+
+        let page = studio.read_with(cx, |studio, _| {
+            studio
+                .page_view(PageId::RoadmapXray)
+                .expect("里程碑页已挂载")
+                .downcast::<MilestonePage>()
+                .expect("类型匹配")
+        });
+        assert_eq!(page.read_with(cx, |page, _| page.milestone().pin), None);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("ms-node-1000000", cx);
+            window.render_frame(cx);
+        })
+        .expect("点击模块 AC");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.milestone().pin),
+            Some(module_ac_node(0))
+        );
+
+        press_in_window(window, "escape", cx);
+        assert_eq!(page.read_with(cx, |page, _| page.milestone().pin), None);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.milestone().hover_anchor),
+            None
+        );
+        assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+        press_in_window(window, "escape", cx);
+        assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+    }
+
     fn assert_spec_escape_layers(
         window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
         studio: &Entity<Studio>,
