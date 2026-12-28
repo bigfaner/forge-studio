@@ -293,6 +293,7 @@ fn save_toast(restoring: bool) -> &'static str {
 struct ForgeCliSnapshot {
     saved_path: Option<PathBuf>,
     effective: Option<PathBuf>,
+    load_warning: Option<String>,
 }
 
 #[derive(Debug)]
@@ -361,6 +362,8 @@ impl SettingsPage {
         self.path_input
             .update(cx, |input, cx| input.set_value(text, window, cx));
         self.validate_path(cx);
+        window.refresh();
+        cx.notify();
     }
 
     /// 当前显示的校验错误；`None` 表示输入为空或已通过校验。
@@ -427,11 +430,12 @@ impl SettingsPage {
         cx.spawn(async move |page, cx| {
             let snapshot = cx
                 .background_spawn(async move {
-                    let (settings, _) = settings::load(&forge_root);
+                    let (settings, load_warning) = settings::load(&forge_root);
                     ForgeCliSnapshot {
                         saved_path: settings.forge_cli_path,
                         effective: catalog::forge_cli_location(&forge_root)
                             .map(|location| location.path),
+                        load_warning,
                     }
                 })
                 .await;
@@ -542,6 +546,8 @@ impl SettingsPage {
         self.path_input.update(cx, |input, cx| {
             input.set_value(text.as_str(), window, cx);
         });
+        window.refresh();
+        cx.notify();
     }
 
     fn save_forge_cli_path(&mut self, cx: &mut Context<Self>) {
@@ -559,26 +565,46 @@ impl SettingsPage {
         };
         let check_path = next_path.clone();
         cx.spawn(async move |page, cx| {
-            let saved = cx
+            enum SaveOutcome {
+                Saved(Option<PathBuf>),
+                PathMissing,
+                StoreFailed(std::io::Error),
+            }
+            let outcome = cx
                 .background_spawn(async move {
                     if let Some(path) = &check_path
                         && !SystemProbe.path_exists(path)
                     {
-                        return (Err(std::io::Error::other(PATH_ERROR_NOT_FOUND)), None);
+                        return SaveOutcome::PathMissing;
                     }
-                    let stored = settings::store(&forge_root, &settings);
-                    let effective = stored.as_ref().ok().and_then(|()| {
-                        catalog::forge_cli_location(&forge_root).map(|location| location.path)
-                    });
-                    (stored, effective)
+                    match settings::store(&forge_root, &settings) {
+                        Ok(()) => SaveOutcome::Saved(
+                            catalog::forge_cli_location(&forge_root).map(|location| location.path),
+                        ),
+                        Err(error) => SaveOutcome::StoreFailed(error),
+                    }
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.saving = false;
-                if saved.0.is_err() && next_path.is_some() {
-                    page.path_check.error = Some(PathError::NotFound);
+                match outcome {
+                    SaveOutcome::Saved(effective) => {
+                        page.finish_save(Ok(effective), next_path, restoring, window, cx);
+                    }
+                    SaveOutcome::PathMissing => {
+                        page.path_check.error = Some(PathError::NotFound);
+                        page.finish_save(
+                            Err(std::io::Error::other(PATH_ERROR_NOT_FOUND)),
+                            next_path,
+                            restoring,
+                            window,
+                            cx,
+                        );
+                    }
+                    SaveOutcome::StoreFailed(error) => {
+                        page.finish_save(Err(error), next_path, restoring, window, cx);
+                    }
                 }
-                page.finish_save(saved, next_path, restoring, window, cx);
                 cx.notify();
             });
         })
@@ -587,22 +613,23 @@ impl SettingsPage {
 
     fn finish_save(
         &mut self,
-        saved: (std::io::Result<()>, Option<PathBuf>),
+        saved: std::io::Result<Option<PathBuf>>,
         next_path: Option<PathBuf>,
         restoring: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match saved {
-            (Ok(()), effective) => {
+            Ok(effective) => {
                 self.snapshot = Some(ForgeCliSnapshot {
                     effective,
                     saved_path: next_path,
+                    load_warning: None,
                 });
                 window.push_notification(Notification::success(save_toast(restoring)), cx);
                 cx.emit(ShellStatus::ForgeCliChanged);
             }
-            (Err(error), _) => window.push_notification(
+            Err(error) => window.push_notification(
                 Notification::error(format!("保存 Forge CLI 路径失败：{error}")).autohide(false),
                 cx,
             ),
@@ -636,10 +663,27 @@ impl SettingsPage {
                     })),
             );
         }
-        let body = v_flex()
+        let mut body = v_flex()
             .gap(px(4.))
             .child(kv_row_w(cx, 108., "Forge CLI 可执行文件路径", row))
             .child(kv_row_w(cx, 108., "", self.path_status_value(cx)));
+        if let Some(warning) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.load_warning.as_ref())
+        {
+            body = body.child(kv_row_w(
+                cx,
+                108.,
+                "",
+                div()
+                    .id("settings-load-warning")
+                    .test_support()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(warning.clone()),
+            ));
+        }
         self.path_rows(cx, body)
     }
 
