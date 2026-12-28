@@ -1,6 +1,4 @@
-//! ⌘K 快速跳转：条目索引、模糊排序与面板装配。面板复用 gpui-kit `Command`，
-//! 排序用本模块纯函数 `rank`（宿主侧过滤），导航经 `Studio` 历史栈出口落笔。
-
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
@@ -14,7 +12,6 @@ use crate::pages::{NavTarget, SelectionKind, SpecView};
 use crate::shell::shortcuts::{self, Action, Modifiers};
 use crate::{Studio, project_list::ProjectRow};
 
-/// 1.1 键位表的修饰位 → gpui keystroke 语法片段。
 const KEYSTROKE_MODIFIERS: [(Modifiers, &str); 4] = [
     (Modifiers::CONTROL, "ctrl"),
     (Modifiers::ALT, "alt"),
@@ -22,14 +19,13 @@ const KEYSTROKE_MODIFIERS: [(Modifiers, &str); 4] = [
     (Modifiers::COMMAND, "cmd"),
 ];
 
-/// ⌘K 键位源：取 1.1 表的 `CommandPalette` 行，按宿主平台落成 gpui 语法。
 #[must_use]
 pub fn keystroke_source() -> String {
     let platform = shortcuts::Platform::current();
     let binding = shortcuts::bindings(platform)
         .into_iter()
         .find(|binding| binding.action == Action::CommandPalette)
-        .unwrap_or_else(|| unreachable!("1.1 键位表含 CommandPalette 行"));
+        .unwrap_or_else(|| unreachable!("键位表含 CommandPalette 行"));
     let mut parts: Vec<&str> = KEYSTROKE_MODIFIERS
         .iter()
         .filter(|(flag, _)| binding.modifiers.contains(*flag))
@@ -39,12 +35,11 @@ pub fn keystroke_source() -> String {
     parts.join("-")
 }
 
-/// ⌘K 键帽：顶栏按钮显示，与绑定同源。
 #[must_use]
 pub fn shortcut_kbd(os: gpui_kit::OperatingSystem) -> Kbd {
     Kbd::new(
         Keystroke::parse_with_os(&keystroke_source(), os)
-            .unwrap_or_else(|_| unreachable!("1.1 键位表只含合法修饰位与键名")),
+            .unwrap_or_else(|_| unreachable!("键位表只含合法修饰位与键名")),
     )
 }
 
@@ -61,7 +56,6 @@ pub struct CommandMatch {
     pub score: u32,
 }
 
-/// 面板可直达的目标：条目索引的唯一载荷，回车经此分派。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteTarget {
     Project(String),
@@ -121,7 +115,6 @@ fn entry(
     }
 }
 
-/// 壳状态 → 条目索引：已登记项目切换、当前项目路线图/里程碑/规格、固定页。
 #[must_use]
 pub fn index(
     projects: &[ProjectRow],
@@ -261,7 +254,6 @@ pub fn rank(query: &str, entries: &[CommandEntry]) -> Vec<CommandMatch> {
     matches
 }
 
-/// 当前查询下的可见目标，顺序即面板行序；回车按行号反查。
 #[must_use]
 pub fn visible_targets(query: &str, entries: &[PaletteEntry]) -> Vec<PaletteTarget> {
     let commands: Vec<CommandEntry> = entries.iter().map(|e| e.command.clone()).collect();
@@ -271,10 +263,9 @@ pub fn visible_targets(query: &str, entries: &[PaletteEntry]) -> Vec<PaletteTarg
         .collect()
 }
 
-/// 面板壳自持的会话：输入态实体 + 本轮打开时的条目快照。
 pub struct PaletteSession {
     pub state: Entity<CommandState>,
-    pub entries: Rc<Vec<PaletteEntry>>,
+    pub entries: Rc<RefCell<Rc<[PaletteEntry]>>>,
 }
 
 impl PaletteSession {
@@ -282,47 +273,42 @@ impl PaletteSession {
         let state = cx.new(|cx| CommandState::new(window, cx));
         Self {
             state,
-            entries: Rc::new(entries),
+            entries: Rc::new(RefCell::new(entries.into())),
         }
     }
 
-    #[must_use]
-    pub fn query(&self, cx: &App) -> SharedString {
-        self.state.read(cx).query(cx)
+    pub fn replace_entries(&self, entries: Vec<PaletteEntry>) {
+        *self.entries.borrow_mut() = entries.into();
     }
 
-    /// 面板当前第 `row` 行对应的跳转目标。
     #[must_use]
-    pub fn target_at(&self, row: usize, cx: &App) -> Option<PaletteTarget> {
-        visible_targets(&self.query(cx), &self.entries)
-            .into_iter()
-            .nth(row)
+    pub fn has_entries(&self, entries: &Rc<[PaletteEntry]>) -> bool {
+        Rc::ptr_eq(&self.entries.borrow(), entries)
     }
 }
 
 impl std::fmt::Debug for PaletteSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PaletteSession")
-            .field("entries", &self.entries.len())
+            .field("entries", &self.entries.borrow().len())
             .finish_non_exhaustive()
     }
 }
 
-/// 面板内容：按当前查询重排后的行，行号即 `visible_targets` 位次；
-/// 回车 / Esc / 查询变化都上抛宿主收口。每次对话框层重建都重新装配
-/// （`Command` 的模型随渲染安装）。
 pub fn command(
     state: &Entity<CommandState>,
-    entries: &Rc<Vec<PaletteEntry>>,
+    entries: &Rc<[PaletteEntry]>,
     studio: &WeakEntity<Studio>,
     cx: &mut App,
 ) -> impl IntoElement {
     let query = state.read(cx).query(cx).to_string();
-    let labels = visible_targets(&query, entries)
+    let targets = visible_targets(&query, entries);
+    let labels = targets
         .iter()
         .filter_map(|target| label_of(entries, target))
         .collect::<Vec<_>>();
     let confirm_studio = studio.clone();
+    let confirm_entries = Rc::clone(entries);
     let cancel_studio = studio.clone();
     let query_studio = studio.clone();
     Command::new(state)
@@ -336,9 +322,11 @@ pub fn command(
         .placeholder("跳转到…")
         .aria_label("快速跳转")
         .on_confirm(move |index, window, cx| {
-            let _ = confirm_studio.update(cx, |studio, cx| {
-                studio.confirm_palette(index.row, window, cx);
-            });
+            if let Some(target) = targets.get(index.row).cloned() {
+                let _ = confirm_studio.update(cx, |studio, cx| {
+                    studio.confirm_palette(&confirm_entries, target, window, cx);
+                });
+            }
         })
         .on_cancel(move |window, cx| {
             let _ = cancel_studio.update(cx, |studio, cx| studio.close_palette(window, cx));

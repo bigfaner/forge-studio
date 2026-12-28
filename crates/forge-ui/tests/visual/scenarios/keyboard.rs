@@ -19,7 +19,7 @@ use forge_spec::specs::{CreateSpecInput, GoalInput};
 use forge_infra::ports::Clock;
 use forge_ui::catalog;
 use forge_ui::common::wire::TreeRowKey;
-use forge_ui::pages::PageId;
+use forge_ui::pages::{NavTarget, PageId};
 use forge_ui::shell::NavDirection;
 use forge_ui::shell::shortcuts::Action;
 use forge_ui::shell::secondary_keystroke_source;
@@ -215,84 +215,147 @@ fn press_palette_key() -> Step {
     }
 }
 
-fn command_palette_scenario() -> Scenario {
-    let mut steps = vec![settle_projects_loaded()];
-    steps.extend(click_sidebar(PageId::Skills));
+fn build_palette_fixture() {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &SeedClock).expect("临时库");
+    let specs = SpecService::from_shared(conn);
+    for (key, title) in [("palette-alpha", "Palette Alpha"), ("palette-beta", "Palette Beta")] {
+        crate::project_seed::seed_project_row(&home, key, key, title);
+        let roadmap = specs.create_roadmap(
+            &CreateRoadmapInput {
+                project_key: key.to_owned(),
+                slug: format!("{key}-road"),
+                title: format!("{title} Road"),
+                brief: None,
+                ac_entries: None,
+            },
+            SeedClock.now(),
+        ).expect("路线图");
+        let milestone = specs.create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id,
+                title: format!("{title} Stage"),
+                brief: None,
+                ac_entries: None,
+            },
+            SeedClock.now(),
+        ).expect("里程碑");
+        specs.create_spec(
+            &CreateSpecInput {
+                project_key: key.to_owned(),
+                slug: format!("{key}-spec"),
+                title: format!("{title} Spec"),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G".into(), brief: None, acs: vec!["AC".into()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: Some(milestone.id),
+            },
+            &FsDocWriter { project_root: home.join("project") },
+            SeedClock.now(),
+        ).expect("规格");
+    }
+}
+
+fn palette_jump(query: &'static str, label: &'static str) -> Vec<Step> {
+    let mut steps = vec![
+        press_palette_key(),
+        settle_when("命令面板首行出现", |_, window, _| {
+            window.try_find(IndexPath::new(0)).is_some()
+        }),
+        Step::Keystrokes { text: query },
+        settle_when("首行命中跳转目标", move |_, window, _| {
+            palette_row_labels(window).first().is_some_and(|row| row == label)
+        }),
+        Step::ExpectState(expect_palette([label])),
+    ];
+    if label == "设置" {
+        steps.push(Step::Snapshot("command-palette-filtered"));
+    }
     steps.extend([
-        settle_when("技能页收敛", |studio, _, _| {
-            studio.current_page() == PageId::Skills
-        }),
-        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-            assert!(
-                window.find(ElementId::from("palette-trigger")).visible(),
-                "顶栏常驻 ⌘K 按钮"
-            );
-            assert!(
-                window.try_find(ElementId::from("command")).is_none(),
-                "未按 ⌘K 前无面板"
-            );
-        })),
-        press_palette_key(),
-        settle_when("⌘K 面板在场且收敛", |_, window, _| {
-            window
-                .try_find(ElementId::from("command"))
-                .is_some_and(|command| command.visible())
-                && window.try_find(IndexPath::new(0)).is_some()
-        }),
-        Step::ExpectState(expect_palette([
-            "概览走查项目",
-            "切换到 首屏走查项目乙",
-            "项目概览",
-            "Bug 台账",
-            "Agent · 集成总览",
-            "Agent · 技能",
-            "Agent · 专家",
-            "Agent · MCP",
-        ])),
-        Step::Snapshot("command-palette-open"),
-        Step::Keystrokes { text: "s e t" },
-        settle_when("键入过滤后只剩设置", |_, window, _| {
-            let rows = palette_row_labels(window);
-            rows.len() == 1 && rows[0] == "设置"
-        }),
-        Step::ExpectState(expect_palette(["设置"])),
-        Step::Snapshot("command-palette-filtered"),
         Step::Keystrokes { text: "enter" },
-        settle_when("回车直达设置页且面板退场", |studio, window, _| {
-            studio.current_page() == PageId::Settings
-                && window.try_find(ElementId::from("command")).is_none()
+        settle_when("确认后面板关闭", |studio, window, _| {
+            !studio.palette_open() && window.try_find(ElementId::from("command")).is_none()
         }),
-        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, _: &App| {
-            assert!(
-                window.try_find(ElementId::from("command")).is_none(),
-                "确认后面板关闭"
-            );
-            assert!(!studio.palette_open(), "壳层面板态随显示收口");
-            assert!(
-                studio.can_go(NavDirection::Back),
-                "面板跳转经 1.2 历史栈"
-            );
-        })),
-        Step::Snapshot("command-palette-jumped"),
-        press_palette_key(),
-        settle_when("再次 ⌘K 打开面板", |_, window, _| {
-            window
-                .try_find(ElementId::from("command"))
-                .is_some_and(|command| command.visible())
-        }),
-        Step::Keystrokes { text: "escape" },
-        settle_when("Esc 关闭面板", |_, window, _| {
-            window.try_find(ElementId::from("command")).is_none()
-        }),
-        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, _: &App| {
-            assert_eq!(studio.current_page(), PageId::Settings, "Esc 不导航");
-            assert!(!studio.palette_open());
-        })),
     ]);
+    steps
+}
+
+fn command_palette_scenario() -> Scenario {
+    let mut steps = vec![
+        Step::Act {
+            describe: "预置两个独立项目的路线图、里程碑和规格",
+            action: Box::new(|studio, _, cx| {
+                build_palette_fixture();
+                studio.update(cx, Studio::reload_projects);
+            }),
+        },
+        settle_when("两个项目清单就绪", |studio, _, _| {
+            studio.projects().iter().filter(|project| project.key.starts_with("palette-")).count() == 2
+        }),
+    ];
+    steps.extend(super::support::select_project_steps("proj-row-palette-beta", "palette-beta"));
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.push(click("顶栏快速跳转按钮", id("palette-trigger")));
+    steps.push(settle_when("按钮打开面板", |studio, window, _| {
+        studio.palette_open() && window.try_find(IndexPath::new(0)).is_some()
+    }));
+    steps.push(Step::Snapshot("command-palette-open"));
+    steps.push(Step::Keystrokes { text: "escape" });
+    steps.push(settle_when("Esc 关闭面板", |studio, window, _| {
+        !studio.palette_open() && window.try_find(ElementId::from("command")).is_none()
+    }));
+    for (query, label, key, road) in [
+        ("a l p h a", "切换到 Palette Alpha", "palette-alpha", "palette-alpha-road"),
+        ("b e t a", "切换到 Palette Beta", "palette-beta", "palette-beta-road"),
+    ] {
+        steps.extend(palette_jump(query, label));
+        steps.push(Step::ExpectState(Box::new(move |studio, _, _| {
+            assert_eq!(studio.project_key(), Some(key));
+        })));
+        steps.push(settle_when("目标项目左树加载", move |studio, _, cx| {
+            studio.rail().is_some_and(|rail| rail.read(cx).model().roadmaps.iter().any(|rm| rm.slug == road))
+        }));
+    }
+    steps.extend(palette_jump("r o a d m a p", "路线图 · Palette Beta Road"));
+    steps.push(Step::ExpectState(Box::new(|studio, _, _| {
+        assert_eq!(studio.nav_stack().last(), Some(&NavTarget::Roadmap { slug: "palette-beta-road".into() }));
+    })));
+    steps.push(Step::Snapshot("command-palette-roadmap"));
+    steps.extend(palette_jump("m i l s t", "M1 Palette Beta Stage · Palette Beta Road"));
+    steps.push(Step::ExpectState(Box::new(|studio, _, cx| {
+        let rail = studio.rail().expect("左树");
+        let id = rail.read(cx).model().roadmaps[0].milestones[0].id.clone();
+        assert_eq!(studio.nav_stack().last(), Some(&NavTarget::Milestone { roadmap: "palette-beta-road".into(), id }));
+    })));
+    steps.push(Step::Snapshot("command-palette-milestone"));
+    steps.extend(palette_jump("s p c", "规格 Palette Beta Spec · Palette Beta Road"));
+    steps.push(Step::ExpectState(Box::new(|studio, _, _| {
+        assert!(matches!(studio.nav_stack().last(), Some(NavTarget::SpecDetail { slug, .. }) if slug == "palette-beta-spec"));
+    })));
+    steps.push(Step::Snapshot("command-palette-spec"));
+    for (query, label, page) in [
+        ("o v r v w", "项目概览", PageId::Overview),
+        ("l d g r", "Bug 台账", PageId::Ledger),
+        ("i n t g r", "Agent · 集成总览", PageId::Integration),
+        ("s k l", "Agent · 技能", PageId::Skills),
+        ("e x p r t", "Agent · 专家", PageId::Experts),
+        ("m c p", "Agent · MCP", PageId::Mcp),
+        ("h k s", "Agent · Hooks", PageId::Hooks),
+        ("s t t n g s", "设置", PageId::Settings),
+    ] {
+        steps.extend(palette_jump(query, label));
+        steps.push(Step::ExpectState(Box::new(move |studio, _, _| {
+            assert_eq!(studio.current_page(), page);
+            assert_eq!(studio.project_key(), Some("palette-beta"));
+        })));
+    }
+    steps.push(Step::Snapshot("command-palette-settings"));
     scenario("keyboard-command-palette", steps)
 }
 
-/// 1.1 `secondary` 系键位（⌘B / ⌘⇧B）按键，键位源与 `bind_keys` 注册同源。
 fn press_secondary(action: Action) -> Step {
     Step::Act {
         describe: "按下 secondary 系快捷键",
@@ -669,7 +732,7 @@ fn expect_tree_selection(key: Option<TreeRowKey>) -> Expect {
 fn expect_spec_opened() -> Expect {
     Box::new(|studio: &Studio, _: &Window, _: &App| {
         match studio.nav_stack().last() {
-            Some(forge_ui::pages::NavTarget::SpecDetail { slug, .. }) if slug == "kb-spec" => {}
+            Some(NavTarget::SpecDetail { slug, .. }) if slug == "kb-spec" => {}
             other => panic!("Enter 应打开焦点 spec，导航栈末项为 {other:?}"),
         }
     })

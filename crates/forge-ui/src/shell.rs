@@ -288,7 +288,6 @@ const KEY_ACTIONS: [(NavDirection, ActionFactory); 2] = [
     (NavDirection::Forward, || Box::new(NavigateForward)),
 ];
 
-/// 1.1 `secondary` 系键位（⌘K / ⌘B / ⌘⇧B / ⌘F …）→ action，键位源取自 `shortcuts` 表。
 const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 4] = [
     (shortcuts::Action::CommandPalette, || {
         Box::new(ToggleCommandPalette)
@@ -320,7 +319,6 @@ const TREE_RAIL_KEY_ACTIONS: [(&str, ActionFactory); 1] = [("enter", || {
     Box::new(gpui_kit::base::actions::Confirm { secondary: false })
 })];
 
-/// 1.1 键位表的修饰位 → gpui keystroke 语法片段。
 const KEYSTROKE_MODIFIERS: [(shortcuts::Modifiers, &str); 4] = [
     (shortcuts::Modifiers::CONTROL, "ctrl"),
     (shortcuts::Modifiers::ALT, "alt"),
@@ -396,7 +394,6 @@ fn keystroke_source(binding: shortcuts::KeyBinding) -> String {
     parts.join("-")
 }
 
-/// 1.1 `secondary` 系键位的 gpui keystroke 源，走查与集成测试按键同源。
 #[must_use]
 pub fn secondary_keystroke_source(action: shortcuts::Action) -> String {
     keystroke_source(secondary_binding(action, shortcuts::Platform::current()))
@@ -409,7 +406,7 @@ fn secondary_binding(
     shortcuts::secondary_bindings(platform)
         .into_iter()
         .find(|binding| binding.action == action)
-        .unwrap_or_else(|| unreachable!("1.1 键位表含 {action:?} 行"))
+        .unwrap_or_else(|| unreachable!("键位表含 {action:?} 行"))
 }
 
 pub(crate) fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
@@ -429,7 +426,7 @@ pub(crate) fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
                 cx,
             ) {
                 Ok(binding) => binding,
-                Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
+                Err(_) => unreachable!("键位表只含合法修饰位与键名"),
             }
         })
         .chain(SECONDARY_KEY_ACTIONS.iter().map(|(action, factory)| {
@@ -442,7 +439,7 @@ pub(crate) fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
                 cx,
             ) {
                 Ok(binding) => binding,
-                Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
+                Err(_) => unreachable!("键位表只含合法修饰位与键名"),
             }
         }))
         .chain(LIST_KEY_ACTIONS.iter().map(|(key, action)| {
@@ -643,6 +640,7 @@ pub struct Studio {
     status_cache: PageCache<String, ProjectCounts>,
     /// 壳层持有的左树实体：跨页共享，页面只接线渲染，不重建。
     rail: Option<Entity<TreeRailState>>,
+    tree_request: u64,
     /// 构造点固定的 forge 根：清单与聚合计数读同一根，不随环境变量漂移。
     forge_root: PathBuf,
     reader: SharedReader,
@@ -783,6 +781,7 @@ impl Studio {
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(SystemClock)),
             rail: None,
+            tree_request: 0,
             forge_root,
             reader,
             load_counts,
@@ -1015,6 +1014,7 @@ impl Studio {
             let projects = task.await;
             this.update(cx, |studio, cx| {
                 studio.projects = projects;
+                studio.refresh_palette(cx);
                 studio.select_first_project_if_unset(cx);
                 // 清单空时无人承担首读，在此读一次；非空则由
                 // select_project_default 的重读承担，聚合计数启动恰读一次。
@@ -1076,36 +1076,64 @@ impl Studio {
         rail
     }
 
-    /// 左树读面装载（壳层唯一装配点）：后台读当前项目，失败折叠 `read_failed`
-    /// 标记（读失败与空数据可辨），完成后 set_model。项目选中自动触发；
-    /// 重试与走查场景的夹具后重读复用同一入口。
     pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
-        let Some(rail) = self.rail.clone() else {
+        if self.rail.is_none() {
             return;
-        };
+        }
         let Some(project_key) = self.project_key.clone() else {
             return;
         };
+        self.tree_request += 1;
+        let request = self.tree_request;
         let load = Arc::clone(&self.load_tree);
         let reader = Arc::clone(&cx.global::<crate::studio_read::StudioReaderHandle>().0);
-        let rail = rail.downgrade();
         let task = cx.background_spawn(async move {
-            load(&reader, &project_key).unwrap_or_else(|_| TreeRailModel {
+            let model = load(&reader, &project_key).unwrap_or_else(|_| TreeRailModel {
                 read_failed: true,
                 ..TreeRailModel::default()
-            })
+            });
+            (project_key, model)
         });
-        cx.spawn(async move |_, cx| {
-            let model = task.await;
-            rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
+        cx.spawn(async move |studio, cx| {
+            let (project_key, model) = task.await;
+            studio
+                .update(cx, |studio, cx| {
+                    studio.apply_tree_result(request, &project_key, model, cx);
+                })
+                .ok();
         })
         .detach();
+    }
+
+    fn apply_tree_result(
+        &mut self,
+        request: u64,
+        project_key: &str,
+        model: TreeRailModel,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tree_request != request || self.project_key() != Some(project_key) {
+            return;
+        }
+        let rail = self.ensure_rail(cx);
+        rail.update(cx, |rail, cx| rail.set_model(model, cx));
+        self.tree_sync = TreeSync::Pending;
+        self.refresh_palette(cx);
+        cx.notify();
+    }
+
+    fn reset_project_tree(&mut self, project_key: &str, cx: &mut Context<Self>) {
+        self.project_key = Some(project_key.to_owned());
+        self.tree_request += 1;
+        let rail = self.ensure_rail(cx);
+        rail.update(cx, |rail, cx| rail.set_model(TreeRailModel::default(), cx));
+        self.refresh_palette(cx);
     }
 
     /// 首个项目的默认选中：与 `switch_project` 同一重置语义（清视图、回概览、
     /// 重读壳计数），但不重读项目清单；查看口径一律回「生效」。
     fn select_project_default(&mut self, project_key: &str, cx: &mut Context<Self>) {
-        self.project_key = Some(project_key.to_owned());
+        self.reset_project_tree(project_key, cx);
         self.views.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
@@ -1140,7 +1168,7 @@ impl Studio {
     /// 重读壳计数；不重读项目清单、不回概览、不 park 概览 seed，
     /// 查看口径停在「项目级」（switch_project 回落「生效」之外的唯一例外）。
     pub fn jump_for_toast(&mut self, project_key: &str, page: PageId, cx: &mut Context<Self>) {
-        self.project_key = Some(project_key.to_owned());
+        self.reset_project_tree(project_key, cx);
         self.views.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
@@ -1524,29 +1552,36 @@ impl Studio {
         self.history = NavHistory::new(entry);
     }
 
-    /// ⌘K / 顶栏按钮：已开则聚焦输入，未开则按当前壳状态建索引并开面板。
+    fn palette_entries(&self, cx: &App) -> Vec<command_palette::PaletteEntry> {
+        let rail = self.rail.as_ref().map(|rail| rail.read(cx).model());
+        command_palette::index(self.projects(), self.project_key(), rail)
+    }
+
+    fn refresh_palette(&self, cx: &App) {
+        if let Some(session) = &self.palette {
+            session.replace_entries(self.palette_entries(cx));
+        }
+    }
+
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.palette.as_ref().map(|session| session.state.clone()) {
             state.update(cx, |state, cx| state.focus(window, cx));
             return;
         }
-        let rail_model = self.rail.as_ref().map(|rail| rail.read(cx).model().clone());
-        let session = PaletteSession::new(
-            window,
-            cx,
-            command_palette::index(self.projects(), self.project_key(), rail_model.as_ref()),
-        );
+        let entries = self.palette_entries(cx);
+        let session = PaletteSession::new(window, cx, entries);
         let studio = cx.entity().downgrade();
         let state = session.state.clone();
         let entries = Rc::clone(&session.entries);
         self.palette_dialog = Some(window.open_dialog(cx, move |dialog, _, cx| {
+            let snapshot = Rc::clone(&entries.borrow());
             dialog
                 .w(px(560.))
                 .title("快速跳转")
                 .keyboard(true)
                 .overlay(true)
                 .margin_top(px(80.))
-                .child(command_palette::command(&state, &entries, &studio, cx))
+                .child(command_palette::command(&state, &snapshot, &studio, cx))
         }));
         self.palette = Some(session);
         cx.notify();
@@ -1561,14 +1596,20 @@ impl Studio {
         cx.notify();
     }
 
-    fn confirm_palette(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self
+    fn confirm_palette(
+        &mut self,
+        entries: &Rc<[command_palette::PaletteEntry]>,
+        target: PaletteTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
             .palette
             .as_ref()
-            .and_then(|session| session.target_at(row, cx))
-        else {
+            .is_some_and(|session| session.has_entries(entries))
+        {
             return;
-        };
+        }
         self.close_palette(window, cx);
         self.jump_from_palette(target, window, cx);
     }
@@ -1764,9 +1805,6 @@ impl Studio {
         self.nav_collapsed = layout.collapsed;
     }
 
-    /// 顶栏 42：品牌 · 分隔 · 项目切换入口（弹层）· 面包屑。命令面板入口未成形，
-    /// 按用户裁决隐藏按钮与 ⌘K 提示；⌘K 触发实现不删，去留由 spec
-    /// command-palette 裁决。
     fn render_top_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
@@ -3242,6 +3280,7 @@ mod tests {
             load_project: Arc::new(shell_project_counts),
             load_tree: Arc::new(|reader, key| load_tree_rail(reader, key, stderr_diag_sink())),
             rail: None,
+            tree_request: 0,
             reloads: 0,
             tree_sync: TreeSync::Idle,
             subscriptions: HashMap::new(),
@@ -5491,6 +5530,75 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(*fired.borrow(), ["filter"], "弹窗层清空后才轮到 Filter 层");
+    }
+
+    #[gpui_kit::test]
+    fn palette_rejects_stale_project_and_request_results(cx: &mut gpui_kit::TestAppContext) {
+        use crate::common::wire::{RoadmapNode, TreeStatus};
+
+        fn model(slug: &str) -> TreeRailModel {
+            TreeRailModel {
+                roadmaps: vec![RoadmapNode {
+                    slug: slug.to_owned(),
+                    title: slug.to_owned(),
+                    status: TreeStatus::Waiting,
+                    milestones: Vec::new(),
+                }],
+                ..TreeRailModel::default()
+            }
+        }
+
+        let (window, studio) = open_studio_with_history(cx);
+        studio.update(cx, |studio, cx| {
+            studio.reset_project_tree("a", cx);
+            studio.apply_tree_result(studio.tree_request, "a", model("alpha"), cx);
+        });
+        press_in_window(window, &command_palette::keystroke_source(), cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(palette_row_labels(window, cx).contains(&"路线图 · alpha".to_owned()));
+            studio.update(cx, |studio, cx| {
+                let old_entries =
+                    Rc::clone(&studio.palette.as_ref().expect("面板").entries.borrow());
+                let old_request = studio.tree_request;
+                studio.reset_project_tree("b", cx);
+                studio.confirm_palette(
+                    &old_entries,
+                    PaletteTarget::Nav(NavTarget::Roadmap {
+                        slug: "alpha".into(),
+                    }),
+                    window,
+                    cx,
+                );
+                assert!(studio.palette_open());
+                studio.apply_tree_result(old_request, "a", model("alpha"), cx);
+                assert_eq!(
+                    studio.rail().expect("左树").read(cx).model().roadmaps.len(),
+                    0
+                );
+                studio.tree_request += 1;
+                let request = studio.tree_request;
+                studio.apply_tree_result(request, "b", model("beta"), cx);
+                studio.apply_tree_result(request - 1, "b", model("obsolete"), cx);
+                studio.apply_tree_result(old_request, "a", model("alpha"), cx);
+            });
+            let labels = palette_row_labels(window, cx);
+            assert!(labels.contains(&"路线图 · beta".to_owned()), "{labels:?}");
+            assert!(!labels.contains(&"路线图 · alpha".to_owned()));
+            assert!(!labels.contains(&"路线图 · obsolete".to_owned()));
+        })
+        .expect("项目切换后面板更新");
+        for key in ["b", "e", "t", "a", "enter"] {
+            press_in_window(window, key, cx);
+        }
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.project_key(), Some("b"));
+            assert_eq!(
+                studio.nav_stack().last(),
+                Some(&NavTarget::Roadmap {
+                    slug: "beta".into()
+                })
+            );
+        });
     }
 
     #[gpui_kit::test]
