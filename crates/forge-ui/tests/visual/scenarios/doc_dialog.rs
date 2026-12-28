@@ -9,10 +9,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use fixtures::{FIX_NONROOT_DESIGN_MARK, FIX_NONROOT_SPEC_MARK, FIX_NONROOT_SPEC_SLUG};
+use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::common::opener::FolderOpenerHandle;
 use forge_ui::pages::PageId;
-use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
@@ -20,20 +20,14 @@ use gpui_kit::{
     SharedString, Size, Window, point, px,
 };
 
-use crate::harness::{
-    Scenario, Step,
-    id, sample_when, segment, settle_stable, settle_when,
-};
-use super::support::{
-    assert_path_contains, page_of, scenario, scenario_at, click, page_text,
-};
+use super::support::{assert_path_contains, click, page_of, page_text, scenario, scenario_at};
+use crate::harness::{Scenario, Step, id, sample_when, segment, settle_stable, settle_when};
 const DOC_DIALOG_SIZE: Size<Pixels> = Size {
     width: px(1600.),
     height: px(900.),
 };
 
-type DocStateCell =
-    Rc<RefCell<Option<Entity<forge_ui::common::dialogs::DocSequenceState>>>>;
+type DocStateCell = Rc<RefCell<Option<Entity<forge_ui::common::dialogs::DocSequenceState>>>>;
 type RequestCell = Rc<RefCell<Option<PathBuf>>>;
 type ArrowBoundsCell = Rc<RefCell<Option<(Bounds<Pixels>, Bounds<Pixels>)>>>;
 
@@ -60,11 +54,7 @@ fn doc_fixture_dir() -> PathBuf {
     dir
 }
 
-fn doc_fixture_file(
-    dir: &Path,
-    stem: &str,
-    markdown: &str,
-) -> forge_ui::common::dialogs::DocFile {
+fn doc_fixture_file(dir: &Path, stem: &str, markdown: &str) -> forge_ui::common::dialogs::DocFile {
     forge_ui::common::dialogs::DocFile {
         name: SharedString::from(format!("{stem}.md")),
         path: dir.join(format!("{stem}.md")),
@@ -107,7 +97,9 @@ fn probe_mermaid_not_background(window: &mut Window, cx: &mut App) {
     use crate::harness::{frame, probe_point, record_failure};
 
     let Some(block) = window.try_find(ElementId::from("mermaid-block-0")) else {
-        record_failure("mermaid 块 mermaid-block-0 应在场（markdown_block 渲染 mermaid）".to_owned());
+        record_failure(
+            "mermaid 块 mermaid-block-0 应在场（markdown_block 渲染 mermaid）".to_owned(),
+        );
         return;
     };
     let bounds = block.bounds();
@@ -217,11 +209,7 @@ fn doc_dialog_scenario() -> Scenario {
                 let mut seen = arrow_bounds.borrow_mut();
                 match (seen.as_ref(), prev, next) {
                     (None, Some(prev), Some(next)) => *seen = Some((prev, next)),
-                    (
-                        Some((seen_prev, seen_next)),
-                        Some(prev),
-                        Some(next),
-                    ) => {
+                    (Some((seen_prev, seen_next)), Some(prev), Some(next)) => {
                         assert_eq!(
                             (prev.origin, prev.size),
                             (seen_prev.origin, seen_prev.size),
@@ -307,59 +295,67 @@ fn doc_dialog_scenario() -> Scenario {
     ];
     steps.extend(expect_page("首页", 0, 1, Some("doc-first")));
     // frontmatter 表格化：共用 markdown_block 的 frontmatter-table 在场。
-    steps.push(Step::ExpectState(Box::new(|_: &Studio, window: &Window, _| {
-        let table = window
-            .try_find(ElementId::from("frontmatter-table"))
-            .expect("frontmatter 应表格化（frontmatter-table 元素在场）");
-        assert!(
-            table.visible() && table.bounds().size.height > px(0.),
-            "frontmatter-table 应可见且有布局尺寸：bounds={:?}",
-            table.bounds()
-        );
-    })));
+    steps.push(Step::ExpectState(Box::new(
+        |_: &Studio, window: &Window, _| {
+            let table = window
+                .try_find(ElementId::from("frontmatter-table"))
+                .expect("frontmatter 应表格化（frontmatter-table 元素在场）");
+            assert!(
+                table.visible() && table.bounds().size.height > px(0.),
+                "frontmatter-table 应可见且有布局尺寸：bounds={:?}",
+                table.bounds()
+            );
+        },
+    )));
     // mermaid 渲染为图：块内部网格采样命中非背景色。
     steps.push(Step::Act {
         describe: "mermaid 块像素探针：内部命中非背景色",
         action: Box::new(|_, window, cx| probe_mermaid_not_background(window, cx)),
     });
-    steps.push(Step::ExpectState(Box::new(|_: &Studio, window: &Window, _| {
-        let body = window.find(ElementId::from("doc-body")).bounds();
-        for arrow in ["doc-arrow-prev", "doc-arrow-next"] {
-            let el = window
-                .try_find(ElementId::from(arrow))
-                .unwrap_or_else(|| panic!("多文件弹窗应显示两侧箭头 {arrow}"));
-            let bounds = el.bounds();
+    steps.push(Step::ExpectState(Box::new(
+        |_: &Studio, window: &Window, _| {
+            let body = window.find(ElementId::from("doc-body")).bounds();
+            for arrow in ["doc-arrow-prev", "doc-arrow-next"] {
+                let el = window
+                    .try_find(ElementId::from(arrow))
+                    .unwrap_or_else(|| panic!("多文件弹窗应显示两侧箭头 {arrow}"));
+                let bounds = el.bounds();
+                assert!(
+                    el.visible() && bounds.size.width > px(0.),
+                    "两侧箭头 {arrow} 应可见且有尺寸：bounds={bounds:?}"
+                );
+                // 箭头加大档位（large 档图标钮实测 25.6px，xsmall 档约 16px）
+                // 并贴弹窗左右内缘。
+                assert!(
+                    bounds.size.width >= px(24.) && bounds.size.height >= px(24.),
+                    "翻页箭头应为加大档位（≥24px），实际 {arrow} {bounds:?}"
+                );
+            }
+            let prev = window.find(ElementId::from("doc-arrow-prev")).bounds();
+            let next = window.find(ElementId::from("doc-arrow-next")).bounds();
             assert!(
-                el.visible() && bounds.size.width > px(0.),
-                "两侧箭头 {arrow} 应可见且有尺寸：bounds={bounds:?}"
+                prev.left() - body.left() < px(8.),
+                "左箭头应贴弹窗左内缘：prev.left={:?} body.left={:?}",
+                prev.left(),
+                body.left()
             );
-            // 箭头加大档位（large 档图标钮实测 25.6px，xsmall 档约 16px）
-            // 并贴弹窗左右内缘。
             assert!(
-                bounds.size.width >= px(24.) && bounds.size.height >= px(24.),
-                "翻页箭头应为加大档位（≥24px），实际 {arrow} {bounds:?}"
+                body.right() - next.right() < px(8.),
+                "右箭头应贴弹窗右内缘：body.right={:?} next.right={:?}",
+                body.right(),
+                next.right()
             );
-        }
-        let prev = window.find(ElementId::from("doc-arrow-prev")).bounds();
-        let next = window.find(ElementId::from("doc-arrow-next")).bounds();
-        assert!(
-            prev.left() - body.left() < px(8.),
-            "左箭头应贴弹窗左内缘：prev.left={:?} body.left={:?}", prev.left(), body.left()
-        );
-        assert!(
-            body.right() - next.right() < px(8.),
-            "右箭头应贴弹窗右内缘：body.right={:?} next.right={:?}", body.right(), next.right()
-        );
-        assert!(
-            window.try_find(ElementId::from("doc-chip-0")).is_none(),
-            "文档弹窗不应再有底部 chip 行（doc-chip-* 退役）"
-        );
-        let text = page_text(window);
-        assert!(
-            text.contains("2026-12-20 21:00") && text.contains("1.2 KB"),
-            "元信息「更新」「大小」应有值，实际快照：{text}"
-        );
-    })));
+            assert!(
+                window.try_find(ElementId::from("doc-chip-0")).is_none(),
+                "文档弹窗不应再有底部 chip 行（doc-chip-* 退役）"
+            );
+            let text = page_text(window);
+            assert!(
+                text.contains("2026-12-20 21:00") && text.contains("1.2 KB"),
+                "元信息「更新」「大小」应有值，实际快照：{text}"
+            );
+        },
+    )));
     steps.extend([settle_image_ready("doc-image-0")]);
     steps.extend([click("右箭头到中页", id("doc-arrow-next"))]);
     steps.extend(expect_page("中页（大图）", 1, 2, Some("doc-mid")));
@@ -523,7 +519,9 @@ struct DirRowLabel {
 }
 
 fn forge_dir_label_parts(label: &str) -> DirRowLabel {
-    let (name, path) = label.split_once('｜').expect("行 aria label 应为 名称｜路径");
+    let (name, path) = label
+        .split_once('｜')
+        .expect("行 aria label 应为 名称｜路径");
     DirRowLabel {
         name: name.to_owned(),
         path: path.to_owned(),
@@ -535,9 +533,7 @@ const PROJECT_ROOT_KEY: &str = "project.root";
 const WORKSPACE_TREE_KEY: &str = "workspace.forge";
 
 fn path_of(cell: &PathCell) -> PathBuf {
-    cell.borrow()
-        .clone()
-        .expect("夹具路径未记录")
+    cell.borrow().clone().expect("夹具路径未记录")
 }
 
 /// doc-path 行的路径文本（弹窗元信息块路径行，等于真实文件绝对路径）。
@@ -552,7 +548,11 @@ fn dialog_path_text(window: &Window) -> String {
 
 fn settle_dialog_body(open: bool) -> Step {
     settle_when(
-        if open { "文档弹窗入场" } else { "文档弹窗关闭" },
+        if open {
+            "文档弹窗入场"
+        } else {
+            "文档弹窗关闭"
+        },
         move |_, window: &Window, _| {
             window
                 .try_find(ElementId::from("doc-body"))
@@ -698,17 +698,37 @@ fn product_tree_scenario() -> Scenario {
 
                 let ws_label = label_of(WORKSPACE_TREE_KEY);
                 assert!(
-                    ws_label.contains("工作区 .forge"),
-                    "树二表头 = 工作区 .forge，实际 {ws_label}"
+                    ws_label.contains("项目工作区 (.forge/)"),
+                    "树二表头 = 项目工作区 (.forge/)，实际 {ws_label}"
                 );
                 assert_path_contains(&ws_label, &forge_dir);
                 let child_expectations = [
-                    ("project.docs_dir", "文档", forge_dir.join("docs")),
-                    ("project.probes_dir", "验证脚本", forge_dir.join("probes")),
-                    ("project.spikes_dir", "方案验证", forge_dir.join("spikes")),
-                    ("project.tmp_dir", "临时区", forge_dir.join("tmp")),
-                    ("project.worktrees_dir", "Worktree", forge_dir.join("worktrees")),
-                    ("spec.dir", "规格", forge_dir.join("specs")),
+                    (
+                        "project.docs_dir",
+                        "文档 (.forge/docs)",
+                        forge_dir.join("docs"),
+                    ),
+                    (
+                        "project.probes_dir",
+                        "探针脚本 (.forge/probes)",
+                        forge_dir.join("probes"),
+                    ),
+                    (
+                        "project.spikes_dir",
+                        "方案验证 (.forge/spikes)",
+                        forge_dir.join("spikes"),
+                    ),
+                    (
+                        "project.tmp_dir",
+                        "临时区 (.forge/tmp)",
+                        forge_dir.join("tmp"),
+                    ),
+                    (
+                        "project.worktrees_dir",
+                        "Worktree (.forge/worktrees)",
+                        forge_dir.join("worktrees"),
+                    ),
+                    ("spec.dir", "规格 (.forge/specs)", forge_dir.join("specs")),
                 ];
                 for (key, name, dir) in child_expectations {
                     let row = forge_dir_label_parts(&label_of(key));
@@ -736,10 +756,7 @@ fn product_tree_scenario() -> Scenario {
                     let row = window
                         .try_find(ElementId::from(format!("cfg-dir-{key}")))
                         .unwrap_or_else(|| panic!("产物目录行 {key} 应在场"));
-                    assert!(
-                        row.visible(),
-                        "产物目录行 {key} 应可见（无路径列遮挡）"
-                    );
+                    assert!(row.visible(), "产物目录行 {key} 应可见（无路径列遮挡）");
                     let left = row.bounds().left();
                     match label_left {
                         None => label_left = Some(left),
@@ -779,9 +796,7 @@ fn product_tree_scenario() -> Scenario {
                 for line in text.lines() {
                     let trimmed = line.trim();
                     assert!(
-                        trimmed != "."
-                            && !trimmed.starts_with("./")
-                            && !trimmed.starts_with(".\\"),
+                        trimmed != "." && !trimmed.starts_with("./") && !trimmed.starts_with(".\\"),
                         "产物目录快照不含 \".\" 路径：{trimmed}"
                     );
                 }
@@ -904,9 +919,7 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
             }),
         },
         settle_when("左树重读收敛（夹具锚行在场）", {
-            move |_, window: &Window, _| {
-                window.try_find(ElementId::from(spec_row)).is_some()
-            }
+            move |_, window: &Window, _| window.try_find(ElementId::from(spec_row)).is_some()
         }),
         Step::Act {
             describe: "独立 Spec 列表展开更多（夹具超出默认窗口时）",
@@ -1163,10 +1176,7 @@ fn doc_dialog_failure_cases_scenario() -> Scenario {
                 text.contains(&expected),
                 "不存在文档应显示「{expected}」，实际快照：{text}"
             );
-            assert!(
-                !text.contains("（文档未找到"),
-                "全角括号旧文案应退役"
-            );
+            assert!(!text.contains("（文档未找到"), "全角括号旧文案应退役");
         },
     ));
     steps.extend(failure_case_steps(
@@ -1180,7 +1190,9 @@ fn doc_dialog_failure_cases_scenario() -> Scenario {
                 "UTF-16 夹具应解码显示正文（含标记 {UTF16_MARK}）"
             );
             assert!(
-                !text.contains("文档编码不支持") && !text.contains("文档未找到") && !text.contains("文档读取被拒"),
+                !text.contains("文档编码不支持")
+                    && !text.contains("文档未找到")
+                    && !text.contains("文档读取被拒"),
                 "解码成功不落失败态"
             );
         },

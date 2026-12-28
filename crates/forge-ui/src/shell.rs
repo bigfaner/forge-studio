@@ -12,8 +12,10 @@ use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem,
 };
@@ -637,6 +639,7 @@ pub struct Studio {
     selected_agent: Option<String>,
     project_key: Option<String>,
     projects: Vec<ProjectRow>,
+    proj_search: Option<Entity<InputState>>,
     counts: ShellCounts,
     status_cache: PageCache<String, ProjectCounts>,
     /// 壳层持有的左树实体：跨页共享，页面只接线渲染，不重建。
@@ -780,6 +783,7 @@ impl Studio {
                 .map(|s| (*s).to_string()),
             project_key: None,
             projects: Vec::new(),
+            proj_search: None,
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(SystemClock)),
             rail: None,
@@ -1861,9 +1865,10 @@ impl Studio {
                     .child(self.render_project_switch(cx))
                     .child(palette_trigger(cx))
                     .child(self.render_nav_history(cx))
+                    .child(self.render_left_tree_toggle(cx))
                     .child(self.render_crumbs(window, cx)),
             )
-            .child(self.render_drawer_toggles(cx))
+            .child(self.render_right_drawer_toggle(cx))
     }
 
     fn render_nav_history(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1891,48 +1896,47 @@ impl Studio {
             }))
     }
 
-    fn render_drawer_toggles(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_left_tree_toggle(&self, cx: &Context<Self>) -> AnyElement {
         let has_left_tree = matches!(
             self.current,
             PageId::Overview | PageId::RoadmapXray | PageId::SpecDetail | PageId::Ledger
         );
-        let has_right_drawer = matches!(self.current, PageId::Overview | PageId::SpecDetail);
+        if !has_left_tree {
+            return div().into_any_element();
+        }
         let left_open = !self.left_tree_collapsed;
+        Button::new("toggle-left-tree")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::PanelLeft))
+            .selected(left_open)
+            .tooltip(if left_open {
+                "收起项目导航"
+            } else {
+                "展开项目导航"
+            })
+            .on_click(cx.listener(|studio, _, _, cx| studio.toggle_left_tree(cx)))
+            .into_any_element()
+    }
+
+    fn render_right_drawer_toggle(&self, cx: &Context<Self>) -> AnyElement {
+        let has_right_drawer = matches!(self.current, PageId::Overview | PageId::SpecDetail);
+        if !has_right_drawer {
+            return div().into_any_element();
+        }
         let right_open = !self.right_drawer_collapsed;
-        h_flex()
-            .items_center()
-            .gap(px(2.))
-            .flex_shrink_0()
-            .when(has_left_tree, |row| {
-                row.child(
-                    Button::new("toggle-left-tree")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::PanelLeft))
-                        .selected(left_open)
-                        .tooltip(if left_open {
-                            "收起项目导航"
-                        } else {
-                            "展开项目导航"
-                        })
-                        .on_click(cx.listener(|studio, _, _, cx| studio.toggle_left_tree(cx))),
-                )
+        Button::new("toggle-right-drawer")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::PanelRight))
+            .selected(right_open)
+            .tooltip(if right_open {
+                "收起信息栏"
+            } else {
+                "展开信息栏"
             })
-            .when(has_right_drawer, |row| {
-                row.child(
-                    Button::new("toggle-right-drawer")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::PanelRight))
-                        .selected(right_open)
-                        .tooltip(if right_open {
-                            "收起信息栏"
-                        } else {
-                            "展开信息栏"
-                        })
-                        .on_click(cx.listener(|studio, _, _, cx| studio.toggle_right_drawer(cx))),
-                )
-            })
+            .on_click(cx.listener(|studio, _, _, cx| studio.toggle_right_drawer(cx)))
+            .into_any_element()
     }
 
     /// 项目切换入口（§2.2）：状态点（有待裁决琥珀 / 否则绿）+ 当前项目名等宽 12px + ▾，
@@ -1968,48 +1972,20 @@ impl Studio {
             );
         let projects = self.projects.clone();
         let current_key = self.project_key.clone();
+        let search_input = self.proj_search.clone();
         let studio = cx.entity().downgrade();
         Popover::new("proj-pop")
             .anchor(Anchor::TopLeft)
             .offset(px(6.))
             .trigger(trigger)
             .content(move |_state: &mut PopoverState, _, cx| {
-                let theme = cx.theme().clone();
-                let popover = cx.entity();
-                if projects.is_empty() {
-                    return v_flex()
-                        .id("proj-pop-content")
-                        .test_support()
-                        .w(px(324.))
-                        .py(px(14.))
-                        .px(px(12.))
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .id("proj-pop-empty")
-                                .test_support()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child("还没有登记项目"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.muted_foreground)
-                                .child("在项目目录运行 dsh init 后即可在此切换。"),
-                        );
-                }
-                let rows: Vec<AnyElement> = projects
-                    .iter()
-                    .map(|row| project_row(row, current_key.as_deref(), &theme, &popover, &studio))
-                    .collect();
-                v_flex()
-                    .id("proj-pop-content")
-                    .test_support()
-                    .w(px(324.))
-                    .gap(px(2.))
-                    .children(rows)
+                render_project_popover_body(
+                    &projects,
+                    current_key.as_deref(),
+                    search_input.as_ref(),
+                    &studio,
+                    cx,
+                )
             })
     }
 
@@ -2164,28 +2140,6 @@ impl Studio {
         )
     }
 
-    fn render_rail_disabled_button(
-        id: impl Into<ElementId>,
-        icon: Icon,
-        label: &'static str,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        div()
-            .id(id)
-            .test_support()
-            .size(px(NAV_BTN_SIZE))
-            .rounded(px(7.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(theme.muted_foreground)
-            .opacity(0.45)
-            .child(icon)
-            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-            .into_any_element()
-    }
-
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let collapsed = self.nav_collapsed;
@@ -2268,12 +2222,6 @@ impl Studio {
             }
         }
         rail.child(div().flex_1())
-            .child(Self::render_rail_disabled_button(
-                "nav-rail-kb",
-                Icon::new(gpui_kit::assets::IconName::BookOpen).size(px(17.)),
-                "知识库（规划中）",
-                cx,
-            ))
             .child(Self::render_rail_icon_button(
                 "nav-rail-settings",
                 Icon::new(gpui_kit::assets::IconName::Settings).size(px(17.)),
@@ -2319,22 +2267,15 @@ impl Studio {
                 }
             }
         }
-        let system_menu = SidebarMenu::new()
-            .child(
-                SidebarMenuItem::new("知识库（规划中）")
-                    .id("nav-kb")
-                    .icon(Icon::new(gpui_kit::assets::IconName::BookOpen))
-                    .disable(true),
-            )
-            .child(
-                SidebarMenuItem::new("设置")
-                    .id("nav-settings")
-                    .icon(Icon::new(gpui_kit::assets::IconName::Settings))
-                    .active(current == PageId::Settings)
-                    .on_click(cx.listener(|studio, _, window, cx| {
-                        studio.guarded_open_page(PageId::Settings, window, cx);
-                    })),
-            );
+        let system_menu = SidebarMenu::new().child(
+            SidebarMenuItem::new("设置")
+                .id("nav-settings")
+                .icon(Icon::new(gpui_kit::assets::IconName::Settings))
+                .active(current == PageId::Settings)
+                .on_click(cx.listener(|studio, _, window, cx| {
+                    studio.guarded_open_page(PageId::Settings, window, cx);
+                })),
+        );
         Sidebar::new("studio-sidebar")
             .collapsible(SidebarCollapsible::Icon)
             .collapsed(false)
@@ -2442,6 +2383,82 @@ fn group_badge(group: PageGroup, pending: usize) -> usize {
 
 /// 弹层行（§2.1）：首行名称（等宽 600 12.5，title 空回退 key）+ 次行工作目录路径
 /// （11px --tx-3，空时「—」），右 pill 仅在计数非零时渲染（零行无摘要）；
+fn render_project_popover_body(
+    projects: &[ProjectRow],
+    current_key: Option<&str>,
+    search_input: Option<&Entity<InputState>>,
+    studio: &WeakEntity<Studio>,
+    cx: &mut Context<PopoverState>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let popover = cx.entity();
+    if projects.is_empty() {
+        return v_flex()
+            .id("proj-pop-content")
+            .test_support()
+            .w(px(324.))
+            .py(px(14.))
+            .px(px(12.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .id("proj-pop-empty")
+                    .test_support()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("还没有登记项目"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .child("在项目目录运行 dsh init 后即可在此切换。"),
+            )
+            .into_any_element();
+    }
+    let query = search_input.map_or_default(|input| input.read(cx).value().trim().to_lowercase());
+    let rows: Vec<AnyElement> = projects
+        .iter()
+        .filter(|row| {
+            query.is_empty()
+                || row.title.to_lowercase().contains(&query)
+                || row.key.to_lowercase().contains(&query)
+                || row.path.to_lowercase().contains(&query)
+        })
+        .map(|row| project_row(row, current_key, &theme, &popover, studio))
+        .collect();
+    let mut container = v_flex()
+        .id("proj-pop-content")
+        .test_support()
+        .w(px(324.))
+        .gap(px(6.));
+    if let Some(input) = search_input {
+        container = container.child(Input::new(input).id("proj-pop-search").small().w_full());
+    }
+    if rows.is_empty() {
+        container
+            .child(
+                div()
+                    .py(px(12.))
+                    .px(px(8.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child("没有匹配的项目"),
+            )
+            .into_any_element()
+    } else {
+        container
+            .child(
+                div()
+                    .max_h(px(320.))
+                    .overflow_y_scrollbar()
+                    .child(v_flex().gap(px(2.)).children(rows)),
+            )
+            .into_any_element()
+    }
+}
+
 /// 当前项目 `--bg-active` 高亮，点击切换并关闭弹层。
 fn project_row(
     row: &ProjectRow,
@@ -3104,6 +3121,10 @@ impl Render for Studio {
         if window.focused(cx).is_none() {
             window.focus(&focus_handle, cx);
         }
+        if self.proj_search.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索项目名称或路径…"));
+            self.proj_search = Some(input);
+        }
         let current = self.current;
         let view = self.view(current, window, cx);
         let agent_subnav = self.render_agent_subnav(cx);
@@ -3218,6 +3239,7 @@ mod tests {
                 .map(|s| (*s).to_string()),
             project_key: None,
             projects: Vec::new(),
+            proj_search: None,
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(TestClock)),
             forge_root: Path::new("test-unused").to_path_buf(),
@@ -4620,23 +4642,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn sidebar_settings_opens_readonly_page_and_kb_stays_silent(cx: &mut gpui_kit::TestAppContext) {
+    fn sidebar_settings_opens_readonly_page(cx: &mut gpui_kit::TestAppContext) {
         let calls = Arc::new(AtomicU64::new(0));
         let (window, studio) = open_studio(cx, counting_loader(&calls));
         cx.run_until_parked();
-        let before = studio.read_with(cx, |studio, _| studio.current_page());
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            window.click(ElementId::from("nav-rail-kb"), cx);
-            window.render_frame(cx);
-        })
-        .expect("点击知识库后渲染");
-        cx.run_until_parked();
-        studio.read_with(cx, |studio, _| {
-            assert_eq!(studio.current_page(), before, "disabled 知识库不跳转");
-        });
-
-        cx.update_window(window.into(), |_, window, cx| {
             window.click(ElementId::from("nav-rail-settings"), cx);
             window.render_frame(cx);
         })

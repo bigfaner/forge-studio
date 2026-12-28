@@ -24,12 +24,12 @@ const WORKSPACE_TREE_KEY: &str = "workspace.forge";
 
 /// 树二子行的注册表键与自解释名称；行标签只取自解释名称，完整路径进 tooltip。
 const WORKSPACE_TREE_KEYS: &[(&str, &str)] = &[
-    ("project.docs_dir", "文档"),
-    ("project.probes_dir", "验证脚本"),
-    ("project.spikes_dir", "方案验证"),
-    ("project.tmp_dir", "临时区"),
-    ("project.worktrees_dir", "Worktree"),
-    ("spec.dir", "规格"),
+    ("project.docs_dir", "文档 (.forge/docs)"),
+    ("project.probes_dir", "探针脚本 (.forge/probes)"),
+    ("project.spikes_dir", "方案验证 (.forge/spikes)"),
+    ("project.tmp_dir", "临时区 (.forge/tmp)"),
+    ("project.worktrees_dir", "Worktree (.forge/worktrees)"),
+    ("spec.dir", "规格 (.forge/specs)"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,7 +160,7 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
         },
         DirTree {
             key: WORKSPACE_TREE_KEY,
-            label: "工作区 .forge",
+            label: "项目工作区 (.forge/)",
             dir: forge_dir.clone(),
             exists: forge_dir.exists(),
             children,
@@ -503,7 +503,14 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["文档", "验证脚本", "方案验证", "临时区", "Worktree", "规格"]
+            [
+                "文档 (.forge/docs)",
+                "探针脚本 (.forge/probes)",
+                "方案验证 (.forge/spikes)",
+                "临时区 (.forge/tmp)",
+                "Worktree (.forge/worktrees)",
+                "规格 (.forge/specs)"
+            ]
         );
         for child in &ws_tree.children {
             assert!(

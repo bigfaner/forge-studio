@@ -13,14 +13,14 @@ use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::studio_read::{
     AttemptPage, AttemptPageInput, BugIdInput, BugListPage, BugStats, BugStatsInput,
-    GetBugResponse, MilestoneView, MilestoneViewInput, OverviewInput,
-    OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
-    RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailInput, StudioReader,
-    TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail, WorkerDetailInput,
+    GetBugResponse, MilestoneView, MilestoneViewInput, OverviewInput, OverviewSummary,
+    ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray, RoadmapXrayInput,
+    ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailInput,
+    StudioReader, TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail, WorkerDetailInput,
 };
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
-use forge_project::filter::ListSort;
 use forge_project::BugStatus;
+use forge_project::filter::ListSort;
 use forge_project::service::{
     BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
 };
@@ -30,13 +30,13 @@ use forge_spec::milestone::CreateMilestoneInput;
 use forge_spec::roadmap::CreateRoadmapInput;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
-use forge_task::add::{BatchAddTaskItem, BatchAddTasksInput, batch_add_tasks};
 use forge_task::add::{AddTaskInput, add_task};
+use forge_task::add::{BatchAddTaskItem, BatchAddTasksInput, batch_add_tasks};
 use forge_task::audit::AuditActor;
 use forge_task::machines::TaskStatus;
 use forge_task::transition::{TransitionInput, transition_human};
-use forge_ui::catalog;
 use forge_ui::Studio;
+use forge_ui::catalog;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::overview::{OverviewEvent, OverviewPage};
 use forge_ui::pages::project::overview_data::{
@@ -49,8 +49,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px};
 
 use crate::harness::{
-    Anchor, Expect, Scenario, Step, click as raw_click, settle_stable,
-    settle_when,
+    Anchor, Expect, Scenario, Step, click as raw_click, settle_stable, settle_when,
 };
 use crate::scenarios::support::{click, page_of, page_text, text_under};
 
@@ -70,9 +69,7 @@ const PROJECT_KEY: &str = "";
 type KeyCell = std::rc::Rc<std::cell::RefCell<Option<String>>>;
 
 fn key_of(cell: &KeyCell) -> String {
-    cell.borrow()
-        .clone()
-        .expect("裁决行键应已解析")
+    cell.borrow().clone().expect("裁决行键应已解析")
 }
 
 const DEC_SPEC_SLUG: &str = "ov-dec-spec";
@@ -105,7 +102,12 @@ fn build_fixture(project_key: &str) {
     let home = catalog::forge_home();
     crate::project_seed::seed_project_row(&home, "p-ov-kpi", "", "概览走查项目");
     if !project_key.is_empty() {
-        crate::project_seed::seed_project_row(&home, project_key, project_key, "计数一致性走查项目");
+        crate::project_seed::seed_project_row(
+            &home,
+            project_key,
+            project_key,
+            "计数一致性走查项目",
+        );
     }
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
@@ -283,11 +285,7 @@ fn build_decision_fixture(project_key: &str) {
             },
         )
         .expect("建走查受阻任务");
-        let task_id = added
-            .first()
-            .expect("建卡回执缺任务")
-            .task_id
-            .clone();
+        let task_id = added.first().expect("建卡回执缺任务").task_id.clone();
         transition_human(
             &guard,
             &WallClock,
@@ -351,9 +349,7 @@ fn reload_overview() -> Step {
         describe: "概览页 KPI 按需重读内核",
         action: Box::new(|studio, _, cx| {
             let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
             page.update(cx, OverviewPage::reload_overview);
         }),
     }
@@ -364,43 +360,46 @@ fn reload_decisions() -> Step {
         describe: "概览页待裁决行按需重读内核",
         action: Box::new(|studio, _, cx| {
             let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
             page.update(cx, OverviewPage::reload_decisions);
         }),
     }
 }
 
 fn settle_kpi_loaded() -> Step {
-    settle_when("KPI 装配收敛且待裁决卡出现（夹具数据已读入）", |_, window, _| {
-        window.try_find(eid("kpi-bugs")).is_some()
-            && window.try_find(eid("ov-dec-card")).is_some()
-    })
+    settle_when(
+        "KPI 装配收敛且待裁决卡出现（夹具数据已读入）",
+        |_, window, _| {
+            window.try_find(eid("kpi-bugs")).is_some()
+                && window.try_find(eid("ov-dec-card")).is_some()
+        },
+    )
 }
 
 fn settle_decisions_loaded() -> Step {
-    settle_when("待裁决行装配收敛（页面行集非空）", |studio, _, cx| {
-        let view = page_of(studio, PageId::Overview);
-        let page = view
-            .downcast::<OverviewPage>()
-            .expect("概览页视图类型不符");
-        !page.read(cx).decisions().is_empty()
-    })
+    settle_when(
+        "待裁决行装配收敛（页面行集非空）",
+        |studio, _, cx| {
+            let view = page_of(studio, PageId::Overview);
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
+            !page.read(cx).decisions().is_empty()
+        },
+    )
 }
 
 /// 验收后行集收敛：该裁决 key 已从页面行集退场。
 fn settle_row_gone(key: KeyCell) -> Step {
-    settle_when("验收后行集收敛（该裁决行退场）", move |studio, _, cx| {
-        let Some(key) = key.borrow().clone() else {
-            return false;
-        };
-        let view = page_of(studio, PageId::Overview);
-        let page = view
-            .downcast::<OverviewPage>()
-            .expect("概览页视图类型不符");
-        !page.read(cx).decisions().iter().any(|row| row.key == key)
-    })
+    settle_when(
+        "验收后行集收敛（该裁决行退场）",
+        move |studio, _, cx| {
+            let Some(key) = key.borrow().clone() else {
+                return false;
+            };
+            let view = page_of(studio, PageId::Overview);
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
+            !page.read(cx).decisions().iter().any(|row| row.key == key)
+        },
+    )
 }
 
 fn settle_dialog_ready(element: &'static str) -> Step {
@@ -432,7 +431,8 @@ fn expect_decisions_card_visible() -> Expect {
         let canvas = window.find(eid("overview-canvas")).bounds();
         let card = window.find(eid("ov-dec-card")).bounds();
         assert!(
-            card.origin.y >= canvas.origin.y && card.origin.y < canvas.origin.y + canvas.size.height,
+            card.origin.y >= canvas.origin.y
+                && card.origin.y < canvas.origin.y + canvas.size.height,
             "点击 KPI 格 1 后待裁决卡应滚动入画布视口：card {card:?} canvas {canvas:?}"
         );
     })
@@ -441,9 +441,7 @@ fn expect_decisions_card_visible() -> Expect {
 fn expect_rows_match_kernel() -> Expect {
     Box::new(|studio, window, cx| {
         let view = page_of(studio, PageId::Overview);
-        let page = view
-            .downcast::<OverviewPage>()
-            .expect("概览页视图类型不符");
+        let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
         let rows: Vec<DecisionItem> = page.read(cx).decisions().to_vec();
         let kernel = kernel_decision_rows();
         assert_eq!(
@@ -479,16 +477,31 @@ fn expect_rows_match_kernel() -> Expect {
         };
         let spec_key = decision_row_key(DEC_SPEC_TITLE);
         expect_button_visible(window, "dec-reject", &spec_key, "待验收行动作「打回」按钮");
-        expect_button_visible(window, "dec-accept", &spec_key, "待验收行动作「验收通过」按钮");
+        expect_button_visible(
+            window,
+            "dec-accept",
+            &spec_key,
+            "待验收行动作「验收通过」按钮",
+        );
         expect_button_visible(
             window,
             "dec-check-ac",
             &spec_key,
-            "待验收行动作「核对 AC」按钮"
+            "待验收行动作「核对 AC」按钮",
         );
         let blocked_key = decision_row_key(DEC_BLOCKED_TITLE);
-        expect_button_visible(window, "dec-fix", &blocked_key, "受阻行动作「批准派生修复卡」按钮");
-        expect_button_visible(window, "dec-interrupt", &blocked_key, "受阻行动作「转中断」按钮");
+        expect_button_visible(
+            window,
+            "dec-fix",
+            &blocked_key,
+            "受阻行动作「批准派生修复卡」按钮",
+        );
+        expect_button_visible(
+            window,
+            "dec-interrupt",
+            &blocked_key,
+            "受阻行动作「转中断」按钮",
+        );
     })
 }
 fn expect_narrow_layout() -> Expect {
@@ -502,7 +515,8 @@ fn expect_narrow_layout() -> Expect {
         assert!(
             window.try_find(eid("ov-inspector")).is_none(),
             "窄屏右栏应隐藏"
-        );        let decisions = window.find(eid("kpi-decisions")).bounds();
+        );
+        let decisions = window.find(eid("kpi-decisions")).bounds();
         let specs = window.find(eid("kpi-specs")).bounds();
         let acs = window.find(eid("kpi-acs")).bounds();
         let bugs = window.find(eid("kpi-bugs")).bounds();
@@ -514,10 +528,7 @@ fn expect_narrow_layout() -> Expect {
             same_row(decisions, specs) && same_row(specs, acs) && same_row(bugs, active),
             "窄屏 KPI 三列：前 3 格一行、后 2 格一行，实测 {decisions:?} {specs:?} {acs:?} {bugs:?} {active:?}"
         );
-        assert!(
-            acs.origin.y < bugs.origin.y,
-            "第三格与第四格应换行"
-        );
+        assert!(acs.origin.y < bugs.origin.y, "第三格与第四格应换行");
         assert!(
             decisions.size.width >= px(180.) && decisions.size.width <= px(260.),
             "三列格宽 ≈ (画布-内边距-间距)/3，实测 {:?}",
@@ -552,9 +563,7 @@ fn set_milestone_filter() -> Step {
         describe: "状态注入：设置规格进度里程碑筛选（KPI 格 2 进入筛选态）",
         action: Box::new(|studio, _, cx| {
             let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
             page.update(cx, |page, cx| {
                 page.set_milestone_filter(Some("ov-ms".to_owned()), cx);
             });
@@ -569,9 +578,7 @@ fn settle_underline(shown: bool) -> Step {
         } else {
             "点击格 2 清筛选后下划线消失"
         },
-        move |_, window, _| {
-            window.try_find(eid("kpi-specs-underline")).is_some() == shown
-        },
+        move |_, window, _| window.try_find(eid("kpi-specs-underline")).is_some() == shown,
     )
 }
 
@@ -596,9 +603,7 @@ fn kpi_scenario() -> Scenario {
             set_milestone_filter(),
             Step::ExpectState(Box::new(|studio, _, cx| {
                 let view = page_of(studio, PageId::Overview);
-                let page = view
-                    .downcast::<OverviewPage>()
-                    .expect("概览页视图类型不符");
+                let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                 let filter = page.read(cx).milestone_filter().map(str::to_owned);
                 assert_eq!(
                     filter.as_deref(),
@@ -620,9 +625,10 @@ fn kpi_scenario() -> Scenario {
                 at: by("overview-canvas"),
                 delta: point(px(0.), px(1000.)),
             },
-            settle_when("画布滚回顶部（KPI 条重新可见）", |_, window, _| {
-                window.find(eid("kpi-specs")).bounds().origin.y > px(0.)
-            }),
+            settle_when(
+                "画布滚回顶部（KPI 条重新可见）",
+                |_, window, _| window.find(eid("kpi-specs")).bounds().origin.y > px(0.),
+            ),
             click("KPI 格 2 待验收规格", by("kpi-specs")),
             settle_underline(false),
             click("KPI 格 4 未闭环 Bug", by("kpi-bugs")),
@@ -632,10 +638,7 @@ fn kpi_scenario() -> Scenario {
                     PageId::Ledger,
                     "KPI 格 4 应跳 Bug 台账"
                 );
-                assert!(
-                    studio.nav_stack().last().is_some(),
-                    "台账跳转应入导航栈"
-                );
+                assert!(studio.nav_stack().last().is_some(), "台账跳转应入导航栈");
             })),
             Step::Act {
                 describe: "经壳回跳清栈回概览",
@@ -645,9 +648,7 @@ fn kpi_scenario() -> Scenario {
             },
             reload_overview(),
             settle_kpi_loaded(),
-            Step::Resize {
-                size: NARROW_SIZE,
-            },
+            Step::Resize { size: NARROW_SIZE },
             settle_when("窄屏布局收敛（左树收窄）", |_, window, _| {
                 window
                     .try_find(eid("tree-rail"))
@@ -786,9 +787,7 @@ fn decisions_scenario() -> Scenario {
             settle_row_gone(std::rc::Rc::clone(&dec_key)),
             Step::ExpectState(Box::new(move |studio, window, cx| {
                 let view = page_of(studio, PageId::Overview);
-                let page = view
-                    .downcast::<OverviewPage>()
-                    .expect("概览页视图类型不符");
+                let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                 let rows: Vec<DecisionItem> = page.read(cx).decisions().to_vec();
                 assert!(
                     !rows.iter().any(|row| row.title == DEC_SPEC_TITLE),
@@ -800,7 +799,9 @@ fn decisions_scenario() -> Scenario {
                     "受阻行应在验收后保留"
                 );
                 assert!(
-                    window.try_find(named(format!("ov-dec-row-{blocked}"))).is_some(),
+                    window
+                        .try_find(named(format!("ov-dec-row-{blocked}")))
+                        .is_some(),
                     "受阻行元素应在场"
                 );
             })),
@@ -820,7 +821,14 @@ const DIR_ROW_KEYS: [&str; 8] = [
     "spec.dir",
 ];
 
-const WORKSPACE_CHILD_LABELS: [&str; 6] = ["文档", "验证脚本", "方案验证", "临时区", "Worktree", "规格"];
+const WORKSPACE_CHILD_LABELS: [&str; 6] = [
+    "文档 (.forge/docs)",
+    "探针脚本 (.forge/probes)",
+    "方案验证 (.forge/spikes)",
+    "临时区 (.forge/tmp)",
+    "Worktree (.forge/worktrees)",
+    "规格 (.forge/specs)",
+];
 
 const REMOVED_ELEMENT_IDS: [&str; 13] = [
     "ov-active-seg",
@@ -880,14 +888,17 @@ fn expect_dir_panel() -> Expect {
             "树一 = 项目根目录"
         );
         assert_eq!(config.dirs[1].key, "workspace.forge");
-        assert_eq!(config.dirs[1].label, "工作区 .forge");
+        assert_eq!(config.dirs[1].label, "项目工作区 (.forge/)");
         assert_eq!(config.dirs[1].dir, config.dirs[0].dir.join(".forge"));
         let child_labels: Vec<&str> = config.dirs[1]
             .children
             .iter()
             .map(|child| child.label.as_str())
             .collect();
-        assert_eq!(child_labels, WORKSPACE_CHILD_LABELS, ".forge 下应恰六项产物目录");
+        assert_eq!(
+            child_labels, WORKSPACE_CHILD_LABELS,
+            ".forge 下应恰六项产物目录"
+        );
         for key in DIR_ROW_KEYS {
             let row = window
                 .try_find(named(format!("cfg-dir-{key}")))
@@ -1022,11 +1033,7 @@ fn build_spec_progress_fixture() -> String {
             None,
         );
     }
-    create(
-        SPEC_DONE_SLUG.to_owned(),
-        SPEC_DONE_TITLE.to_owned(),
-        None,
-    );
+    create(SPEC_DONE_SLUG.to_owned(), SPEC_DONE_TITLE.to_owned(), None);
     for to in [
         SpecStatus::AwaitingApproval,
         SpecStatus::Approved,
@@ -1063,9 +1070,7 @@ fn reload_specs() -> Step {
         describe: "概览页规格进度卡按需重读内核",
         action: Box::new(|studio, _, cx| {
             let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
             page.update(cx, OverviewPage::reload_specs);
         }),
     }
@@ -1076,9 +1081,7 @@ fn reload_bugs() -> Step {
         describe: "概览页待修复 Bug 卡按需重读内核",
         action: Box::new(|studio, _, cx| {
             let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
             page.update(cx, OverviewPage::reload_bugs);
         }),
     }
@@ -1147,16 +1150,15 @@ fn spec_progress_scenario() -> Scenario {
                     let bar = window
                         .try_find(named(format!("ov-spec-bar-{}", card.slug)))
                         .expect("迷你进度条应在场");
-                    assert!(
-                        bar.bounds().size.width > px(0.),
-                        "迷你进度条应有布局尺寸"
-                    );
+                    assert!(bar.bounds().size.width > px(0.), "迷你进度条应有布局尺寸");
                 }
                 let label = window
                     .try_find(eid("ov-spec-label"))
                     .expect("多页数据应渲染规格进度分页条");
                 assert!(label.bounds().size.width > px(0.), "分页条应可见");
-                let count = window.try_find(eid("ov-spec-count")).expect("卡头计数应在场");
+                let count = window
+                    .try_find(eid("ov-spec-count"))
+                    .expect("卡头计数应在场");
                 assert!(count.bounds().size.width > px(0.), "卡头「N 份」应可见");
             })),
             Step::Snapshot("overview-spec-progress"),
@@ -1164,23 +1166,24 @@ fn spec_progress_scenario() -> Scenario {
                 describe: "规格进度跳到末页（分页条按页码跳转，前序场景规格数不定）",
                 action: Box::new(|studio, _, cx| {
                     let view = page_of(studio.read(cx), PageId::Overview);
-                    let page = view
-                        .downcast::<OverviewPage>()
-                        .expect("概览页视图类型不符");
+                    let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                     let total = page.read(cx).spec_total();
                     let last = usize::try_from(total.div_ceil(10)).unwrap_or(1).max(1);
                     page.update(cx, |page, cx| page.set_spec_page(last, cx));
                 }),
             },
-            settle_when("规格进度末页装配收敛（余行入页且含已完成）", |studio, _, cx| {
-                let page = bugs_page_of(studio, cx);
-                let state = page.read(cx);
-                !state.spec_cards().is_empty()
-                    && state
-                        .spec_cards()
-                        .iter()
-                        .any(|card| card.slug == SPEC_DONE_SLUG)
-            }),
+            settle_when(
+                "规格进度末页装配收敛（余行入页且含已完成）",
+                |studio, _, cx| {
+                    let page = bugs_page_of(studio, cx);
+                    let state = page.read(cx);
+                    !state.spec_cards().is_empty()
+                        && state
+                            .spec_cards()
+                            .iter()
+                            .any(|card| card.slug == SPEC_DONE_SLUG)
+                },
+            ),
             Step::ExpectState(Box::new(|studio, window, cx| {
                 let page = bugs_page_of(studio, cx);
                 let state = page.read(cx);
@@ -1248,9 +1251,7 @@ fn spec_progress_scenario() -> Scenario {
                     let milestone_slot = milestone_filter;
                     move |studio, _, cx| {
                         let view = page_of(studio.read(cx), PageId::Overview);
-                        let page = view
-                            .downcast::<OverviewPage>()
-                            .expect("概览页视图类型不符");
+                        let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                         let milestone_id = milestone_slot.borrow().clone();
                         page.update(cx, |page, cx| {
                             page.set_milestone_filter(Some(milestone_id), cx);
@@ -1270,14 +1271,16 @@ fn spec_progress_scenario() -> Scenario {
             Step::ExpectState(Box::new(move |_studio, window, _cx| {
                 let milestone_id = milestone_assert.borrow();
                 assert_eq!(
-                    kernel_spec_page(PROJECT_KEY, Some(&milestone_id), 0).rows.len(),
-                        1,
-                        "内核同源：按里程碑过滤后仅 1 份"
-                    );
-                    let name = window
-                        .try_find(eid("ov-spec-filter-name"))
-                        .expect("卡头里程碑名应在场");
-                    assert!(name.bounds().size.width > px(0.), "卡头里程碑名应可见");
+                    kernel_spec_page(PROJECT_KEY, Some(&milestone_id), 0)
+                        .rows
+                        .len(),
+                    1,
+                    "内核同源：按里程碑过滤后仅 1 份"
+                );
+                let name = window
+                    .try_find(eid("ov-spec-filter-name"))
+                    .expect("卡头里程碑名应在场");
+                assert!(name.bounds().size.width > px(0.), "卡头里程碑名应可见");
             })),
             Step::Snapshot("overview-spec-progress-filtered"),
             click(
@@ -1404,7 +1407,11 @@ fn build_bug_fixture() -> Vec<String> {
         Arc::new(WallClock),
     ));
     let top = load_bug_top(&source, PROJECT_KEY).expect("内核 Bug 首页装配");
-    assert!(top.total >= 4, "夹具应至少产出 4 份开放 bug，实际 {}", top.total);
+    assert!(
+        top.total >= 4,
+        "夹具应至少产出 4 份开放 bug，实际 {}",
+        top.total
+    );
     top.rows.iter().map(|row| row.id.clone()).collect()
 }
 
@@ -1450,9 +1457,9 @@ fn bugs_scenario() -> Scenario {
                 },
             ),
             Step::ExpectState(Box::new(move |studio, window, cx| {
-                    let page = bugs_page_of(studio, cx);
-                    let top_ids = ids_assert.borrow();
-                    for id in top_ids.iter() {
+                let page = bugs_page_of(studio, cx);
+                let top_ids = ids_assert.borrow();
+                for id in top_ids.iter() {
                     let row = window
                         .try_find(named(format!("ov-bug-row-{id}")))
                         .unwrap_or_else(|| panic!("Bug 行 {id} 应在场"));
@@ -1476,8 +1483,7 @@ fn bugs_scenario() -> Scenario {
                 assert!(error_pill.bounds().size.width > px(0.));
                 // 显示词表抽查（概览面）：Bug 行首为摘要，uuid 只以短标识降级进次行。
                 let first_id = page.read(cx).bug_rows()[0].id.clone();
-                let row_text =
-                    text_under(window, &format!("ov-bug-row-{first_id}"));
+                let row_text = text_under(window, &format!("ov-bug-row-{first_id}"));
                 assert!(
                     !row_text.contains(&first_id),
                     "Bug 行不应整串 uuid 上屏：{row_text}"
@@ -1493,17 +1499,16 @@ fn bugs_scenario() -> Scenario {
                     row_text.contains("待修复"),
                     "Bug 行状态 pill 应走词表中文：{row_text}"
                 );
-                assert_eq!(
-                    page.read(cx).bug_rows().len(),
-                    3,
-                    "Bug 卡应只渲染前 3 条"
-                );
+                assert_eq!(page.read(cx).bug_rows().len(), 3, "Bug 卡应只渲染前 3 条");
             })),
             Step::Snapshot("overview-bugs"),
-            runtime_click("Bug 行点击（发 OpenBug 开详情弹窗）", move || {
-                let id = ids_click.borrow()[0].clone();
-                anchor(format!("ov-bug-row-{id}"))
-            }),
+            runtime_click(
+                "Bug 行点击（发 OpenBug 开详情弹窗）",
+                move || {
+                    let id = ids_click.borrow()[0].clone();
+                    anchor(format!("ov-bug-row-{id}"))
+                },
+            ),
             settle_when("Bug 详情弹窗入场", |_, window, _| {
                 window.try_find(eid("detail-body")).is_some()
             }),
@@ -1555,9 +1560,10 @@ fn bugs_scenario() -> Scenario {
             settle_when("项目已切换且概览重建", |studio, _, _| {
                 studio.project_key() == Some(empty_project)
             }),
-            settle_when("无数据态收敛（无待修复 Bug + 暂无规格）", |_, window, _| {
-                window.try_find(eid("ov-bug-empty")).is_some()
-            }),
+            settle_when(
+                "无数据态收敛（无待修复 Bug + 暂无规格）",
+                |_, window, _| window.try_find(eid("ov-bug-empty")).is_some(),
+            ),
             Step::ExpectState(Box::new(|studio, window, cx| {
                 let page = bugs_page_of(studio, cx);
                 let state = page.read(cx);
@@ -1786,95 +1792,88 @@ fn count_consistency_scenario() -> Scenario {
         COUNT_PROJECT_KEY,
         "计数一致性走查项目",
     );
-    let mut steps = vec![
-        Step::Act {
-            describe: "生产写径叠加计数夹具（独立项目：待验收×2 + 开放 bug）",
-            action: Box::new(|_, _, _| {
-                build_fixture(COUNT_PROJECT_KEY);
-                build_decision_fixture(COUNT_PROJECT_KEY);
-            }),
-        },
-    ];
+    let mut steps = vec![Step::Act {
+        describe: "生产写径叠加计数夹具（独立项目：待验收×2 + 开放 bug）",
+        action: Box::new(|_, _, _| {
+            build_fixture(COUNT_PROJECT_KEY);
+            build_decision_fixture(COUNT_PROJECT_KEY);
+        }),
+    }];
     steps.extend(switch_project());
     steps.extend([
         reload_overview(),
-            reload_decisions(),
-            reload_specs(),
-            reload_bugs(),
-            settle_when(
-                "全部区块收敛（KPI 格 + 待裁决 2 行 + 规格行 + Bug 卡 + 徽标同读）",
-                |studio, window, cx| {
-                    let view = page_of(studio, PageId::Overview);
-                    let page = view
-                        .downcast::<OverviewPage>()
-                        .expect("概览页视图类型不符");
-                    let state = page.read(cx);
-                    window.try_find(eid("kpi-bugs")).is_some()
-                        && state.decisions().len() == usize::try_from(CONSISTENCY_PENDING).unwrap_or(0)
-                        && state.spec_total() > 0
-                        && state.bug_total() >= CONSISTENCY_OPEN_BUGS
-                },
-            ),
-            Step::ExpectState(Box::new(|studio, window, cx| {
+        reload_decisions(),
+        reload_specs(),
+        reload_bugs(),
+        settle_when(
+            "全部区块收敛（KPI 格 + 待裁决 2 行 + 规格行 + Bug 卡 + 徽标同读）",
+            |studio, window, cx| {
                 let view = page_of(studio, PageId::Overview);
-                let page = view
-                    .downcast::<OverviewPage>()
-                    .expect("概览页视图类型不符");
+                let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                 let state = page.read(cx);
-                // 壳徽标（shell_status 读面）是跨项目聚合（全量跑含 shell-badge 等
-                // 前序夹具），夹具真值作下限；本项目的裁决区块行数仍须精确等于真值。
-                assert!(
-                    studio.counts().pending >= CONSISTENCY_PENDING,
-                    "壳徽标待裁决应 ≥ 夹具真值 {CONSISTENCY_PENDING}，实际 {}",
-                    studio.counts().pending
-                );
-                // 徽标 = 全项目待裁决求和（shell 徽标聚合不变式，与 shell-badge 场景同口径）；
-                // 本项目区块行数已由收敛判据精确等于夹具真值。
-                let row_sum: u64 = studio.projects().iter().map(|row| row.pending).sum();
-                assert_eq!(
-                    studio.counts().pending, row_sum,
-                    "导航徽标与项目行待裁决求和对同一事实必须同数"
-                );
-                assert_eq!(
-                    state
-                        .decisions()
-                        .iter()
-                        .filter(|row| row.phase == "acceptance")
-                        .count(),
-                    usize::try_from(CONSISTENCY_ACCEPTANCE).unwrap_or(0),
-                    "待验收行数应等于徽标计数中的 acceptance 族"
-                );
-                // Bug 区块 ↔ painted 计数（「全部 (N) ›」按钮标签）↔ 夹具真值。
-                let all_button = window
-                    .try_find(eid("ov-bug-all"))
-                    .expect("「全部 (N) ›」入口应在场");
-                let all = all_button
-                    .label()
-                    .expect("全部入口应带计数标签");
-                let painted = all
-                    .trim()
-                    .trim_start_matches("全部 (")
-                    .trim_end_matches(") ›")
-                    .trim()
-                    .parse::<u64>()
-                    .expect("全部入口标签应携带计数");
-                assert_eq!(
-                    painted,
-                    state.bug_total(),
-                    "「全部 (N)」painted 计数与 Bug 区块行数对同一事实必须同数"
-                );
-                assert_eq!(
-                    painted, CONSISTENCY_OPEN_BUGS,
-                    "独立项目内开放 Bug 应恰为夹具真值 {CONSISTENCY_OPEN_BUGS}，实际 {painted}"
-                );
-                // 规格进度区块 ↔ 内核读面同源（同一 production_reader）。
-                assert_eq!(
-                    state.spec_total(),
-                    kernel_spec_page(COUNT_PROJECT_KEY, None, 0).total,
-                    "规格进度区块总数应与内核读面同数"
-                );
-            })),
-            Step::Snapshot("shell-count-consistency"),
+                window.try_find(eid("kpi-bugs")).is_some()
+                    && state.decisions().len() == usize::try_from(CONSISTENCY_PENDING).unwrap_or(0)
+                    && state.spec_total() > 0
+                    && state.bug_total() >= CONSISTENCY_OPEN_BUGS
+            },
+        ),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            let view = page_of(studio, PageId::Overview);
+            let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
+            let state = page.read(cx);
+            // 壳徽标（shell_status 读面）是跨项目聚合（全量跑含 shell-badge 等
+            // 前序夹具），夹具真值作下限；本项目的裁决区块行数仍须精确等于真值。
+            assert!(
+                studio.counts().pending >= CONSISTENCY_PENDING,
+                "壳徽标待裁决应 ≥ 夹具真值 {CONSISTENCY_PENDING}，实际 {}",
+                studio.counts().pending
+            );
+            // 徽标 = 全项目待裁决求和（shell 徽标聚合不变式，与 shell-badge 场景同口径）；
+            // 本项目区块行数已由收敛判据精确等于夹具真值。
+            let row_sum: u64 = studio.projects().iter().map(|row| row.pending).sum();
+            assert_eq!(
+                studio.counts().pending,
+                row_sum,
+                "导航徽标与项目行待裁决求和对同一事实必须同数"
+            );
+            assert_eq!(
+                state
+                    .decisions()
+                    .iter()
+                    .filter(|row| row.phase == "acceptance")
+                    .count(),
+                usize::try_from(CONSISTENCY_ACCEPTANCE).unwrap_or(0),
+                "待验收行数应等于徽标计数中的 acceptance 族"
+            );
+            // Bug 区块 ↔ painted 计数（「全部 (N) ›」按钮标签）↔ 夹具真值。
+            let all_button = window
+                .try_find(eid("ov-bug-all"))
+                .expect("「全部 (N) ›」入口应在场");
+            let all = all_button.label().expect("全部入口应带计数标签");
+            let painted = all
+                .trim()
+                .trim_start_matches("全部 (")
+                .trim_end_matches(") ›")
+                .trim()
+                .parse::<u64>()
+                .expect("全部入口标签应携带计数");
+            assert_eq!(
+                painted,
+                state.bug_total(),
+                "「全部 (N)」painted 计数与 Bug 区块行数对同一事实必须同数"
+            );
+            assert_eq!(
+                painted, CONSISTENCY_OPEN_BUGS,
+                "独立项目内开放 Bug 应恰为夹具真值 {CONSISTENCY_OPEN_BUGS}，实际 {painted}"
+            );
+            // 规格进度区块 ↔ 内核读面同源（同一 production_reader）。
+            assert_eq!(
+                state.spec_total(),
+                kernel_spec_page(COUNT_PROJECT_KEY, None, 0).total,
+                "规格进度区块总数应与内核读面同数"
+            );
+        })),
+        Step::Snapshot("shell-count-consistency"),
     ]);
     Scenario {
         ignored: false,
@@ -1963,11 +1962,13 @@ fn painted_text(
     stem: &str,
     expected: &str,
 ) -> Option<gpui_kit::base::test_support::TextSnapshot> {
-    gpui_kit::base::test_support::texts(window).into_iter().find(|text| {
-        text.visible()
-            && text.text() == expected
-            && text.path().iter().any(|id| id.to_string().contains(stem))
-    })
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .find(|text| {
+            text.visible()
+                && text.text() == expected
+                && text.path().iter().any(|id| id.to_string().contains(stem))
+        })
 }
 
 /// 启动首屏走查（ui-usage §7.3）：无任何点击导航，启动后
@@ -2136,9 +2137,7 @@ fn fixture_bug_id(summary: &str) -> String {
 fn expect_dialog_matches_row() -> Expect {
     Box::new(|studio, window, cx| {
         let view = page_of(studio, PageId::Overview);
-        let page = view
-            .downcast::<OverviewPage>()
-            .expect("概览页视图类型不符");
+        let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
         let detail = page.read(cx).bug_detail().expect("详情已装载");
         let row = &detail.card.row;
         assert_eq!(
@@ -2183,8 +2182,9 @@ fn expect_dialog_matches_row() -> Expect {
 
 fn bug_dialog_scenario() -> Scenario {
     // Bug id 由 record_bug 生成（UUID），在 Act 内解析后经泄漏槽传给后续步骤。
-    let ids: &'static std::cell::RefCell<(String, String)> =
-        Box::leak(Box::new(std::cell::RefCell::new((String::new(), String::new()))));
+    let ids: &'static std::cell::RefCell<(String, String)> = Box::leak(Box::new(
+        std::cell::RefCell::new((String::new(), String::new())),
+    ));
     Scenario {
         ignored: false,
         name: "overview-bug-dialog",
@@ -2198,9 +2198,7 @@ fn bug_dialog_scenario() -> Scenario {
                     let root = fixture_bug_id(BUG_ROOT_SUMMARY);
                     *ids.borrow_mut() = (child.clone(), root);
                     let view = page_of(studio.read(cx), PageId::Overview);
-                    let page = view
-                        .downcast::<OverviewPage>()
-                        .expect("概览页视图类型不符");
+                    let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                     let event = OverviewEvent::OpenBug { bug_id: child };
                     page.update(cx, |page, cx| page.handle_event(&event, window, cx));
                 }),
@@ -2213,16 +2211,17 @@ fn bug_dialog_scenario() -> Scenario {
             // 弹窗入场动画期间 pill 仍在位移，先等位置稳定再点（同 ledger 判例）。
             settle_stable("弹窗入场动画收敛（前序 pill 位置稳定）", "detail-link-2"),
             click("前序 Bug pill", by("detail-link-2")),
-            settle_when("概览弹窗 target 收敛到链根", move |studio, _, cx| {
-                let root = ids.borrow().1.clone();
-                let view = page_of(studio, PageId::Overview);
-                let page = view
-                    .downcast::<OverviewPage>()
-                    .expect("概览页视图类型不符");
-                page.read(cx)
-                    .bug_detail()
-                    .is_some_and(|detail| detail.card.row.id == root)
-            }),
+            settle_when(
+                "概览弹窗 target 收敛到链根",
+                move |studio, _, cx| {
+                    let root = ids.borrow().1.clone();
+                    let view = page_of(studio, PageId::Overview);
+                    let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
+                    page.read(cx)
+                        .bug_detail()
+                        .is_some_and(|detail| detail.card.row.id == root)
+                },
+            ),
             Step::Snapshot("overview-bug-dialog-root"),
         ],
     }
@@ -2348,9 +2347,7 @@ fn read_failure_scenario() -> Scenario {
             settle_failure_faces(true),
             Step::ExpectState(Box::new(|_, window, _| {
                 for key in ["kpi", "specs"] {
-                    let row = window
-                        .find(named(format!("ov-failure-{key}")))
-                        .bounds();
+                    let row = window.find(named(format!("ov-failure-{key}"))).bounds();
                     assert!(
                         row.size.width > px(0.) && row.size.height > px(0.),
                         "读失败兜底行 ov-failure-{key} 应在场且有尺寸，实测 {row:?}"
@@ -2381,14 +2378,17 @@ fn read_failure_scenario() -> Scenario {
             Step::Act {
                 describe: "恢复生产读源（测试侧组合根还原）",
                 action: Box::new(|_, _, cx| {
-                    cx.set_global(StudioReaderHandle(production_reader(&catalog::forge_home())));
+                    cx.set_global(StudioReaderHandle(
+                        production_reader(&catalog::forge_home()),
+                    ));
                 }),
             },
             rebuild_overview(),
             settle_failure_faces(false),
-            settle_when("KPI 数据格回到场（恢复读源后重装配）", |_, window, _| {
-                window.try_find(eid("kpi-bugs")).is_some()
-            }),
+            settle_when(
+                "KPI 数据格回到场（恢复读源后重装配）",
+                |_, window, _| window.try_find(eid("kpi-bugs")).is_some(),
+            ),
             Step::ExpectState(Box::new(|_, window, _| {
                 for id in [
                     "kpi-decisions",
@@ -2515,9 +2515,7 @@ fn decision_write_scenario() -> Scenario {
                         "pending 应在写径入后台前先置：动作按钮转禁用（先置后清之先置）"
                     );
                     assert!(
-                        button
-                            .label()
-                            .is_some_and(|label| label.contains('⟳')),
+                        button.label().is_some_and(|label| label.contains('⟳')),
                         "进行中动作应带转圈标签（⟳ 前缀），实测 {:?}",
                         button.label()
                     );
@@ -2552,9 +2550,7 @@ fn decision_write_scenario() -> Scenario {
                     "验收通过应回流恰一条 toast"
                 );
                 let view = page_of(studio, PageId::Overview);
-                let page = view
-                    .downcast::<OverviewPage>()
-                    .expect("概览页视图类型不符");
+                let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
                 assert!(
                     !page.read(cx).decisions().iter().any(|row| row.key == key),
                     "验收通过后该裁决行应退场"

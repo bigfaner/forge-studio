@@ -16,9 +16,9 @@ use forge_ui::common::crumbs::crumbs;
 use forge_ui::common::wire::TREE_RAIL_WIDTH;
 use forge_ui::pages::PageId;
 use forge_ui::shell::{SIDEBAR_COLLAPSED_WIDTH, crumb_nodes};
+use gpui_kit::InputEvent as _;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
-use gpui_kit::InputEvent as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, ElementId, Pixels, Size, Window, px};
 
@@ -150,7 +150,6 @@ fn expect_chrome(tree_rail: bool) -> Expect {
             "nav-back",
             "nav-btn-project",
             "nav-btn-10",
-            "nav-rail-kb",
             "nav-rail-settings",
         ] {
             assert!(
@@ -179,7 +178,11 @@ fn expect_crumbs(first: &'static str, last: Option<&'static str>) -> Expect {
             |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
         ));
         let labels: Vec<String> = items.iter().map(|c| c.label.clone()).collect();
-        assert_eq!(labels.first().map(String::as_str), Some(first), "{labels:?}");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some(first),
+            "{labels:?}"
+        );
         if let Some(last) = last {
             assert_eq!(labels.last().map(String::as_str), Some(last), "{labels:?}");
         }
@@ -273,7 +276,6 @@ fn dark_snapshots(light: &'static str, dark: &'static str) -> Vec<Step> {
     ]
 }
 
-
 fn parity(name: &'static str, steps: Vec<Step>) -> Scenario {
     Scenario {
         name,
@@ -325,7 +327,9 @@ fn ledger_scenario() -> Scenario {
     steps.push(settle_stable("ledger-page"));
     steps.push(Step::ExpectState(expect_chrome(true)));
     steps.push(Step::ExpectState(expect_crumbs("项目", Some("Bug 台账"))));
-    steps.push(Step::ExpectState(expect_page_root_scrollable("ledger-main")));
+    steps.push(Step::ExpectState(expect_page_root_scrollable(
+        "ledger-main",
+    )));
     steps.push(Step::ExpectState(right_drawer_present(false)));
     steps.extend(dark_snapshots("light", "dark"));
     parity("parity-ledger", steps)
@@ -365,7 +369,12 @@ fn switch_to_real_project_if_present(stay: PageId) -> Vec<Step> {
         Step::Act {
             describe: "经项目弹层切到真实项目（存在时）",
             action: Box::new(move |studio, window, cx| {
-                if !studio.read(cx).projects().iter().any(|p| p.key == REAL_PROJECT_KEY) {
+                if !studio
+                    .read(cx)
+                    .projects()
+                    .iter()
+                    .any(|p| p.key == REAL_PROJECT_KEY)
+                {
                     return;
                 }
                 window.click(ElementId::from("proj-switch"), cx);
@@ -373,10 +382,13 @@ fn switch_to_real_project_if_present(stay: PageId) -> Vec<Step> {
                 window.click(ElementId::from(row), cx);
             }),
         },
-        settle_when("真实项目选中（库内无此项目则不停等）", |studio, _, _| {
-            let has_real = studio.projects().iter().any(|p| p.key == REAL_PROJECT_KEY);
-            !has_real || studio.project_key() == Some(REAL_PROJECT_KEY)
-        }),
+        settle_when(
+            "真实项目选中（库内无此项目则不停等）",
+            |studio, _, _| {
+                let has_real = studio.projects().iter().any(|p| p.key == REAL_PROJECT_KEY);
+                !has_real || studio.project_key() == Some(REAL_PROJECT_KEY)
+            },
+        ),
         settle_when("切项目后停留在当前页", move |studio, _, _| {
             studio.current_page() == stay
         }),
@@ -384,7 +396,9 @@ fn switch_to_real_project_if_present(stay: PageId) -> Vec<Step> {
 }
 
 fn settle_page(page: PageId) -> Step {
-    settle_when("切页收敛", move |studio, _, _| studio.current_page() == page)
+    settle_when("切页收敛", move |studio, _, _| {
+        studio.current_page() == page
+    })
 }
 
 fn roadmap_scenario() -> Scenario {
@@ -394,25 +408,28 @@ fn roadmap_scenario() -> Scenario {
     }));
     steps.push(click_first_row("tree-rm-", "左树 Roadmap 行（真实入口）"));
     steps.push(settle_page(PageId::RoadmapXray));
-    steps.push(settle_when("透视四列头在场且节点数收敛（连续两次不变）", |_, window, _| {
-        if window.try_find(ElementId::from("xr-col-head-3")).is_none() {
-            XR_NODE_SEEN.with(|seen| seen.set(None));
-            return false;
-        }
-        let count = window
-            .elements()
-            .into_iter()
-            .filter(|element| {
-                element.visible()
-                    && element
-                        .path()
-                        .last()
-                        .is_some_and(|id| id.to_string().starts_with("xr-node-"))
-            })
-            .count();
-        let previous = XR_NODE_SEEN.with(|seen| seen.replace(Some(count)));
-        previous == Some(count) && count >= 2
-    }));
+    steps.push(settle_when(
+        "透视四列头在场且节点数收敛（连续两次不变）",
+        |_, window, _| {
+            if window.try_find(ElementId::from("xr-col-head-3")).is_none() {
+                XR_NODE_SEEN.with(|seen| seen.set(None));
+                return false;
+            }
+            let count = window
+                .elements()
+                .into_iter()
+                .filter(|element| {
+                    element.visible()
+                        && element
+                            .path()
+                            .last()
+                            .is_some_and(|id| id.to_string().starts_with("xr-node-"))
+                })
+                .count();
+            let previous = XR_NODE_SEEN.with(|seen| seen.replace(Some(count)));
+            previous == Some(count) && count >= 2
+        },
+    ));
     steps.push(Step::ExpectState(expect_chrome(true)));
     steps.push(Step::ExpectState(expect_crumbs("项目", None)));
     steps.push(Step::ExpectState(expect_page_root("xray-canvas")));
@@ -425,7 +442,10 @@ fn milestone_scenario() -> Scenario {
     steps.push(settle_when("左树 Roadmap 行在场", |_, window, _| {
         first_row_with_prefix(window, "tree-rm-").is_some()
     }));
-    steps.push(click_first_row("tree-caret-rm-", "Roadmap caret（展开里程碑子树）"));
+    steps.push(click_first_row(
+        "tree-caret-rm-",
+        "Roadmap caret（展开里程碑子树）",
+    ));
     steps.push(settle_when("左树里程碑行入场", |_, window, _| {
         first_milestone_row(window).is_some()
     }));
@@ -491,9 +511,10 @@ fn agent_scenario(page: PageId, segment: &'static str, name: &'static str) -> Sc
         px(200.),
         px(24.),
     )));
-    steps.push(settle_when("分段页面装配就绪（读页面状态）", move |studio, _, cx| {
-        super::support::capability_page_ready(studio, page, cx)
-    }));
+    steps.push(settle_when(
+        "分段页面装配就绪（读页面状态）",
+        move |studio, _, cx| super::support::capability_page_ready(studio, page, cx),
+    ));
     steps.extend(dark_snapshots("light", "dark"));
     parity(name, steps)
 }
@@ -519,7 +540,10 @@ fn settings_scenario() -> Scenario {
     steps.push(settle_stable("settings-page"));
     steps.push(Step::ExpectState(expect_chrome(false)));
     steps.push(Step::ExpectState(expect_crumbs("设置", Some("设置"))));
-    steps.push(Step::ExpectState(expect_page_root_after("settings-page", false)));
+    steps.push(Step::ExpectState(expect_page_root_after(
+        "settings-page",
+        false,
+    )));
     steps.extend(dark_snapshots("light", "dark"));
     parity("parity-settings", steps)
 }
@@ -537,7 +561,8 @@ fn command_palette_scenario() -> Scenario {
             let panel = window.find(ElementId::from("command")).bounds();
             crate::harness::assert_bounds_within_viewport("command", panel, window.viewport_size());
             assert!(
-                panel.size.width <= px(960.) && panel.size.width <= window.viewport_size().width * 0.9 + px(1.),
+                panel.size.width <= px(960.)
+                    && panel.size.width <= window.viewport_size().width * 0.9 + px(1.),
                 "弹窗宽上限 min(960px, 90vw)（§8 #14）：{:?}",
                 panel.size.width
             );
@@ -549,7 +574,9 @@ fn command_palette_scenario() -> Scenario {
         describe: "切暗主题",
         action: Box::new(|_, _, cx| Theme::change(ThemeMode::Dark, None, cx)),
     });
-    steps.push(settle_when("暗主题生效", |_, _, cx| cx.theme().mode.is_dark()));
+    steps.push(settle_when("暗主题生效", |_, _, cx| {
+        cx.theme().mode.is_dark()
+    }));
     steps.push(Step::Snapshot("dark"));
     steps.push(Step::Act {
         describe: "切回 Studio Light",
@@ -558,7 +585,9 @@ fn command_palette_scenario() -> Scenario {
             forge_ui::apply_studio_theme(cx);
         }),
     });
-    steps.push(settle_when("亮主题恢复", |_, _, cx| !cx.theme().mode.is_dark()));
+    steps.push(settle_when("亮主题恢复", |_, _, cx| {
+        !cx.theme().mode.is_dark()
+    }));
     parity("parity-command-palette", steps)
 }
 
@@ -722,13 +751,18 @@ fn custom_detail_scenario(page: PageId, name: &'static str) -> Scenario {
     steps.extend(super::support::click_sidebar(page));
     steps.extend([
         click("搜索自定义条目", id(search)),
-        Step::Keystrokes { text: "paritycustom" },
+        Step::Keystrokes {
+            text: "paritycustom",
+        },
         settle_stable(toggle),
         click("选择自定义条目", id("entry-card-0")),
         settle_stable(edit),
         Step::ExpectState(Box::new(move |_, window, _| {
             for name in [toggle, edit, delete] {
-                assert!(window.find(ElementId::from(name)).visible(), "{name} 应可见");
+                assert!(
+                    window.find(ElementId::from(name)).visible(),
+                    "{name} 应可见"
+                );
             }
         })),
     ]);
