@@ -237,11 +237,27 @@ fn select_triage_candidate(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for candidate in rows {
-        if !has_live_successor(conn, &candidate.task_id)? {
+        if !has_live_successor(conn, &candidate.task_id)?
+            && !has_unsatisfied_prerequisite(conn, &candidate.task_id)?
+        {
             return Ok(Some(candidate));
         }
     }
     Ok(None)
+}
+
+fn has_unsatisfied_prerequisite(conn: &Connection, task_id: &str) -> Result<bool, DispatchError> {
+    let unsatisfied: bool = conn.query_row(
+        "SELECT EXISTS(\
+            SELECT 1 FROM task_edges e \
+            LEFT JOIN task_tasks p ON p.id = e.prerequisite_id \
+            WHERE e.task_id = ?1 \
+              AND (p.id IS NULL OR p.task_status NOT IN ('completed', 'skipped'))\
+        )",
+        params![task_id],
+        |row| row.get(0),
+    )?;
+    Ok(unsatisfied)
 }
 
 struct TriageCandidate {
@@ -1678,5 +1694,58 @@ mod tests {
         )
         .expect("triage_branch");
         assert!(branch.is_none());
+    }
+
+    #[test]
+    fn blocked_source_with_completed_fix_and_unsatisfied_depends_on_skips_triage() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = open_test_db(&dir.path().join("forge.db"));
+        let clock = TestClock(
+            DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+                .expect("t0")
+                .with_timezone(&Utc),
+        );
+        let slug = "blocked-with-prereq";
+        let mut conn = shared.lock().expect("lock");
+        let prereq = add_test_task(&conn, &clock, slug, "前置卡", None, false);
+        let source = forge_task::add::add_task(
+            &conn,
+            &clock,
+            &AddTaskInput {
+                project_key: "proj",
+                slug,
+                title: "源卡",
+                brief: Some("brief"),
+                acceptance_criteria_json: Some(r#"["AC1"]"#),
+                priority: None,
+                tiers_json: None,
+                scope_json: None,
+                context_json: None,
+                depends_on: &[prereq.local_id.as_str()],
+                source_task: None,
+                block_source: false,
+            },
+        )
+        .expect("add source");
+        let fix = add_test_task(&conn, &clock, slug, "修复卡", Some(&source.local_id), true);
+        conn.execute(
+            "UPDATE task_tasks SET task_status = 'completed' WHERE id = ?1",
+            params![fix.task_id],
+        )
+        .expect("complete fix card");
+
+        assert!(!has_live_successor(&conn, &source.task_id).expect("no live successor"));
+        assert!(has_unsatisfied_prerequisite(&conn, &source.task_id).expect("unsatisfied prereq"));
+        let branch = triage_branch(
+            &mut conn,
+            &clock,
+            &ClaimStepInput {
+                project_key: "proj",
+                slug,
+                session_id: "claude-code:s1",
+            },
+        )
+        .expect("triage_branch");
+        assert_eq!(branch, None);
     }
 }
