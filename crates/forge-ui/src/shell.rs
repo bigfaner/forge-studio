@@ -1,3 +1,4 @@
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -17,14 +18,16 @@ use gpui_kit::component::sidebar::{
 };
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId,
-    Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    Action, Anchor, AnyElement, AnyView, App, AppContext as _, Axis, Context, DragMoveEvent,
+    ElementId, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyBinding,
+    KeyBindingContextPredicate, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::catalog;
@@ -42,6 +45,7 @@ use crate::pages::{
 };
 use crate::project_list::{ProjectListSource, ProjectRow};
 use crate::read_cache::{Lookup, PageCache, ReadKind};
+use crate::shell::nav_history::NavHistory;
 use crate::shell_counts::{ShellCounts, ShellStatus};
 use crate::studio_read::{
     ProjectCounts, SharedReader, ShellCountsLoad, list_projects, load_shell_counts,
@@ -55,6 +59,124 @@ use forge_infra::ports::SystemClock;
 pub mod command_palette;
 pub mod nav_history;
 pub mod shortcuts;
+
+gpui_kit::actions!(studio, [NavigateBack, NavigateForward]);
+
+const KEY_CONTEXT: &str = "Studio";
+
+type ActionFactory = fn() -> Box<dyn Action>;
+
+type HistoryResume = Box<dyn FnOnce(&mut Studio, &mut Context<Studio>)>;
+
+/// 键位 → action 注册表：快捷键只在此加行，`bind_keys` 在壳构造时一次注册。
+const KEY_ACTIONS: [(NavDirection, ActionFactory); 2] = [
+    (NavDirection::Back, || Box::new(NavigateBack)),
+    (NavDirection::Forward, || Box::new(NavigateForward)),
+];
+
+/// 1.1 键位表的修饰位 → gpui keystroke 语法片段。
+const KEYSTROKE_MODIFIERS: [(shortcuts::Modifiers, &str); 4] = [
+    (shortcuts::Modifiers::CONTROL, "ctrl"),
+    (shortcuts::Modifiers::ALT, "alt"),
+    (shortcuts::Modifiers::SHIFT, "shift"),
+    (shortcuts::Modifiers::COMMAND, "cmd"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavDirection {
+    Back,
+    Forward,
+}
+
+impl NavDirection {
+    fn binding(self, platform: shortcuts::Platform) -> shortcuts::KeyBinding {
+        match self {
+            Self::Back => shortcuts::back_binding(platform),
+            Self::Forward => shortcuts::forward_binding(platform),
+        }
+    }
+
+    #[must_use]
+    pub fn label(self) -> String {
+        self.binding(shortcuts::Platform::current())
+            .label(shortcuts::Platform::current())
+    }
+
+    #[must_use]
+    pub fn keystroke_source(self) -> String {
+        self.keystroke_source_for(shortcuts::Platform::current())
+    }
+
+    fn keystroke_source_for(self, platform: shortcuts::Platform) -> String {
+        let binding = self.binding(platform);
+        let mut parts: Vec<&str> = KEYSTROKE_MODIFIERS
+            .iter()
+            .filter(|(flag, _)| binding.modifiers.contains(*flag))
+            .map(|(_, token)| *token)
+            .collect();
+        parts.push(binding.key);
+        parts.join("-")
+    }
+
+    fn step<T: PartialEq>(self, history: &mut NavHistory<T>) -> bool {
+        match self {
+            Self::Back => history.back(),
+            Self::Forward => history.forward(),
+        }
+    }
+
+    fn button_id(self) -> &'static str {
+        match self {
+            Self::Back => "nav-back",
+            Self::Forward => "nav-forward",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Back => IconName::ArrowLeft,
+            Self::Forward => IconName::ArrowRight,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Back => "后退",
+            Self::Forward => "前进",
+        }
+    }
+}
+
+fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let context = Rc::new(match KeyBindingContextPredicate::parse(KEY_CONTEXT) {
+        Ok(predicate) => predicate,
+        Err(_) => unreachable!("键位上下文是静态合法语法"),
+    });
+    KEY_ACTIONS
+        .iter()
+        .map(|(direction, action)| {
+            match KeyBinding::load(
+                &direction.keystroke_source(),
+                action(),
+                Some(Rc::clone(&context)),
+                false,
+                None,
+                cx,
+            ) {
+                Ok(binding) => binding,
+                Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
+            }
+        })
+        .collect()
+}
+
+/// 一条浏览历史 = 用户当时看到的整页：页面、面包屑归属链与页内选中。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryEntry {
+    page: PageId,
+    nav_stack: Vec<NavTarget>,
+    selection: Option<String>,
+}
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
@@ -161,6 +283,9 @@ pub struct Studio {
     reloads: u64,
     tree_sync: TreeSync,
     subscriptions: HashMap<PageId, [Subscription; 2]>,
+    /// 当前项目内的浏览历史：项目切换即重置，回退/前进沿此栈走。
+    history: NavHistory<HistoryEntry>,
+    focus_handle: OnceCell<FocusHandle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +305,7 @@ impl std::fmt::Debug for Studio {
             .field("inspector_width", &self.inspector_width)
             .field("resizing", &self.resizing)
             .field("nav_stack", &self.nav_stack)
+            .field("history", &self.history)
             .field("pending_seed", &self.pending_seed)
             .field("counts", &self.counts)
             .finish_non_exhaustive()
@@ -290,7 +416,11 @@ impl Studio {
             reloads: 0,
             tree_sync: TreeSync::Idle,
             subscriptions: HashMap::new(),
+            history: NavHistory::new(root_history_entry()),
+            focus_handle: OnceCell::new(),
         };
+        let key_bindings = studio_key_bindings(cx);
+        cx.bind_keys(key_bindings);
         studio.reload_projects(cx);
         studio
     }
@@ -609,6 +739,7 @@ impl Studio {
             PAGES[0].meta.id
         };
         self.goto_page(target_page, None, None);
+        self.reset_history();
         let rail = self.ensure_rail(cx);
         rail.update(cx, |rail, cx| {
             rail.set_selected(Some(TreeRowKey::Overview), cx);
@@ -635,6 +766,7 @@ impl Studio {
         self.milestone_crumb_labels.clear();
         self.tree_sync = TreeSync::Pending;
         self.goto_page(page, None, None);
+        self.reset_history();
         let rail = self.ensure_rail(cx);
         let selected = tree_key_for_state(page, &self.nav_stack, rail.read(cx).model());
         rail.update(cx, |rail, cx| rail.set_selected(selected, cx));
@@ -743,6 +875,7 @@ impl Studio {
         self.nav_stack.clear();
         self.tree_sync = TreeSync::Pending;
         self.goto_page(page, None, None);
+        self.record_history();
     }
 
     fn has_unsaved_capability_edit(&self, cx: &App) -> bool {
@@ -767,6 +900,103 @@ impl Studio {
                 .is_some_and(|page| page.read(cx).has_unsaved_changes()),
             _ => false,
         }
+    }
+
+    #[must_use]
+    pub fn can_go(&self, direction: NavDirection) -> bool {
+        match direction {
+            NavDirection::Back => self.history.can_back(),
+            NavDirection::Forward => self.history.can_forward(),
+        }
+    }
+
+    pub fn navigate_history(
+        &mut self,
+        direction: NavDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.history_target(direction) else {
+            return;
+        };
+        self.with_unsaved_guard(
+            window,
+            cx,
+            Box::new(move |studio, cx| {
+                studio.step_history(direction, target);
+                cx.notify();
+            }),
+        );
+    }
+
+    fn history_target(&self, direction: NavDirection) -> Option<HistoryEntry> {
+        let mut ahead = self.history.clone();
+        direction.step(&mut ahead).then(|| ahead.current().clone())
+    }
+
+    fn step_history(&mut self, direction: NavDirection, target: HistoryEntry) {
+        direction.step(&mut self.history);
+        self.nav_stack = target.nav_stack;
+        self.tree_sync = TreeSync::Pending;
+        let nav = self.nav_stack.last().cloned();
+        self.goto_page(target.page, nav, target.selection);
+    }
+
+    fn with_unsaved_guard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        resume: HistoryResume,
+    ) {
+        if !self.has_unsaved_capability_edit(cx) {
+            self.discard_capability_edit(cx);
+            resume(self, cx);
+            return;
+        }
+        let studio = cx.entity().downgrade();
+        let resume = RefCell::new(Some(resume));
+        widgets::open_unsaved_guard_dialog(
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                let _ = studio.upgrade().map(|studio| {
+                    studio.update(cx, |studio, cx| studio.discard_then_resume(&resume, cx));
+                });
+            }),
+        );
+    }
+
+    fn discard_then_resume(
+        &mut self,
+        resume: &RefCell<Option<HistoryResume>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.discard_capability_edit(cx);
+        if let Some(resume) = resume.borrow_mut().take() {
+            resume(self, cx);
+        }
+    }
+
+    fn history_entry(&self) -> HistoryEntry {
+        HistoryEntry {
+            page: self.current,
+            nav_stack: self.nav_stack.clone(),
+            selection: self
+                .pending_seed
+                .as_ref()
+                .filter(|(page, _)| *page == self.current)
+                .and_then(|(_, seed)| seed.selection.clone()),
+        }
+    }
+
+    fn record_history(&mut self) {
+        let entry = self.history_entry();
+        self.history.push(entry);
+    }
+
+    fn reset_history(&mut self) {
+        let entry = self.history_entry();
+        self.history = NavHistory::new(entry);
     }
 
     fn discard_capability_edit(&mut self, cx: &mut App) {
@@ -934,6 +1164,7 @@ impl Studio {
         push_nav(&mut self.nav_stack, target.clone());
         self.tree_sync = TreeSync::Pending;
         self.goto_page(page, Some(target), selection);
+        self.record_history();
     }
 
     fn view(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
@@ -1018,9 +1249,35 @@ impl Studio {
                     )
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border))
                     .child(self.render_project_switch(cx))
+                    .child(self.render_nav_history(cx))
                     .child(self.render_crumbs(window, cx)),
             )
             .child(self.render_drawer_toggles(cx))
+    }
+
+    fn render_nav_history(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        h_flex()
+            .items_center()
+            .gap(px(2.))
+            .flex_shrink_0()
+            .child(self.nav_history_button(NavDirection::Back, cx))
+            .child(self.nav_history_button(NavDirection::Forward, cx))
+    }
+
+    fn nav_history_button(
+        &self,
+        direction: NavDirection,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        Button::new(direction.button_id())
+            .ghost()
+            .small()
+            .icon(Icon::new(direction.icon()))
+            .disabled(!self.can_go(direction))
+            .tooltip(format!("{} {}", direction.name(), direction.label()))
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                studio.navigate_history(direction, window, cx);
+            }))
     }
 
     fn render_drawer_toggles(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1194,12 +1451,14 @@ impl Studio {
                 PAGES[0].meta.id
             };
             self.goto_page(root, None, None);
+            self.record_history();
             cx.notify();
             return;
         }
         let target = self.nav_stack[depth - 1].clone();
         self.nav_stack.truncate(depth);
         self.goto_page(page_of_nav(&target), Some(target), None);
+        self.record_history();
         cx.notify();
     }
 
@@ -1697,6 +1956,14 @@ fn nav_level(target: &NavTarget) -> Option<u8> {
         | NavTarget::AgentIntegration { .. }
         | NavTarget::AgentHooks { .. }
         | NavTarget::AgentMcp { .. } => None,
+    }
+}
+
+fn root_history_entry() -> HistoryEntry {
+    HistoryEntry {
+        page: PAGES[0].meta.id,
+        nav_stack: Vec::new(),
+        selection: None,
     }
 }
 
@@ -2260,6 +2527,10 @@ impl Render for Studio {
             self.sync_tree_and_crumbs(cx);
         }
         let theme = cx.theme().clone();
+        let focus_handle = self.focus_handle.get_or_init(|| cx.focus_handle()).clone();
+        if window.focused(cx).is_none() {
+            window.focus(&focus_handle, cx);
+        }
         let current = self.current;
         let view = self.view(current, window, cx);
         let agent_subnav = self.render_agent_subnav(cx);
@@ -2281,6 +2552,14 @@ impl Render for Studio {
                 cx.listener(|studio, _: &MouseUpEvent, _, _| studio.resizing = None),
             );
         v_flex()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&focus_handle)
+            .on_action(cx.listener(|studio, _: &NavigateBack, window, cx| {
+                studio.navigate_history(NavDirection::Back, window, cx);
+            }))
+            .on_action(cx.listener(|studio, _: &NavigateForward, window, cx| {
+                studio.navigate_history(NavDirection::Forward, window, cx);
+            }))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -2366,6 +2645,8 @@ mod tests {
             reloads: 0,
             tree_sync: TreeSync::Idle,
             subscriptions: HashMap::new(),
+            history: NavHistory::new(root_history_entry()),
+            focus_handle: OnceCell::new(),
         }
     }
 
@@ -3839,5 +4120,262 @@ mod tests {
             );
         }
         assert_eq!(lines.lock().expect("诊断捕获锁").len(), 4);
+    }
+
+    fn back(studio: &mut Studio) {
+        let target = studio
+            .history_target(NavDirection::Back)
+            .expect("有后退目标");
+        studio.step_history(NavDirection::Back, target);
+    }
+
+    fn forward(studio: &mut Studio) {
+        let target = studio
+            .history_target(NavDirection::Forward)
+            .expect("有前进目标");
+        studio.step_history(NavDirection::Forward, target);
+    }
+
+    #[test]
+    fn history_starts_empty_and_repeated_page_click_adds_no_entry() {
+        let mut studio = studio();
+        assert!(!studio.can_go(NavDirection::Back));
+        assert!(!studio.can_go(NavDirection::Forward));
+        assert!(studio.history_target(NavDirection::Back).is_none());
+
+        studio.open_page(PageId::Ledger);
+        studio.open_page(PageId::Ledger);
+        assert!(studio.can_go(NavDirection::Back));
+
+        back(&mut studio);
+        assert_eq!(studio.current, PageId::Overview, "重复点同一页只记一条");
+        assert!(!studio.can_go(NavDirection::Back));
+    }
+
+    #[test]
+    fn history_back_and_forward_restore_page_crumbs_and_selection() {
+        let mut studio = studio();
+        let spec = NavTarget::SpecDetail {
+            slug: "studio-shell-common".into(),
+            view: SpecView::AcLink,
+        };
+        studio.navigate(spec.clone(), None);
+        studio.navigate(nav(SelectionKind::Skill, "to-spec"), Some("to-spec".into()));
+        assert!(!studio.can_go(NavDirection::Forward));
+
+        back(&mut studio);
+        assert_eq!(studio.current, PageId::SpecDetail);
+        assert_eq!(studio.nav_stack(), std::slice::from_ref(&spec));
+        assert_eq!(
+            studio
+                .pending_seed
+                .as_ref()
+                .map(|(_, seed)| seed.nav.clone()),
+            Some(Some(spec.clone())),
+            "回退按历史快照 park seed"
+        );
+        assert!(studio.can_go(NavDirection::Forward));
+
+        forward(&mut studio);
+        assert_eq!(studio.current, PageId::Skills);
+        assert_eq!(studio.nav_stack(), &[nav(SelectionKind::Skill, "to-spec")]);
+        assert_eq!(
+            studio
+                .pending_seed
+                .as_ref()
+                .and_then(|(_, seed)| seed.selection.clone()),
+            Some("to-spec".into()),
+            "页内选中随历史恢复"
+        );
+        assert!(!studio.can_go(NavDirection::Forward));
+    }
+
+    #[test]
+    fn navigation_after_back_drops_the_forward_branch() {
+        let mut studio = studio();
+        studio.open_page(PageId::Ledger);
+        studio.open_page(PageId::Skills);
+        back(&mut studio);
+        studio.open_page(PageId::Settings);
+        assert!(!studio.can_go(NavDirection::Forward));
+
+        back(&mut studio);
+        assert_eq!(studio.current, PageId::Ledger);
+        back(&mut studio);
+        assert_eq!(studio.current, PageId::Overview);
+    }
+
+    #[test]
+    fn history_keystrokes_follow_the_platform_binding_table() {
+        for platform in [
+            shortcuts::Platform::Macos,
+            shortcuts::Platform::WindowsOrLinux,
+        ] {
+            assert_eq!(
+                NavDirection::Back.keystroke_source_for(platform),
+                platform_keystroke(platform, "[")
+            );
+            assert_eq!(
+                NavDirection::Forward.keystroke_source_for(platform),
+                platform_keystroke(platform, "]")
+            );
+        }
+    }
+
+    fn platform_keystroke(platform: shortcuts::Platform, mac_key: &str) -> String {
+        if platform.is_mac() {
+            format!("cmd-{mac_key}")
+        } else {
+            format!("alt-{}", if mac_key == "[" { "left" } else { "right" })
+        }
+    }
+
+    /// 首帧顶栏有后退/前进按钮且均禁用；切页一次后后退可用、前进禁用。
+    fn open_studio_with_history(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        Entity<Studio>,
+    ) {
+        let home = tempfile::tempdir().expect("临时根");
+        forge_compose::open_forge_db(home.path(), &TestClock).expect("建临时库");
+        let (window, studio, _reader) = open_studio_for_home(home.path(), cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.find(ElementId::from("nav-back")).visible(),
+                "顶栏常驻后退按钮"
+            );
+            assert!(
+                window.find(ElementId::from("nav-forward")).visible(),
+                "顶栏常驻前进按钮"
+            );
+            window.click(ElementId::from("nav-back"), cx);
+            window.render_frame(cx);
+        })
+        .expect("首帧渲染顶栏后退/前进按钮");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Overview);
+            assert!(!studio.can_go(NavDirection::Back), "无历史时后退禁用");
+            assert!(!studio.can_go(NavDirection::Forward), "无历史时前进禁用");
+        });
+        studio.update(cx, |studio, cx| {
+            studio.open_page(PageId::Ledger);
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("进入 Bug 台账");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Ledger);
+            assert!(studio.can_go(NavDirection::Back));
+            assert!(!studio.can_go(NavDirection::Forward));
+        });
+        (window, studio)
+    }
+
+    #[gpui_kit::test]
+    fn nav_history_buttons_and_keys_walk_history(cx: &mut gpui_kit::TestAppContext) {
+        let (window, studio) = open_studio_with_history(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(ElementId::from("nav-back"), cx);
+            window.render_frame(cx);
+        })
+        .expect("点击后退");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Overview);
+            assert!(!studio.can_go(NavDirection::Back));
+            assert!(studio.can_go(NavDirection::Forward));
+        });
+
+        // 键位 ⌘] / Alt+→ 前进，⌘[ / Alt+← 后退
+        for (direction, expected) in [
+            (NavDirection::Forward, PageId::Ledger),
+            (NavDirection::Back, PageId::Overview),
+        ] {
+            cx.update_window(window.into(), |_, window, cx| {
+                let key = gpui_kit::Keystroke::parse_with_os(
+                    &direction.keystroke_source(),
+                    cx.platform_info().os,
+                )
+                .expect("键位表映射为合法 keystroke");
+                window.dispatch_keystroke(key, cx);
+                window.render_frame(cx);
+            })
+            .expect("按键触发导航历史");
+            studio.read_with(cx, |studio, _| {
+                assert_eq!(studio.current_page(), expected, "{direction:?}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn nav_history_back_guards_dirty_edit_and_project_switch_resets(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (window, studio) = open_studio_with_history(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(ElementId::from("nav-back"), cx);
+            window.render_frame(cx);
+        })
+        .expect("点击后退");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Overview);
+            assert!(!studio.can_go(NavDirection::Back));
+            assert!(studio.can_go(NavDirection::Forward));
+        });
+
+        // 脏编辑态：后退先弹离开确认，放弃后回退；切项目重置历史
+        studio.update(cx, |studio, cx| {
+            studio.open_page(PageId::Skills);
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("进入技能页");
+        let skills_view = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
+            .expect("技能页已挂载")
+            .downcast::<crate::skills_page::SkillsPage>()
+            .expect("类型匹配");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            skills_view.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.apply_test_draft_source("# 未保存技能".into(), cx);
+            });
+            window.click(ElementId::from("nav-back"), cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(ElementId::from("unsaved-guard-discard"))
+                    .visible(),
+                "脏编辑态后退应弹出离开确认"
+            );
+        })
+        .expect("脏编辑态点击后退");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Skills, "确认前停留原页");
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(ElementId::from("unsaved-guard-discard"), cx);
+            window.render_frame(cx);
+        })
+        .expect("放弃修改后回退");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Overview);
+            assert!(studio.can_go(NavDirection::Forward));
+        });
+        studio.update(cx, |studio, cx| {
+            studio.projects = vec![ProjectRow {
+                key: "proj-a".into(),
+                title: "甲项目".into(),
+                path: "/tmp/proj-a".into(),
+                ..ProjectRow::default()
+            }];
+            studio.switch_project("proj-a", cx);
+        });
+        studio.read_with(cx, |studio, _| {
+            assert!(!studio.can_go(NavDirection::Back), "切项目重置历史");
+            assert!(!studio.can_go(NavDirection::Forward));
+        });
     }
 }

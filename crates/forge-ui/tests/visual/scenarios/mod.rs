@@ -51,4 +51,5 @@ scenario_modules!(
     commit_detail,
     scope_delete_cascade,
     settings,
+    keyboard,
 );
