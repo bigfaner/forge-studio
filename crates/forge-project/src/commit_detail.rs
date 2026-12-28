@@ -381,7 +381,7 @@ pub fn run_git(
         args: &arg_refs,
         cwd: Some(root),
         timeout: Some(GIT_TIMEOUT),
-        env_overrides: &[],
+        env_overrides: &[("LC_ALL", Some("C"))],
     })
 }
 
@@ -973,7 +973,10 @@ mod tests {
         assert_eq!(spec.args, args);
         assert_eq!(spec.cwd.as_deref(), Some(root));
         assert_eq!(spec.timeout, Some(GIT_TIMEOUT));
-        assert_eq!(spec.env_override_count, 0);
+        assert_eq!(
+            spec.env_overrides,
+            vec![("LC_ALL".to_owned(), Some("C".to_owned()))]
+        );
     }
 
     #[derive(Default)]
@@ -986,7 +989,7 @@ mod tests {
         args: Vec<String>,
         cwd: Option<PathBuf>,
         timeout: Option<Duration>,
-        env_override_count: usize,
+        env_overrides: Vec<(String, Option<String>)>,
     }
 
     impl CommandRunner for RecordingRunner {
@@ -1005,7 +1008,11 @@ mod tests {
                 args: spec.args.iter().map(|arg| (*arg).to_owned()).collect(),
                 cwd: spec.cwd.map(Path::to_path_buf),
                 timeout: spec.timeout,
-                env_override_count: spec.env_overrides.len(),
+                env_overrides: spec
+                    .env_overrides
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned)))
+                    .collect(),
             });
             Ok(RunOutput {
                 stdout: String::new(),

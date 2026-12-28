@@ -259,6 +259,16 @@ impl CommandRunner for TestRunner {
                 if let Some(ceiling) = spec.cwd.and_then(Path::parent) {
                     command.env("GIT_CEILING_DIRECTORIES", ceiling);
                 }
+                for (name, value) in spec.env_overrides {
+                    match value {
+                        Some(value) => {
+                            command.env(name, value);
+                        }
+                        None => {
+                            command.env_remove(name);
+                        }
+                    }
+                }
                 #[cfg(windows)]
                 command.creation_flags(CREATE_NO_WINDOW);
                 spawn_and_collect(command, spec.timeout)
