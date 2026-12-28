@@ -94,6 +94,7 @@ pub fn capability_left_pane(
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .pr(px(2.))
                 .overflow_hidden()
                 .child(body),
         )

@@ -51,7 +51,10 @@ pub use dialog::dialog_footer_buttons;
 pub use empty::empty_state;
 pub use entry::{EntryCard, entry_card};
 pub use file::{FileNode, TreeState, file_list, file_tree_items};
-pub use header::{AgentSelectState, agent_select, page_header, search_input, view_toolbar};
+pub use header::{
+    AgentSelectState, agent_select, page_header, page_header_with_leading, search_input,
+    view_toolbar,
+};
 pub use history::{HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, history_card};
 pub use import_dialog::{
     ImportConfirm, ImportDialogOptions, ImportDialogState, ImportPage, ImportPreviewView,

@@ -46,6 +46,17 @@ pub fn view_toolbar(
 
 #[must_use]
 pub fn page_header(cx: &App, title: &str, count: &str, trailing: AnyElement) -> impl IntoElement {
+    page_header_with_leading(cx, title, count, None, trailing)
+}
+
+#[must_use]
+pub fn page_header_with_leading(
+    cx: &App,
+    title: &str,
+    count: &str,
+    leading_extra: Option<AnyElement>,
+    trailing: AnyElement,
+) -> impl IntoElement {
     let theme = cx.theme();
     let title = title.to_string();
     let count = count.to_string();
@@ -75,7 +86,8 @@ pub fn page_header(cx: &App, title: &str, count: &str, trailing: AnyElement) -> 
                 )
                 .when(!count.is_empty(), |row| {
                     row.child(div().text_size(px(12.)).text_color(muted).child(count))
-                }),
+                })
+                .children(leading_extra),
         )
         .child(trailing)
 }

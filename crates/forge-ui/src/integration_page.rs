@@ -1056,7 +1056,7 @@ fn render_scope_cell(
         let row_owned = row.clone();
         header_row = header_row.child(
             Button::new(SharedString::from(format!("{id_prefix}-act")))
-                .ghost()
+                .outline()
                 .small()
                 .label(label)
                 .on_click(move |_, window, cx| {
@@ -1118,6 +1118,8 @@ impl IntegrationDelegate {
                     "integration-row-{row_ix}-placeholder"
                 )))
                 .test_support()
+                .min_w_0()
+                .text_ellipsis()
                 .italic()
                 .child(row.summary.clone())
                 .when_some(placeholder_tip, |el, tip| {
@@ -1146,17 +1148,29 @@ impl IntegrationDelegate {
                     .child(row.name),
             )
             .child(
-                div()
+                h_flex()
                     .id(SharedString::from(format!("integration-row-{row_ix}-meta")))
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
                     .text_size(px(11.))
                     .text_color(if reason.is_some() {
                         cx.theme().danger
                     } else {
                         muted
                     })
-                    .text_ellipsis()
-                    .child(meta_prefix)
-                    .children(summary_span)
+                    .when_some(summary_span, |el, span| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .child(meta_prefix.clone()),
+                        )
+                        .child(span)
+                    })
+                    .when(!is_placeholder, |el| {
+                        el.child(div().min_w_0().text_ellipsis().child(meta_prefix))
+                    })
                     .when_some(full_summary.filter(|_| !is_placeholder), |el, tip| {
                         el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     }),
@@ -1179,7 +1193,7 @@ impl IntegrationDelegate {
                 let page = self.page.clone();
                 cell.child(
                     Button::new(SharedString::from(format!("goto-{row_ix}")))
-                        .ghost()
+                        .outline()
                         .small()
                         .label(goto_label)
                         .on_click(move |_, _, cx| {
@@ -1194,7 +1208,7 @@ impl IntegrationDelegate {
                 let row_for_adopt = row.clone();
                 cell.child(
                     Button::new(SharedString::from(format!("adopt-{row_ix}")))
-                        .ghost()
+                        .outline()
                         .small()
                         .label("纳管")
                         .on_click(move |_, window, cx| {
@@ -1293,6 +1307,7 @@ impl TableDelegate for IntegrationDelegate {
                 !selectable.is_empty() && selectable.iter().all(|k| self.selected_keys.contains(k));
             let page = self.page.clone();
             return div()
+                .w_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1341,6 +1356,7 @@ impl TableDelegate for IntegrationDelegate {
                         "integration-row-{row_ix}-check-cell"
                     )))
                     .test_support()
+                    .w_full()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -3180,16 +3196,20 @@ impl Render for IntegrationPage {
             .min_h_0()
             .min_w_0()
             .bg(theme.background)
-            .child(widgets::page_header(
+            .child(widgets::page_header_with_leading(
                 cx,
                 "集成总览",
-                "查看各 Agent 实际安装了什么",
-                widgets::agent_picker(
-                    cx,
-                    &self.agent_picker,
-                    "integration-agent-picker",
-                    widgets::AgentPickerVariant::Full,
+                "",
+                Some(
+                    widgets::agent_picker(
+                        cx,
+                        &self.agent_picker,
+                        "integration-agent-picker",
+                        widgets::AgentPickerVariant::Full,
+                    )
+                    .into_any_element(),
                 ),
+                div().into_any_element(),
             ))
             .children(self.cli_missing_banner(cx))
             .child(self.render_toolbar(cx))

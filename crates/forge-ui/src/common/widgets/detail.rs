@@ -71,6 +71,7 @@ pub fn detail_head(
                         .text_size(px(15.))
                         .child(entry_name),
                 )
+                .child(status_row)
                 .child(
                     h_flex()
                         .ml_auto()
@@ -104,7 +105,6 @@ pub fn detail_head(
                         }),
                 ),
         )
-        .child(status_row)
         .into_any_element()
 }
 
