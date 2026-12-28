@@ -103,6 +103,7 @@ impl Render for InspectorResizeGhost {
 }
 
 pub struct SpecDetailPage {
+    _escape_filter: crate::shell::EscapeExitGuard,
     rail: Option<WeakEntity<TreeRailState>>,
     /// 壳层实体：右栏宽度读面（Studio 持有，跨页保持）。
     studio: WeakEntity<Studio>,
@@ -301,6 +302,24 @@ impl SpecDetailPage {
     #[must_use]
     pub fn view(&self) -> SpecView {
         self.view
+    }
+
+    pub fn has_pin(&self, cx: &App) -> bool {
+        self.view == SpecView::AcLink
+            && self
+                .wire
+                .as_ref()
+                .is_some_and(|wire| wire.read(cx).has_pin())
+    }
+
+    fn clear_filter_or_pin(&mut self, cx: &mut Context<Self>) {
+        if self.has_pin(cx) {
+            if let Some(wire) = &self.wire {
+                wire.update(cx, WireCanvasState::clear_pin);
+            }
+        } else {
+            self.toggle_kpi(None, cx);
+        }
     }
 
     #[must_use]
@@ -986,6 +1005,11 @@ pub fn build(
     cx.new(|cx| {
         let rail = seed.rail.clone();
         let mut page = SpecDetailPage {
+            _escape_filter: crate::shell::EscapeExits::register_filter(
+                cx,
+                |page: &SpecDetailPage, cx| page.kpi_filter.is_some() || page.has_pin(cx),
+                |page, _, cx| page.clear_filter_or_pin(cx),
+            ),
             rail,
             studio,
             forge_root,

@@ -525,7 +525,7 @@ fn escape_peels_one_layer_per_press_in_spec_order(cx: &mut TestAppContext) {
     assert!(drawer_open(&studio, cx), "Filter 那一按不收抽屉");
 
     press(window, "escape", cx);
-    assert!(!drawer_open(&studio, cx), "最后 Esc 收起右抽屉");
+    assert!(drawer_open(&studio, cx), "技能页没有右栏");
     assert_eq!(*fired.borrow(), ["filter"], "登记层已空不重复触发");
     drop(filter_exit);
 }
@@ -655,4 +655,106 @@ fn secondary_s_outside_editor_has_no_effect(cx: &mut TestAppContext) {
     press_secondary(Action::Save, window, cx);
     assert!(!skills_editing(&studio, cx), "编辑器不在场时 ⌘S 无落点");
     assert_eq!(current_page(&studio, cx), PageId::Skills);
+}
+
+#[gpui_kit::test]
+fn escape_clean_editor_exits_without_confirmation(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().expect("forge 根");
+    let (window, studio) = open_studio(home.path(), cx);
+    open_page(PageId::Skills, window, &studio, cx);
+    let page = skills_page(&studio, cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        page.update(cx, |page, cx| page.begin_new(window, cx));
+        window.render_frame(cx);
+        window.blur(cx);
+    })
+    .expect("新建干净编辑器");
+    assert!(skills_editing(&studio, cx));
+    assert!(!skills_dirty(&studio, cx));
+    press(window, "escape", cx);
+    assert!(!skills_editing(&studio, cx));
+    assert!(!has_dialog(window, cx));
+    assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+}
+
+#[gpui_kit::test]
+fn escape_clears_only_current_ledger_filter(cx: &mut TestAppContext) {
+    use forge_ui::pages::project::ledger::LedgerPage;
+    let home = tempfile::tempdir().expect("forge 根");
+    let (window, studio) = open_studio(home.path(), cx);
+    open_page(PageId::Ledger, window, &studio, cx);
+    let ledger = studio
+        .read_with(cx, |studio, _| studio.page_view(PageId::Ledger))
+        .expect("台账页")
+        .downcast::<LedgerPage>()
+        .expect("台账类型");
+    cx.update_window(window.into(), |_, window, cx| {
+        window
+            .within("ledger-status-seg")
+            .click(gpui_kit::ElementId::Integer(1), cx);
+        window.render_frame(cx);
+    })
+    .expect("点击状态筛选");
+    cx.run_until_parked();
+    assert_eq!(
+        ledger
+            .read_with(cx, |page, _| page.filter().status.clone())
+            .as_deref(),
+        Some("open")
+    );
+    click(window, "proj-switch", cx);
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.find("proj-pop-content").visible());
+    })
+    .expect("项目弹层在场");
+    press(window, "escape", cx);
+    render(window, cx);
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.try_find("proj-pop-content").is_none());
+    })
+    .expect("项目弹层关闭");
+    assert_eq!(
+        ledger
+            .read_with(cx, |page, _| page.filter().status.clone())
+            .as_deref(),
+        Some("open")
+    );
+    open_page(PageId::Skills, window, &studio, cx);
+    click(window, "entry-card-0", cx);
+    press(window, "escape", cx);
+    assert_eq!(
+        ledger
+            .read_with(cx, |page, _| page.filter().status.clone())
+            .as_deref(),
+        Some("open")
+    );
+    assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+    open_page(PageId::Ledger, window, &studio, cx);
+    let current = studio
+        .read_with(cx, |studio, _| studio.page_view(PageId::Ledger))
+        .expect("新台账页")
+        .downcast::<LedgerPage>()
+        .expect("台账类型");
+    cx.update_window(window.into(), |_, window, cx| {
+        window
+            .within("ledger-status-seg")
+            .click(gpui_kit::ElementId::Integer(2), cx);
+        window.render_frame(cx);
+    })
+    .expect("点击当前状态筛选");
+    cx.run_until_parked();
+    assert_eq!(
+        current
+            .read_with(cx, |page, _| page.filter().status.clone())
+            .as_deref(),
+        Some("fixed")
+    );
+    press(window, "escape", cx);
+    assert!(current.read_with(cx, |page, _| page.filter().status.is_none()));
+    assert_eq!(
+        ledger
+            .read_with(cx, |page, _| page.filter().status.clone())
+            .as_deref(),
+        Some("open")
+    );
 }

@@ -362,6 +362,7 @@ fn ledger_dialog_links(
 }
 
 pub struct LedgerPage {
+    _escape_filter: crate::shell::EscapeExitGuard,
     project_key: String,
     /// 壳层左树实体（seed 接线）：只渲染，不自建不装配模型。
     rail: Option<WeakEntity<TreeRailState>>,
@@ -1525,6 +1526,13 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             filter.status = Some(status);
         }
         let mut page = LedgerPage {
+            _escape_filter: crate::shell::EscapeExits::register_filter(
+                cx,
+                |page: &LedgerPage, _| {
+                    page.filter.descriptor() != LedgerFilter::default().descriptor()
+                },
+                LedgerPage::clear_filter,
+            ),
             project_key,
             rail,
             reader,

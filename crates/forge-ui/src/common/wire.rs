@@ -1891,6 +1891,7 @@ pub struct WireCanvasState {
     model: WireModel,
     kin: Kinship,
     hover: Option<NodeId>,
+    pin: Option<NodeId>,
     edge_rev: u64,
     layout_rev: u64,
     limit: usize,
@@ -1923,6 +1924,7 @@ impl WireCanvasState {
             model,
             kin: Kinship::default(),
             hover: None,
+            pin: None,
             edge_rev: 0,
             layout_rev: 0,
             limit: NODE_BATCH,
@@ -1942,6 +1944,7 @@ impl WireCanvasState {
         self.edge_rev += 1;
         self.layout_rev += 1;
         self.hover = None;
+        self.pin = None;
         self.limit = NODE_BATCH;
         cx.notify();
     }
@@ -1994,6 +1997,22 @@ impl WireCanvasState {
     #[must_use]
     pub fn edge_count(&self) -> usize {
         self.model.edges.len()
+    }
+
+    #[must_use]
+    pub fn has_pin(&self) -> bool {
+        self.pin.is_some()
+    }
+
+    pub fn clear_pin(&mut self, cx: &mut Context<Self>) {
+        self.pin = None;
+        self.hover = None;
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, anchor: NodeId, cx: &mut Context<Self>) {
+        self.pin = (self.pin != Some(anchor)).then_some(anchor);
+        cx.notify();
     }
 
     fn set_hover(&mut self, anchor: Option<NodeId>, cx: &mut Context<Self>) {
@@ -2064,7 +2083,7 @@ impl WireCanvasState {
             .highlight(
                 &hl_edges,
                 MemoKey {
-                    anchor: self.hover,
+                    anchor: self.pin.or(self.hover),
                     edge_rev: self.edge_rev,
                 },
                 &self.kin,
@@ -2262,6 +2281,7 @@ fn node_card(
             (rgb(border).into(), rgb(background).into())
         });
     let anchor = node.id;
+    let pin_canvas = canvas.clone();
     let mut card = div()
         .id(element_id)
         .test_support()
@@ -2292,7 +2312,11 @@ fn node_card(
             BIPARTITE_NODE_HEIGHT
         };
         card = card.h(px(height)).overflow_hidden().cursor_pointer();
-        if let Some(on_click) = on_click.cloned() {
+        if node.kind == WireNodeKind::Ac {
+            card = card.on_click(move |_, _, cx| {
+                let _ = pin_canvas.update(cx, |canvas, cx| canvas.toggle_pin(anchor, cx));
+            });
+        } else if let Some(on_click) = on_click.cloned() {
             card = card.on_click(move |_, window, cx| on_click(anchor, window, cx));
         }
     }

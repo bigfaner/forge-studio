@@ -26,7 +26,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Axis, Context,
-    DragMoveEvent, ElementId, Entity, FocusHandle, Focusable as _, FontWeight, Global,
+    DragMoveEvent, ElementId, Entity, EntityId, FocusHandle, Focusable as _, FontWeight, Global,
     InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate, KeystrokeEvent,
     MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
@@ -88,7 +88,6 @@ pub enum EscapeLayer {
     RightDrawer,
 }
 
-/// Esc 仲裁顺序：单次按键只退最靠前的可退层。
 pub const ESCAPE_LAYERS: [EscapeLayer; 6] = [
     EscapeLayer::Dialog,
     EscapeLayer::Popover,
@@ -98,12 +97,14 @@ pub const ESCAPE_LAYERS: [EscapeLayer; 6] = [
     EscapeLayer::RightDrawer,
 ];
 
-/// 页面/组件向壳登记的「本层可退」出口：`active` 报告本层是否有可退之物，`exit` 执行退出。
+type EscapeProbe = Rc<dyn Fn(&App) -> bool>;
 type EscapeAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct EscapeExit {
-    active: Rc<dyn Fn(&App) -> bool>,
+    active: EscapeProbe,
     exit: EscapeAction,
+    owner: Option<EntityId>,
+    dirty: Option<EscapeProbe>,
 }
 
 impl std::fmt::Debug for EscapeExit {
@@ -120,11 +121,27 @@ impl EscapeExit {
         Self {
             active: Rc::new(active),
             exit: Rc::new(exit),
+            owner: None,
+            dirty: None,
         }
+    }
+    #[must_use]
+    pub fn for_page(mut self, owner: EntityId) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
+    #[must_use]
+    pub fn with_dirty(mut self, dirty: impl Fn(&App) -> bool + 'static) -> Self {
+        self.dirty = Some(Rc::new(dirty));
+        self
+    }
+
+    fn applies_to(&self, owner: Option<EntityId>) -> bool {
+        self.owner.is_none() || self.owner == owner
     }
 }
 
-/// 登记凭证：持有期间出口在场，丢弃即注销。
 #[derive(Debug)]
 pub struct EscapeExitGuard(Rc<()>);
 
@@ -155,22 +172,54 @@ impl EscapeExits {
         guard
     }
 
-    pub fn has_active(layer: EscapeLayer, cx: &App) -> bool {
-        Self::live(layer, cx).iter().any(|exit| (exit.active)(cx))
+    pub fn register_filter<T: 'static>(
+        cx: &mut Context<T>,
+        active: impl Fn(&T, &App) -> bool + 'static,
+        exit: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    ) -> EscapeExitGuard {
+        let page = cx.weak_entity();
+        let probe = page.clone();
+        let owner = page.entity_id();
+        Self::register(
+            EscapeLayer::Filter,
+            cx,
+            EscapeExit::new(
+                move |cx| {
+                    probe
+                        .upgrade()
+                        .is_some_and(|page| active(page.read(cx), cx))
+                },
+                move |window, cx| {
+                    let _ = page.update(cx, |page, cx| exit(page, window, cx));
+                },
+            )
+            .for_page(owner),
+        )
     }
 
-    /// Esc 退层：执行第一个有可退之物的出口。
-    pub fn fire(layer: EscapeLayer, window: &mut Window, cx: &mut App) -> bool {
+    pub fn has_active(layer: EscapeLayer, owner: Option<EntityId>, cx: &App) -> bool {
+        Self::live(layer, cx)
+            .iter()
+            .any(|exit| exit.applies_to(owner) && (exit.active)(cx))
+    }
+
+    pub fn fire(
+        layer: EscapeLayer,
+        owner: Option<EntityId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let exits = Self::live(layer, cx);
-        let Some(exit) = exits.into_iter().find(|exit| (exit.active)(cx)) else {
+        let Some(exit) = exits
+            .into_iter()
+            .find(|exit| exit.applies_to(owner) && (exit.active)(cx))
+        else {
             return false;
         };
         (exit.exit)(window, cx);
         true
     }
 
-    /// 放弃路径：本层在场出口全部执行退出动作，不看 `active`
-    /// （无改动的编辑器也要退出；未在编辑态的页面自行空操作）。
     pub fn fire_all(layer: EscapeLayer, window: &mut Window, cx: &mut App) {
         for exit in Self::live(layer, cx) {
             (exit.exit)(window, cx);
@@ -187,6 +236,8 @@ impl EscapeExits {
             .map(|(_, _, exit)| EscapeExit {
                 active: Rc::clone(&exit.active),
                 exit: Rc::clone(&exit.exit),
+                owner: exit.owner,
+                dirty: exit.dirty.clone(),
             })
             .collect()
     }
@@ -210,14 +261,13 @@ fn defer_escape_exit(layer: EscapeLayer, studio: &Entity<Studio>, window: &Windo
     });
 }
 
-/// 登记出口先于壳内建动作；出口的探针可读壳实体，故不能在壳的 update 内触发。
-/// Edit 层例外：在场出口即未保存改动，Esc 先弹放弃确认，确认后由壳统一放弃。
 fn run_escape_exit(layer: EscapeLayer, studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
-    if layer == EscapeLayer::Edit && EscapeExits::has_active(layer, cx) {
+    if layer == EscapeLayer::Edit && Studio::has_unsaved_capability_edit(cx) {
         studio.update(cx, |studio, cx| studio.exit_dirty_edit(window, cx));
         return;
     }
-    if EscapeExits::fire(layer, window, cx) {
+    let owner = studio.read(cx).current_view_id();
+    if EscapeExits::fire(layer, owner, window, cx) {
         return;
     }
     studio.update(cx, |studio, cx| studio.exit_escape_layer(layer, window, cx));
@@ -1266,9 +1316,8 @@ impl Studio {
             if !owns_window {
                 return;
             }
-            let (shell_focus, right_drawer_open) = studio.read(cx).escape_facts();
-            let verdict =
-                Self::arbitrate_escape(shell_focus.as_ref(), right_drawer_open, window, cx);
+            let (owner, right_drawer_open) = studio.read(cx).escape_facts();
+            let verdict = Self::arbitrate_escape(owner, right_drawer_open, window, cx);
             if let EscapeVerdict::Exited(layer) = verdict {
                 cx.stop_propagation();
                 defer_escape_exit(layer, &studio, window, cx);
@@ -1276,21 +1325,26 @@ impl Studio {
         }
     }
 
-    fn escape_facts(&self) -> (Option<FocusHandle>, bool) {
+    fn current_view_id(&self) -> Option<EntityId> {
+        self.views.get(&self.current).map(AnyView::entity_id)
+    }
+
+    fn escape_facts(&self) -> (Option<EntityId>, bool) {
         (
-            self.focus_handle.get().cloned(),
-            !self.right_drawer_collapsed,
+            self.current_view_id(),
+            matches!(self.current, PageId::Overview | PageId::SpecDetail)
+                && !self.right_drawer_collapsed,
         )
     }
 
     fn arbitrate_escape(
-        shell_focus: Option<&FocusHandle>,
+        owner: Option<EntityId>,
         right_drawer_open: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> EscapeVerdict {
         for layer in ESCAPE_LAYERS {
-            if EscapeExits::has_active(layer, cx) {
+            if EscapeExits::has_active(layer, owner, cx) {
                 return EscapeVerdict::Exited(layer);
             }
             let verdict = match layer {
@@ -1311,10 +1365,10 @@ impl Studio {
                     }
                 }
                 EscapeLayer::Input => {
-                    let focused = window.focused(cx);
-                    match focused {
-                        Some(focus) if shell_focus != Some(&focus) => EscapeVerdict::Exited(layer),
-                        _ => EscapeVerdict::Idle,
+                    if window.has_focused_input(cx) {
+                        EscapeVerdict::Exited(layer)
+                    } else {
+                        EscapeVerdict::Idle
                     }
                 }
                 EscapeLayer::RightDrawer => {
@@ -1349,12 +1403,12 @@ impl Studio {
         }
     }
 
-    /// 脏检查只看页面登记的 Edit 层出口，壳不认识具体页面类型。
     fn has_unsaved_capability_edit(cx: &App) -> bool {
-        EscapeExits::has_active(EscapeLayer::Edit, cx)
+        EscapeExits::live(EscapeLayer::Edit, cx)
+            .iter()
+            .any(|exit| (exit.dirty.as_ref().unwrap_or(&exit.active))(cx))
     }
 
-    /// 放弃编辑执行页面登记的退出动作。
     fn discard_capability_edit(window: &mut Window, cx: &mut App) {
         EscapeExits::fire_all(EscapeLayer::Edit, window, cx);
     }
@@ -4358,6 +4412,46 @@ mod tests {
         });
     }
 
+    fn assert_spec_escape_layers(
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        studio: &Entity<Studio>,
+        spec_page: &Entity<crate::pages::project::spec_detail::SpecDetailPage>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("node-ac-1", cx);
+            window.render_frame(cx);
+        })
+        .expect("点击 AC 锁定高亮");
+        assert!(spec_page.read_with(
+            cx,
+            crate::pages::project::spec_detail::SpecDetailPage::has_pin
+        ));
+        press_in_window(window, "escape", cx);
+        assert!(!spec_page.read_with(
+            cx,
+            crate::pages::project::spec_detail::SpecDetailPage::has_pin
+        ));
+        assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("sd-kpi-done", cx);
+            window.render_frame(cx);
+        })
+        .expect("点击规格 KPI");
+        assert_eq!(
+            spec_page.read_with(cx, |page, _| page.kpi_filter()),
+            Some(crate::pages::project::detail_data::KpiKind::Done)
+        );
+        press_in_window(window, "escape", cx);
+        assert!(spec_page.read_with(cx, |page, _| page.kpi_filter().is_none()));
+        assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+        press_in_window(window, "escape", cx);
+        assert!(studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+    }
+
     #[gpui_kit::test]
     fn spec_detail_card_invalidation_reloads_updated_status_on_reopen(
         cx: &mut gpui_kit::TestAppContext,
@@ -4427,6 +4521,8 @@ mod tests {
                 "draft"
             );
         });
+
+        assert_spec_escape_layers(window, &studio, &spec_page, cx);
 
         specs
             .transition_spec(
@@ -5162,11 +5258,16 @@ mod tests {
     ) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, studio) = open_studio_with_history(cx);
+        studio.update(cx, |studio, cx| {
+            studio.open_page(PageId::Overview);
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("进入概览");
         let fired = Rc::new(RefCell::new(Vec::new()));
         let _filter = register_exit(&studio, cx, EscapeLayer::Filter, "filter", &fired);
         let edit = register_exit(&studio, cx, EscapeLayer::Edit, "edit", &fired);
 
-        // Edit 层在场出口即未保存改动：Esc 先弹放弃确认，确认后才执行出口。
         press_in_window(window, "escape", cx);
         cx.run_until_parked();
         assert!(fired.borrow().is_empty(), "确认前不执行出口");
@@ -5212,27 +5313,29 @@ mod tests {
 
     #[gpui_kit::test]
     fn escape_blurs_focused_element_before_lower_layers(cx: &mut gpui_kit::TestAppContext) {
-        cx.update(|cx| cx.set_reduce_motion(true));
         let (window, studio) = open_studio_with_history(cx);
+        studio.update(cx, |studio, cx| {
+            studio.open_page(PageId::Skills);
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("技能页");
+        cx.run_until_parked();
         let fired = Rc::new(RefCell::new(Vec::new()));
         let _filter = register_exit(&studio, cx, EscapeLayer::Filter, "filter", &fired);
-        let input = cx.update(|cx| cx.focus_handle());
-
         cx.update_window(window.into(), |_, window, cx| {
-            window.focus(&input, cx);
-            assert_eq!(window.focused(cx), Some(input.clone()));
+            window.click("skills-search-input", cx);
+            window.render_frame(cx);
+            assert!(window.has_focused_input(cx));
         })
-        .expect("聚焦输入位");
+        .expect("聚焦技能搜索");
         press_in_window(window, "escape", cx);
-        cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
-            assert_ne!(window.focused(cx), Some(input.clone()), "Esc 先失焦");
+            assert!(!window.has_focused_input(cx));
         })
-        .expect("失焦");
-        assert!(fired.borrow().is_empty(), "失焦那一按不穿透到 Filter 层");
-
+        .expect("搜索失焦");
+        assert!(fired.borrow().is_empty());
         press_in_window(window, "escape", cx);
-        cx.run_until_parked();
         assert_eq!(*fired.borrow(), ["filter"]);
     }
 

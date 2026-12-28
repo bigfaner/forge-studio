@@ -68,10 +68,12 @@ pub struct MilestoneState {
     pub milestone_id: String,
     pub data: Option<MilestoneBundle>,
     pub hover_anchor: Option<NodeId>,
+    pub pin: Option<NodeId>,
     pub seq: Option<i64>,
 }
 
 pub struct MilestonePage {
+    _escape_filter: crate::shell::EscapeExitGuard,
     rail: Option<WeakEntity<TreeRailState>>,
     reader: SharedReader,
     faces: Arc<StudioDecisionFaces>,
@@ -314,6 +316,7 @@ impl MilestonePage {
                 page.failure = failure;
                 page.state.seq = seq;
                 page.state.data = loaded;
+                page.state.pin = None;
                 page.bug_predecessors = predecessors;
                 // 面包屑回填：seq 与页头 M{seq} 同源（左树树序）；读失败时不
                 // 回填，壳侧按 id 回落显示既有标签。
@@ -749,6 +752,16 @@ impl MilestonePage {
                     })
                     .ok();
             })
+            .cursor_pointer()
+            .on_click({
+                let page = page.clone();
+                move |_, _, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.state.pin = (page.state.pin != Some(anchor)).then_some(anchor);
+                        cx.notify();
+                    });
+                }
+            })
             .child(
                 h_flex()
                     .items_center()
@@ -1037,7 +1050,11 @@ impl MilestonePage {
     fn hl_frame(&self) -> HlFrame {
         match self.state.data.as_ref() {
             Some(bundle) => HlFrame {
-                out: highlight(&bundle.edges, self.state.hover_anchor, &bundle.kinship),
+                out: highlight(
+                    &bundle.edges,
+                    self.state.pin.or(self.state.hover_anchor),
+                    &bundle.kinship,
+                ),
                 anchors: Rc::default(),
             },
             None => HlFrame {
@@ -1500,6 +1517,15 @@ pub fn build(
     cx.new(|cx| {
         let rail = seed.rail.clone();
         let mut page = MilestonePage {
+            _escape_filter: crate::shell::EscapeExits::register_filter(
+                cx,
+                |page: &MilestonePage, _| page.state.pin.is_some(),
+                |page, _, cx| {
+                    page.state.pin = None;
+                    page.state.hover_anchor = None;
+                    cx.notify();
+                },
+            ),
             rail,
             reader,
             faces,

@@ -544,11 +544,10 @@ pub fn build<W: 'static>(
     })
 }
 
-/// 脏编辑经壳的 Edit 层登记面向外暴露：`active` 报告未保存改动，`exit` 放弃编辑；
-/// 凭证随页面存活，页面卸载即注销。
 fn escape_edit_exit(cx: &mut Context<SkillsPage>) -> EscapeExitGuard {
     let page = cx.weak_entity();
     let probe = page.clone();
+    let dirty = page.clone();
     EscapeExits::register(
         EscapeLayer::Edit,
         cx,
@@ -556,7 +555,7 @@ fn escape_edit_exit(cx: &mut Context<SkillsPage>) -> EscapeExitGuard {
             move |cx| {
                 probe
                     .upgrade()
-                    .is_some_and(|page| page.read(cx).has_unsaved_changes())
+                    .is_some_and(|page| page.read(cx).is_editing())
             },
             move |_, cx| {
                 if let Some(page) = page.upgrade() {
@@ -567,7 +566,12 @@ fn escape_edit_exit(cx: &mut Context<SkillsPage>) -> EscapeExitGuard {
                     });
                 }
             },
-        ),
+        )
+        .with_dirty(move |cx| {
+            dirty
+                .upgrade()
+                .is_some_and(|page| page.read(cx).has_unsaved_changes())
+        }),
     )
 }
 

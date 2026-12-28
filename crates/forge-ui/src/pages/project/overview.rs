@@ -470,6 +470,7 @@ struct BlockLoaded {
 }
 
 pub struct OverviewPage {
+    _escape_filter: crate::shell::EscapeExitGuard,
     /// 壳层左树实体（seed 接线）：只渲染与收窄，不自建不装配模型。
     rail: Option<WeakEntity<TreeRailState>>,
     /// 壳层实体：右栏宽度读面（Studio 持有，跨页保持）；测试装配可缺省。
@@ -2901,6 +2902,11 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         })
         .detach();
         OverviewPage {
+            _escape_filter: crate::shell::EscapeExits::register_filter(
+                cx,
+                |page: &OverviewPage, _| page.spec_milestone_filter.is_some(),
+                |page, _, cx| page.set_milestone_filter(None, cx),
+            ),
             rail,
             studio,
             project_key,
@@ -3248,12 +3254,17 @@ mod tests {
 
     fn test_overview_page(
         write: SharedDecisionWrite,
-        _cx: &mut gpui_kit::Context<OverviewPage>,
+        cx: &mut gpui_kit::Context<OverviewPage>,
     ) -> OverviewPage {
         let reader: SharedReader = Arc::new(forge_dispatch::studio_read::SqliteStudioReader::new(
             "test-unused.db",
         ));
         OverviewPage {
+            _escape_filter: crate::shell::EscapeExits::register_filter(
+                cx,
+                |page: &OverviewPage, _| page.spec_milestone_filter.is_some(),
+                |page, _, cx| page.set_milestone_filter(None, cx),
+            ),
             rail: None,
             studio: None,
             project_key: "proj".to_owned(),
