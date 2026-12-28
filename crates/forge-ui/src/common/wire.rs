@@ -580,7 +580,16 @@ impl TreeRailState {
 
     /// 程序化选中回填（页面按当前对象高亮，非点击路径）。
     pub fn set_selected(&mut self, key: Option<TreeRowKey>, cx: &mut Context<Self>) {
-        if self.selected != key {
+        let target_id = key
+            .as_ref()
+            .and_then(|key| self.row_id_for(key))
+            .filter(|id| self.tree.read(cx).index_of(id).is_some());
+        let current_id = self
+            .tree
+            .read(cx)
+            .selected_entry()
+            .map(|entry| entry.item().id.clone());
+        if self.selected != key || current_id != target_id {
             self.selected = key;
             self.sync_tree_selection(cx);
             cx.notify();
@@ -703,14 +712,14 @@ impl TreeRailState {
     }
 
     fn select(&mut self, key: &TreeRowKey, cx: &mut Context<Self>) {
-        if self.selected.as_ref() != Some(key) {
-            self.selected = Some(key.clone());
-            cx.notify();
-        }
+        self.set_selected(Some(key.clone()), cx);
     }
 
     fn handle_click(&mut self, key: &TreeRowKey, window: &mut Window, cx: &mut Context<Self>) {
         self.select(key, cx);
+        if matches!(key, TreeRowKey::Overview | TreeRowKey::Ledger) {
+            self.tree.update(cx, |tree, cx| tree.focus(window, cx));
+        }
         (self.on_row_click)(key, window, cx);
     }
 
@@ -1134,11 +1143,13 @@ fn tree_row(
         row = row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
     }
     let tree = tree.clone();
+    let rail = rail.clone();
     row.child(content).on_click(move |_, window, cx| {
         cx.stop_propagation();
         tree.update(cx, |state, cx| {
             state.set_selected_index(state.index_of(&id), cx);
         });
+        rail.update(cx, |rail, cx| rail.select(&key, cx)).ok();
         on_row_click(&key, window, cx);
     })
 }
@@ -2519,6 +2530,99 @@ mod tests {
                     .map(|e| e.item().id.clone()),
                 Some(SharedString::from("sp-free-2"))
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cross_zone_selection_clears_tree_and_preserves_scroll_on_rebuild_and_keys(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::ScrollbarHandle;
+        use gpui_kit::base::actions::{Confirm, SelectDown};
+        use gpui_kit::test::TestWindowExt;
+        use std::cell::RefCell;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut model = windowed_model();
+        model.standalone = (0..12)
+            .map(|ix| spec(&format!("free-{ix}"), TreeStatus::Neutral))
+            .collect();
+        let clicked = Rc::new(RefCell::new(Vec::<TreeRowKey>::new()));
+        let clicked_cb = Rc::clone(&clicked);
+        let (rail, cx) = cx.add_window_view(|_, cx| {
+            TreeRailState::new(
+                model.clone(),
+                Rc::new(move |key, _, _| clicked_cb.borrow_mut().push(key.clone())),
+                cx,
+            )
+        });
+        let tree = rail.read_with(cx, |rail, _| rail.tree.clone());
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| {
+                tree.focus(window, cx);
+                tree.scroll_to_item(2, gpui::ScrollStrategy::Top);
+            });
+            window.render_frame(cx);
+        });
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| {
+                let ix = tree.index_of(&SharedString::from("sp-free-1"));
+                tree.set_selected_index(ix, cx);
+            });
+            window.render_frame(cx);
+        });
+        let offset_before =
+            rail.read_with(cx, |rail, cx| rail.tree.read(cx).scroll_handle().offset());
+
+        cx.update(|window, cx| {
+            rail.update(cx, |rail, cx| {
+                rail.handle_click(&TreeRowKey::Overview, window, cx);
+            });
+            window.render_frame(cx);
+        });
+        rail.read_with(cx, |rail, cx| {
+            assert_eq!(rail.selected(), Some(&TreeRowKey::Overview));
+            assert_eq!(rail.render_selection(cx), Some(TreeRowKey::Overview));
+            assert!(rail.tree.read(cx).selected_entry().is_none());
+            assert_eq!(rail.tree.read(cx).scroll_handle().offset(), offset_before);
+        });
+
+        cx.update(|_, cx| {
+            tree.update(cx, |tree, cx| {
+                let ix = tree.index_of(&SharedString::from("sp-free-2"));
+                tree.set_selected_index(ix, cx);
+            });
+            rail.update(cx, |rail, cx| {
+                rail.set_selected(Some(TreeRowKey::Overview), cx);
+            });
+        });
+        rail.read_with(cx, |rail, cx| {
+            assert!(rail.tree.read(cx).selected_entry().is_none());
+            assert_eq!(rail.tree.read(cx).scroll_handle().offset(), offset_before);
+        });
+
+        cx.update(|window, cx| {
+            rail.update(cx, |rail, cx| rail.set_model(model.clone(), cx));
+            window.render_frame(cx);
+        });
+        rail.read_with(cx, |rail, cx| {
+            assert_eq!(rail.selected(), Some(&TreeRowKey::Overview));
+            assert!(rail.tree.read(cx).selected_entry().is_none());
+        });
+
+        clicked.borrow_mut().clear();
+        cx.dispatch_action(Confirm { secondary: false });
+        cx.update(TestWindowExt::render_frame);
+        assert!(clicked.borrow().is_empty());
+
+        cx.dispatch_action(SelectDown);
+        cx.update(TestWindowExt::render_frame);
+        let expected_first = TreeRowKey::Roadmap("roadmap-a".to_owned());
+        rail.read_with(cx, |rail, cx| {
+            assert_eq!(rail.render_selection(cx), Some(expected_first.clone()));
         });
     }
 

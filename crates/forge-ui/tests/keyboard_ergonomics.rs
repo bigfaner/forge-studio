@@ -477,6 +477,85 @@ fn tree_enter_expands_and_opens_the_keyboard_selected_milestone(cx: &mut TestApp
     assert!(studio.read_with(cx, |studio, _| matches!(studio.nav_stack().last(), Some(forge_ui::pages::NavTarget::Milestone { id, .. }) if id == &milestone.id)));
 }
 
+#[gpui_kit::test]
+fn tree_cross_zone_click_keeps_page_and_highlight_consistent(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().expect("forge 根");
+    project_seed::seed_project_row(home.path(), "keyboard", "keyboard", "键盘项目");
+    let conn = forge_compose::open_forge_db(home.path(), &WallClock).expect("建库");
+    let specs = SpecService::from_shared(conn);
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: "keyboard".to_owned(),
+                slug: "keyboard-roadmap".to_owned(),
+                title: "键盘路线图".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("路线图");
+    let milestone = specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id,
+                title: "键盘里程碑".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("里程碑");
+    let (window, studio) = open_studio(home.path(), cx);
+    render(window, cx);
+    render(window, cx);
+
+    click(window, "tree-rm-keyboard-roadmap", cx);
+    let rail = studio
+        .read_with(cx, |studio, _| studio.rail())
+        .expect("真实左树");
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(TreeRowKey::Roadmap("keyboard-roadmap".into()))
+    );
+
+    click(window, "tree-overview", cx);
+    assert_eq!(current_page(&studio, cx), PageId::Overview);
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(TreeRowKey::Overview)
+    );
+    assert!(rail.read_with(cx, |rail, cx| rail.selected_row_id(cx).is_none()));
+
+    press(window, "enter", cx);
+    assert_eq!(current_page(&studio, cx), PageId::Overview);
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(TreeRowKey::Overview)
+    );
+
+    click(window, "tree-ledger", cx);
+    assert_eq!(current_page(&studio, cx), PageId::Ledger);
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(TreeRowKey::Ledger)
+    );
+    assert!(rail.read_with(cx, |rail, cx| rail.selected_row_id(cx).is_none()));
+
+    press(window, "down", cx);
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(TreeRowKey::Roadmap("keyboard-roadmap".into()))
+    );
+    press(window, "enter", cx);
+    press(window, "down", cx);
+    press(window, "enter", cx);
+    assert!(studio.read_with(cx, |studio, _| matches!(
+        studio.nav_stack().last(),
+        Some(forge_ui::pages::NavTarget::Milestone { id, .. }) if id == &milestone.id
+    )));
+}
+
 fn assert_card_inside_list(window: WindowHandle<Root>, ix: usize, cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
