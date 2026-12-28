@@ -1,17 +1,19 @@
 //! 键盘走查：顶栏后退/前进按钮无历史时禁用、切页后启用并点击回退，
 //! 快捷键沿历史前进/后退，脏编辑态回退先弹离开确认；⌘K 快速跳转面板在
-//! 任意页打开并聚焦输入、键入过滤、回车直达。
+//! 任意页打开并聚焦输入、键入过滤、回车直达；⌘B / ⌘⇧B 切换左树与右栏零竖条收起/展开。
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use forge_ui::pages::PageId;
 use forge_ui::shell::NavDirection;
+use forge_ui::shell::shortcuts::Action;
+use forge_ui::shell::secondary_keystroke_source;
 use forge_ui::shell::command_palette::keystroke_source;
 use gpui_kit::component::IndexPath;
 use gpui_kit::test::TestWindowExt as _;
 use forge_ui::Studio;
-use gpui_kit::{App, ElementId, Point, Window};
+use gpui_kit::{App, ElementId, Point, Window, px};
 
 use super::support::{click, click_sidebar, scenario, settle_projects_loaded, skills_state};
 use crate::harness::{Expect, Scenario, Step, frame, id, probe_point, settle_when};
@@ -268,6 +270,92 @@ fn command_palette_scenario() -> Scenario {
     scenario("keyboard-command-palette", steps)
 }
 
+/// 1.1 `secondary` 系键位（⌘B / ⌘⇧B）按键，键位源与 `bind_keys` 注册同源。
+fn press_secondary(action: Action) -> Step {
+    Step::Act {
+        describe: "按下 secondary 系快捷键",
+        action: Box::new(move |_, window, cx| {
+            let key = gpui_kit::Keystroke::parse_with_os(
+                &secondary_keystroke_source(action),
+                cx.platform_info().os,
+            )
+            .expect("键位表映射为合法 keystroke");
+            window.dispatch_keystroke(key, cx);
+        }),
+    }
+}
+
+fn settle_rail(collapsed: bool) -> Step {
+    settle_when("左树宽度收敛", move |_, window, _| {
+        window
+            .try_find(ElementId::from("tree-rail"))
+            .is_some_and(|rail| (rail.bounds().size.width == px(0.)) == collapsed)
+    })
+}
+
+fn settle_inspector(collapsed: bool) -> Step {
+    settle_when("右栏在场态收敛", move |_, window, _| {
+        window.try_find(ElementId::from("ov-inspector")).is_none() == collapsed
+    })
+}
+
+/// 左树与右栏的显示态：收起 = 零宽 / 不在场，与壳层折叠位一致。
+fn expect_panels(left_collapsed: bool, right_collapsed: bool) -> Expect {
+    Box::new(move |studio: &Studio, window: &Window, _: &App| {
+        assert_eq!(studio.left_tree_collapsed(), left_collapsed, "左树折叠位");
+        assert_eq!(studio.right_drawer_collapsed(), right_collapsed, "右栏折叠位");
+        assert_eq!(studio.current_page(), PageId::Overview);
+        let rail = window.find(ElementId::from("tree-rail")).bounds();
+        assert_eq!(rail.size.width == px(0.), left_collapsed, "左树宽 {rail:?}");
+        assert_eq!(
+            window.try_find(ElementId::from("ov-inspector")).is_none(),
+            right_collapsed,
+            "右栏在场态"
+        );
+        for button in ["toggle-left-tree", "toggle-right-drawer"] {
+            assert!(
+                window.find(ElementId::from(button)).visible(),
+                "顶栏应常驻 {button}"
+            );
+        }
+    })
+}
+
+fn panel_toggle_scenario() -> Scenario {
+    let steps = vec![
+        settle_projects_loaded(),
+        settle_rail(false),
+        settle_inspector(false),
+        Step::ExpectState(expect_panels(false, false)),
+        Step::Snapshot("panels-open"),
+        press_secondary(Action::ToggleLeftPanel),
+        settle_rail(true),
+        Step::ExpectState(expect_panels(true, false)),
+        Step::Snapshot("panels-left-collapsed"),
+        press_secondary(Action::ToggleRightPanel),
+        settle_inspector(true),
+        Step::ExpectState(expect_panels(true, true)),
+        Step::Snapshot("panels-both-collapsed"),
+        press_secondary(Action::ToggleLeftPanel),
+        settle_rail(false),
+        Step::ExpectState(expect_panels(false, true)),
+        press_secondary(Action::ToggleRightPanel),
+        settle_inspector(false),
+        Step::ExpectState(expect_panels(false, false)),
+        click("顶栏左树按钮", id("toggle-left-tree")),
+        settle_rail(true),
+        Step::ExpectState(expect_panels(true, false)),
+        press_secondary(Action::ToggleLeftPanel),
+        settle_rail(false),
+        Step::ExpectState(expect_panels(false, false)),
+    ];
+    scenario("keyboard-panel-toggles", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![nav_history_scenario(), command_palette_scenario()]
+    vec![
+        nav_history_scenario(),
+        command_palette_scenario(),
+        panel_toggle_scenario(),
+    ]
 }

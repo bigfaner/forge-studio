@@ -65,7 +65,13 @@ pub mod shortcuts;
 
 gpui_kit::actions!(
     studio,
-    [NavigateBack, NavigateForward, ToggleCommandPalette]
+    [
+        NavigateBack,
+        NavigateForward,
+        ToggleCommandPalette,
+        ToggleLeftPanel,
+        ToggleRightPanel
+    ]
 );
 
 const KEY_CONTEXT: &str = "Studio";
@@ -78,6 +84,19 @@ type HistoryResume = Box<dyn FnOnce(&mut Studio, &mut Context<Studio>)>;
 const KEY_ACTIONS: [(NavDirection, ActionFactory); 2] = [
     (NavDirection::Back, || Box::new(NavigateBack)),
     (NavDirection::Forward, || Box::new(NavigateForward)),
+];
+
+/// 1.1 `secondary` 系键位（⌘K / ⌘B / ⌘⇧B …）→ action，键位源取自 `shortcuts` 表。
+const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 3] = [
+    (shortcuts::Action::CommandPalette, || {
+        Box::new(ToggleCommandPalette)
+    }),
+    (shortcuts::Action::ToggleLeftPanel, || {
+        Box::new(ToggleLeftPanel)
+    }),
+    (shortcuts::Action::ToggleRightPanel, || {
+        Box::new(ToggleRightPanel)
+    }),
 ];
 
 /// 1.1 键位表的修饰位 → gpui keystroke 语法片段。
@@ -114,14 +133,7 @@ impl NavDirection {
     }
 
     fn keystroke_source_for(self, platform: shortcuts::Platform) -> String {
-        let binding = self.binding(platform);
-        let mut parts: Vec<&str> = KEYSTROKE_MODIFIERS
-            .iter()
-            .filter(|(flag, _)| binding.modifiers.contains(*flag))
-            .map(|(_, token)| *token)
-            .collect();
-        parts.push(binding.key);
-        parts.join("-")
+        keystroke_source(self.binding(platform))
     }
 
     fn step<T: PartialEq>(self, history: &mut NavHistory<T>) -> bool {
@@ -153,6 +165,32 @@ impl NavDirection {
     }
 }
 
+fn keystroke_source(binding: shortcuts::KeyBinding) -> String {
+    let mut parts: Vec<&str> = KEYSTROKE_MODIFIERS
+        .iter()
+        .filter(|(flag, _)| binding.modifiers.contains(*flag))
+        .map(|(_, token)| *token)
+        .collect();
+    parts.push(binding.key);
+    parts.join("-")
+}
+
+/// 1.1 `secondary` 系键位的 gpui keystroke 源，走查与集成测试按键同源。
+#[must_use]
+pub fn secondary_keystroke_source(action: shortcuts::Action) -> String {
+    keystroke_source(secondary_binding(action, shortcuts::Platform::current()))
+}
+
+fn secondary_binding(
+    action: shortcuts::Action,
+    platform: shortcuts::Platform,
+) -> shortcuts::KeyBinding {
+    shortcuts::secondary_bindings(platform)
+        .into_iter()
+        .find(|binding| binding.action == action)
+        .unwrap_or_else(|| unreachable!("1.1 键位表含 {action:?} 行"))
+}
+
 fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
     let context = Rc::new(match KeyBindingContextPredicate::parse(KEY_CONTEXT) {
         Ok(predicate) => predicate,
@@ -173,10 +211,10 @@ fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
                 Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
             }
         })
-        .chain([
+        .chain(SECONDARY_KEY_ACTIONS.iter().map(|(action, factory)| {
             match KeyBinding::load(
-                &command_palette::keystroke_source(),
-                Box::new(ToggleCommandPalette),
+                &secondary_keystroke_source(*action),
+                factory(),
                 Some(Rc::clone(&context)),
                 false,
                 None,
@@ -184,8 +222,8 @@ fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
             ) {
                 Ok(binding) => binding,
                 Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
-            },
-        ])
+            }
+        }))
         .collect()
 }
 
@@ -2673,6 +2711,12 @@ impl Render for Studio {
             .on_action(cx.listener(|studio, _: &ToggleCommandPalette, window, cx| {
                 studio.toggle_palette(window, cx);
             }))
+            .on_action(cx.listener(|studio, _: &ToggleLeftPanel, _, cx| {
+                studio.toggle_left_tree(cx);
+            }))
+            .on_action(cx.listener(|studio, _: &ToggleRightPanel, _, cx| {
+                studio.toggle_right_drawer(cx);
+            }))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -3037,6 +3081,64 @@ mod tests {
             assert!(studio.left_tree_collapsed());
             assert!(studio.right_drawer_collapsed());
         });
+    }
+
+    #[gpui_kit::test]
+    fn secondary_b_and_shift_b_toggle_drawers_from_any_page(cx: &mut gpui_kit::TestAppContext) {
+        let (window, studio) = open_studio(cx, counting_loader(&Arc::new(AtomicU64::new(0))));
+        cx.run_until_parked();
+        for (action, (left, right)) in [
+            (shortcuts::Action::ToggleRightPanel, (false, true)),
+            (shortcuts::Action::ToggleLeftPanel, (true, true)),
+            (shortcuts::Action::ToggleLeftPanel, (false, true)),
+            (shortcuts::Action::ToggleRightPanel, (false, false)),
+        ] {
+            let source = secondary_binding(action, shortcuts::Platform::current());
+            let source = keystroke_source(source);
+            cx.update_window(window.into(), |_, window, cx| {
+                let key = Keystroke::parse_with_os(&source, cx.platform_info().os)
+                    .expect("键位表映射为合法 keystroke");
+                window.dispatch_keystroke(key, cx);
+                window.render_frame(cx);
+            })
+            .expect("按键分发");
+            studio.read_with(cx, |studio, _| {
+                assert_eq!(studio.left_tree_collapsed(), left, "{action:?}");
+                assert_eq!(studio.right_drawer_collapsed(), right, "{action:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn toggle_panel_keystrokes_follow_secondary_on_both_platforms() {
+        assert_eq!(
+            keystroke_source(secondary_binding(
+                shortcuts::Action::ToggleLeftPanel,
+                shortcuts::Platform::Macos
+            )),
+            "cmd-b"
+        );
+        assert_eq!(
+            keystroke_source(secondary_binding(
+                shortcuts::Action::ToggleLeftPanel,
+                shortcuts::Platform::WindowsOrLinux
+            )),
+            "ctrl-b"
+        );
+        assert_eq!(
+            keystroke_source(secondary_binding(
+                shortcuts::Action::ToggleRightPanel,
+                shortcuts::Platform::Macos
+            )),
+            "shift-cmd-b"
+        );
+        assert_eq!(
+            keystroke_source(secondary_binding(
+                shortcuts::Action::ToggleRightPanel,
+                shortcuts::Platform::WindowsOrLinux
+            )),
+            "ctrl-shift-b"
+        );
     }
 
     #[gpui_kit::test]
