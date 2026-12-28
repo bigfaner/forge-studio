@@ -1826,3 +1826,196 @@ async fn submit_ui_card_evidence_without_face_carries_fix_hint() {
     );
     assert!(err.message.contains("ui → face:\"ui\""), "{err}");
 }
+
+#[tokio::test]
+async fn update_task_auto_restore_resolves_blocked_escalations() {
+    use forge_dispatch::escalations::{EscalationOpenInput, fold_open, open_escalation};
+    use forge_dispatch::events::{EventLog, Stream};
+
+    let session = session();
+    let slug = "update-restore-esc";
+    add_tasks(
+        &session,
+        slug,
+        json!([
+            task_item("1", json!({ "tiers": ["chore"] })),
+            task_item("2", json!({ "tiers": ["chore"] })),
+        ]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, slug, "1");
+    call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": slug,
+            "local_id": "1",
+            "result": "success",
+            "summary": "前置已完成",
+            "ac_results": [{ "met": true, "evidence": "ok" }],
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("完成前置卡失败");
+    call_tool(
+        &session,
+        "transition_task",
+        json!({
+            "slug": slug,
+            "local_id": "2",
+            "to_status": "blocked",
+            "reason": "等待前置",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("阻塞等待卡失败");
+
+    let db_path = session.forge_home.join("db").join("forge").join("forge.db");
+    let project_key = project_key_of(&session.project_root);
+    let task2_id = {
+        let conn = forge_task::migrations::open_task_db(
+            &db_path,
+            &test_now().format("%Y-%m-%d").to_string(),
+        )
+        .expect("开库失败");
+        let task_id = forge_task::repos::TaskRepo::new(&conn)
+            .container_task_id(&project_key, slug, "2")
+            .expect("查 task_id")
+            .expect("task 2 存在");
+        open_escalation(
+            &conn,
+            &TestClock,
+            &EscalationOpenInput {
+                project_key: &project_key,
+                slug,
+                kind: "escalated",
+                task_id: &task_id,
+                local_id: "2",
+                detail: "等待卡旧裁决",
+                session_id: None,
+            },
+        )
+        .expect("登记待裁决");
+        task_id
+    };
+
+    let receipt = call_tool(
+        &session,
+        "update_task",
+        json!({
+            "slug": slug,
+            "local_id": "2",
+            "depends_on": { "add": ["1"] },
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("update_task 失败");
+    assert!(receipt.contains("restored:"), "{receipt}");
+
+    let conn =
+        forge_task::migrations::open_task_db(&db_path, &test_now().format("%Y-%m-%d").to_string())
+            .expect("开库失败");
+    let events = EventLog::new(&conn, &TestClock)
+        .list_by_scope(&project_key, Stream::Escalation, Some(slug))
+        .expect("读待裁决流");
+    let open = fold_open(&events, &|id| {
+        (id == task2_id).then(|| "blocked".to_owned())
+    });
+    assert_eq!(open.len(), 0);
+}
+
+#[tokio::test]
+async fn transition_task_skip_auto_restore_resolves_waiter_escalations() {
+    use forge_dispatch::escalations::{EscalationOpenInput, fold_open, open_escalation};
+    use forge_dispatch::events::{EventLog, Stream};
+
+    let session = session();
+    let slug = "transition-restore-esc";
+    add_tasks(
+        &session,
+        slug,
+        json!([
+            task_item("1", json!({ "tiers": ["chore"] })),
+            task_item("2", json!({ "tiers": ["chore"], "depends_on": ["1"] })),
+        ]),
+    )
+    .await
+    .expect("建卡失败");
+    call_tool(
+        &session,
+        "transition_task",
+        json!({
+            "slug": slug,
+            "local_id": "2",
+            "to_status": "blocked",
+            "reason": "等待 1",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("阻塞 2 失败");
+
+    let db_path = session.forge_home.join("db").join("forge").join("forge.db");
+    let project_key = project_key_of(&session.project_root);
+    let task2_id = {
+        let conn = forge_task::migrations::open_task_db(
+            &db_path,
+            &test_now().format("%Y-%m-%d").to_string(),
+        )
+        .expect("开库失败");
+        let task_id = forge_task::repos::TaskRepo::new(&conn)
+            .container_task_id(&project_key, slug, "2")
+            .expect("查 task_id")
+            .expect("task 2 存在");
+        open_escalation(
+            &conn,
+            &TestClock,
+            &EscalationOpenInput {
+                project_key: &project_key,
+                slug,
+                kind: "triage_over_limit",
+                task_id: &task_id,
+                local_id: "2",
+                detail: "等待卡受阻超限",
+                session_id: None,
+            },
+        )
+        .expect("登记待裁决");
+        task_id
+    };
+
+    let receipt = call_tool(
+        &session,
+        "transition_task",
+        json!({
+            "slug": slug,
+            "local_id": "1",
+            "to_status": "skipped",
+            "reason": "跳过前置 1",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("transition_task skipped 失败");
+    assert!(receipt.contains("triage_over_limit"), "{receipt}");
+
+    let conn =
+        forge_task::migrations::open_task_db(&db_path, &test_now().format("%Y-%m-%d").to_string())
+            .expect("开库失败");
+    let status = forge_task::repos::TaskRepo::new(&conn)
+        .status_of(&project_key, &task2_id)
+        .expect("查状态");
+    assert_eq!(status.as_deref(), Some("pending"));
+    let events = EventLog::new(&conn, &TestClock)
+        .list_by_scope(&project_key, Stream::Escalation, Some(slug))
+        .expect("读待裁决流");
+    let open = fold_open(&events, &|id| {
+        (id == task2_id).then(|| "blocked".to_owned())
+    });
+    assert_eq!(open.len(), 0);
+}

@@ -158,3 +158,66 @@ fn resolve_is_idempotent_and_writes_one_resolved_row_per_kind() {
     let guard = lock(&shared);
     assert_eq!(escalations(&guard).len(), 2);
 }
+
+#[test]
+fn resolve_after_transition_handles_left_status_and_restored_waiters() {
+    use forge_dispatch::escalations::{StatusLeaveInput, resolve_after_transition};
+    use forge_task::fixchain::RestoredTaskRef;
+    use forge_task::machines::TaskStatus;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("forge.db"));
+    let clock = fixed_clock();
+    let waiter_id = "waiter-task-1";
+    {
+        let guard = lock(&shared);
+        open_escalation(&guard, &clock, &open_input(BRANCH_CHECK_KIND)).expect("open branch check");
+        open_escalation(
+            &guard,
+            &clock,
+            &EscalationOpenInput {
+                project_key: PROJECT_KEY,
+                slug: SLUG,
+                kind: "escalated",
+                task_id: waiter_id,
+                local_id: "1.2",
+                detail: "等待者旧裁决",
+                session_id: None,
+            },
+        )
+        .expect("open waiter escalation");
+    }
+    let resolved = {
+        let guard = lock(&shared);
+        resolve_after_transition(
+            &guard,
+            &clock,
+            &StatusLeaveInput {
+                project_key: PROJECT_KEY,
+                slug: SLUG,
+                task_id: TASK_ID,
+                from: TaskStatus::Completed,
+                to: TaskStatus::Interrupted,
+                reason: "人工纠偏",
+            },
+            &[RestoredTaskRef {
+                task_id: waiter_id.to_owned(),
+                slug: SLUG.to_owned(),
+                local_id: "1.2".to_owned(),
+            }],
+        )
+        .expect("resolve after transition")
+    };
+    assert_eq!(resolved, [BRANCH_CHECK_KIND, "escalated"]);
+    let guard = lock(&shared);
+    let events = escalations(&guard);
+    assert_eq!(
+        fold_open(&events, &|task_id| match task_id {
+            TASK_ID => Some("completed".to_owned()),
+            id if id == waiter_id => Some("blocked".to_owned()),
+            _ => None,
+        })
+        .len(),
+        0
+    );
+}

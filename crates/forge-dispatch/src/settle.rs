@@ -26,7 +26,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::attempts::{AttemptSettledPayload, fold as fold_attempts};
 use crate::claim::{ProgressPayload, container_counts};
 use crate::errors::DispatchError;
-use crate::escalations::{BRANCH_CHECK_KIND, EscalationOpenInput, open_escalation};
+use crate::escalations::{
+    BRANCH_CHECK_KIND, EscalationOpenInput, open_escalation, resolve_for_restored,
+};
 use crate::events::{DispatchAppend, EventLog, EventType, ProgressScenario, Stream};
 use crate::linkage;
 use crate::runs::RunOpenedPayload;
@@ -231,6 +233,7 @@ fn run_settle_steps(
     let guard = shared.lock().map_err(|_| DispatchError::PoisonedLock)?;
     let conn = &*guard;
     close_attempt(conn, ctx.clock.as_ref(), ctx, outcome, diagnostics)?;
+    step_resolve_restored_escalations(conn, ctx.clock.as_ref(), ctx, outcome, diagnostics);
     step_branch_check(conn, ctx.clock.as_ref(), ctx, outcome, diagnostics)?;
     step_wave_checkpoint(conn, ctx.clock.as_ref(), ctx, outcome, diagnostics)?;
     if ctx.result == SubmitResult::Success {
@@ -301,6 +304,37 @@ fn close_attempt(
         })?,
     })?;
     Ok(())
+}
+
+fn step_resolve_restored_escalations(
+    conn: &Connection,
+    clock: &dyn Clock,
+    ctx: &SettleContext,
+    outcome: &SubmitOutcome,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if outcome.restored.is_empty() {
+        return;
+    }
+    let reason = format!("前置任务 {}/{} 完成后自动恢复", ctx.slug, ctx.local_id);
+    match resolve_for_restored(conn, clock, &ctx.project_key, &outcome.restored, &reason) {
+        Ok(resolved) => {
+            for (local_id, kinds) in resolved {
+                info(
+                    diagnostics,
+                    format!(
+                        "[escalation.resolved] 自动恢复 {}/{local_id} 解除 {}",
+                        ctx.slug,
+                        kinds.join(", ")
+                    ),
+                );
+            }
+        }
+        Err(error) => failure(
+            diagnostics,
+            format!("[escalation.resolved] 自动恢复解除待裁决失败：{error}"),
+        ),
+    }
 }
 
 /// 纯文档豁免判据：files 全量归属 `.forge/docs/`（反斜杠归一后前缀判定）。

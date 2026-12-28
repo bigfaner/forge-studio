@@ -57,6 +57,7 @@ const SATISFYING_TASK_STATUSES: [TaskStatus; 2] = [TaskStatus::Completed, TaskSt
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredTaskRef {
+    pub task_id: String,
     pub slug: String,
     pub local_id: String,
 }
@@ -138,7 +139,11 @@ pub fn restore_blocked_waiter(
         actor: AuditActor::Core,
         session_id: None,
     })?;
-    Ok(Some(RestoredTaskRef { slug, local_id }))
+    Ok(Some(RestoredTaskRef {
+        task_id: waiter_id.to_owned(),
+        slug,
+        local_id,
+    }))
 }
 
 /// 恢复钩子（修好即恢复）：反查后继（等待边），逐个走 [`restore_blocked_waiter`] 判定。

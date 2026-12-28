@@ -532,7 +532,7 @@ async fn handle_update_task(
         .depends_on
         .clone()
         .map(|dep| (dep.add.unwrap_or_default(), dep.remove.unwrap_or_default()));
-    let (result, prerequisites) = task_db_call!(ctx, |conn| {
+    let (result, prerequisites, escalation_diag) = task_db_call!(ctx, |conn| {
         let input = UpdateTaskInput {
             project_key: &project_key,
             slug: &slug,
@@ -558,24 +558,45 @@ async fn handle_update_task(
         };
         let result = forge_task::update::update_task(&conn, clock.as_ref(), &input)
             .map_err(|err| ForgeMcpError::from_task(&err))?;
-        let repo = TaskRepo::new(&conn);
-        let mut prerequisites = Vec::new();
-        for (prerequisite_id, origin) in repo
-            .edge_origins(&result.task_id)
-            .map_err(|err| ForgeMcpError::from_task(&err))?
-        {
-            let local = repo
-                .local_id_of(&prerequisite_id)
-                .map_err(|err| ForgeMcpError::from_task(&err))?
-                .unwrap_or_default();
-            let status = repo
-                .status_of(&project_key, &prerequisite_id)
-                .map_err(|err| ForgeMcpError::from_task(&err))?
-                .unwrap_or_default();
-            prerequisites.push(format!("- {slug}/{local} [{status}] (origin: {origin})"));
-        }
-        Ok((result, prerequisites))
+        let escalation_diag = result
+            .restored
+            .then(|| {
+                forge_dispatch::escalations::resolve_on_status_leave(
+                    &conn,
+                    clock.as_ref(),
+                    &forge_dispatch::escalations::StatusLeaveInput {
+                        project_key: &project_key,
+                        slug: &slug,
+                        task_id: &result.task_id,
+                        from: forge_task::machines::TaskStatus::Blocked,
+                        to: forge_task::machines::TaskStatus::Pending,
+                        reason: "受阻前置补齐后自动恢复",
+                    },
+                )
+                .err()
+                .map(|error| format!("[escalation.resolved] 解除失败：{error}"))
+            })
+            .flatten();
+        let prerequisites =
+            format_task_prerequisites(&TaskRepo::new(&conn), &project_key, &slug, &result.task_id)?;
+        Ok((result, prerequisites, escalation_diag))
     })?;
+    Ok(render_update_task_receipt(
+        &args.slug,
+        &args.local_id,
+        &result,
+        prerequisites,
+        escalation_diag,
+    ))
+}
+
+fn render_update_task_receipt(
+    slug: &str,
+    local_id: &str,
+    result: &forge_task::update::UpdateTaskResult,
+    prerequisites: Vec<String>,
+    escalation_diag: Option<String>,
+) -> String {
     let mut lines = vec![
         format!(
             "json: {}",
@@ -591,11 +612,38 @@ async fn handle_update_task(
     if result.restored {
         lines.push("- restored: 受阻前置补齐后同事务回到待领取".to_owned());
     }
-    Ok(render::task_write_receipt(
-        format!("✓ 任务卡已更新：{}/{}", args.slug, args.local_id),
+    if let Some(diag) = escalation_diag {
+        lines.push(format!("- diagnostics: {diag}"));
+    }
+    render::task_write_receipt(
+        format!("✓ 任务卡已更新：{slug}/{local_id}"),
         lines,
         &["改完交同一复核专家复审".to_owned()],
-    ))
+    )
+}
+
+fn format_task_prerequisites(
+    repo: &TaskRepo<'_>,
+    project_key: &str,
+    slug: &str,
+    task_id: &str,
+) -> Result<Vec<String>, ForgeMcpError> {
+    let mut prerequisites = Vec::new();
+    for (prerequisite_id, origin) in repo
+        .edge_origins(task_id)
+        .map_err(|err| ForgeMcpError::from_task(&err))?
+    {
+        let local = repo
+            .local_id_of(&prerequisite_id)
+            .map_err(|err| ForgeMcpError::from_task(&err))?
+            .unwrap_or_default();
+        let status = repo
+            .status_of(project_key, &prerequisite_id)
+            .map_err(|err| ForgeMcpError::from_task(&err))?
+            .unwrap_or_default();
+        prerequisites.push(format!("- {slug}/{local} [{status}] (origin: {origin})"));
+    }
+    Ok(prerequisites)
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

@@ -536,6 +536,7 @@ fn transition_failure_opens_branch_check_rollback_escalation() {
         status: forge_task::machines::TaskStatus::Completed,
         settlement_id: outcome.settlement_id.clone(),
         seq: outcome.seq,
+        restored: Vec::new(),
         hook_diagnostics: Vec::new(),
     };
     let ctx = SettleContext::with_clock_and_runner(
@@ -1275,4 +1276,166 @@ fn production_constructor_assembles_the_settle_context_in_process() {
         )
         .expect("attempt.settled count");
     assert_eq!(settled, 1, "生产构造的五步后处理照常落账");
+}
+
+#[test]
+fn auto_restore_on_submit_resolves_blocked_escalations_and_prevents_revival() {
+    use forge_dispatch::escalations::{EscalationOpenInput, fold_open, open_escalation};
+    use forge_dispatch::events::{EventLog, Stream};
+
+    let fx = fixture();
+    let clock = clock_at(FIXED_NOW);
+    let source = add(
+        &lock(&fx.shared),
+        &clock,
+        "settle-spec",
+        "源任务",
+        None,
+        &[],
+        None,
+        false,
+    );
+    let claimed_source = expect_claimed(step(&fx, &clock, "settle-spec").expect("claim source"));
+    assert_eq!(claimed_source.task_id, source.task_id);
+
+    let blocked_hook = settle::settle_hook(SettleContext::with_clock_and_runner(
+        Arc::new(clock_at(FIXED_NOW)),
+        git_runner("main", vec!["main"]),
+        PROJECT_KEY.to_owned(),
+        "settle-spec".to_owned(),
+        claimed_source.local_id.clone(),
+        SubmitResult::Blocked,
+        None,
+        Vec::new(),
+        None,
+        None,
+        fx.project_root.clone(),
+        settle::shared_conn_factory(fx.db_path.clone()),
+    ));
+    {
+        let mut guard = lock(&fx.shared);
+        forge_task::submit::submit_with_hook(
+            &mut guard,
+            &clock,
+            &SubmitInput {
+                project_key: PROJECT_KEY,
+                slug: "settle-spec",
+                local_id: &claimed_source.local_id,
+                result: SubmitResult::Blocked,
+                summary: None,
+                blocked: Some(forge_task::submit::BlockedInfo {
+                    reason: "需要修复卡",
+                    kind: None,
+                    recurrence_of: None,
+                }),
+                ac_results_json: None,
+                commit_hash: None,
+                files: None,
+                file_groups: None,
+                gates: None,
+                evidence: None,
+                evidence_debt: None,
+                checkout_root: Some(fx.project_root.to_string_lossy().as_ref()),
+                session_id: Some(SESSION),
+                key_decisions: &[],
+                notes: None,
+            },
+            Some(&blocked_hook),
+        )
+        .expect("blocked submit");
+    }
+    let claimed_fix = expect_claimed(step(&fx, &clock, "settle-spec").expect("claim fix"));
+    assert_eq!(claimed_fix.local_id, "fix-1");
+    {
+        let guard = lock(&fx.shared);
+        open_escalation(
+            &guard,
+            &clock,
+            &EscalationOpenInput {
+                project_key: PROJECT_KEY,
+                slug: "settle-spec",
+                kind: "escalated",
+                task_id: &source.task_id,
+                local_id: &source.local_id,
+                detail: "旧待裁决",
+                session_id: None,
+            },
+        )
+        .expect("open escalation");
+    }
+
+    let fix_hook = settle::settle_hook(SettleContext::with_clock_and_runner(
+        Arc::new(clock_at(FIXED_NOW)),
+        git_runner("main", vec!["main"]),
+        PROJECT_KEY.to_owned(),
+        "settle-spec".to_owned(),
+        claimed_fix.local_id.clone(),
+        SubmitResult::Success,
+        None,
+        Vec::new(),
+        None,
+        None,
+        fx.project_root.clone(),
+        settle::shared_conn_factory(fx.db_path.clone()),
+    ));
+    let outcome = {
+        let mut guard = lock(&fx.shared);
+        forge_task::submit::submit_with_hook(
+            &mut guard,
+            &clock,
+            &SubmitInput {
+                project_key: PROJECT_KEY,
+                slug: "settle-spec",
+                local_id: &claimed_fix.local_id,
+                result: SubmitResult::Success,
+                summary: Some("修复完成"),
+                blocked: None,
+                ac_results_json: None,
+                commit_hash: None,
+                files: None,
+                file_groups: None,
+                gates: None,
+                evidence: None,
+                evidence_debt: None,
+                checkout_root: Some(fx.project_root.to_string_lossy().as_ref()),
+                session_id: Some(SESSION),
+                key_decisions: &[],
+                notes: None,
+            },
+            Some(&fix_hook),
+        )
+        .expect("submit fix")
+    };
+    assert_eq!(outcome.hook_diagnostics.len(), 0);
+    assert_eq!(
+        outcome.restored,
+        vec![forge_task::fixchain::RestoredTaskRef {
+            task_id: source.task_id.clone(),
+            slug: "settle-spec".to_owned(),
+            local_id: source.local_id.clone(),
+        }]
+    );
+    assert_eq!(status_of(&lock(&fx.shared), &source.task_id), "pending");
+
+    {
+        let guard = lock(&fx.shared);
+        forge_task::transition::transition_via_tool(
+            &guard,
+            &clock,
+            &forge_task::transition::TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &source.task_id,
+                to_status: forge_task::machines::TaskStatus::Blocked,
+                reason: "再次受阻",
+            },
+        )
+        .expect("re-block source");
+        let events = EventLog::new(&guard, &clock)
+            .list_by_scope(PROJECT_KEY, Stream::Escalation, Some("settle-spec"))
+            .expect("list escalations");
+        let open = fold_open(&events, &|task_id| {
+            (task_id == source.task_id).then(|| "blocked".to_owned())
+        });
+        assert_eq!(open.len(), 0);
+    }
 }

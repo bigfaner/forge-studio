@@ -12,6 +12,9 @@ use gpui_kit::{Image, SharedString};
 
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
+use forge_dispatch::escalations::{
+    StatusLeaveInput, kinds_for_left_status, resolve_for_restored, resolve_on_status_leave,
+};
 use forge_dispatch::pending::{PendingDecision, pending_decisions};
 use forge_dispatch::studio_read::{
     BugIdInput, GetBugResponse, ProjectInput, ProjectPaths, ReadError, ShellStatusInput,
@@ -951,8 +954,11 @@ pub fn decision_faces_at(
                 SpecService::from_shared(Arc::clone(&conn)),
                 dispatch.clone(),
             );
-            let timeline =
-                KernelTimeline::new(SpecService::from_shared(Arc::clone(&conn)), dispatch);
+            let timeline = KernelTimeline::new(
+                SpecService::from_shared(Arc::clone(&conn)),
+                dispatch.clone(),
+            );
+            let transition_and_resolve = task_transition_write(dispatch);
             let accept = spec_accept_write(
                 root.clone(),
                 SpecService::from_shared(Arc::clone(&conn)),
@@ -997,26 +1003,9 @@ pub fn decision_faces_at(
                 })
             };
             let interrupt: TaskWrite = {
-                let conn = Arc::clone(&conn);
-                let clock = Arc::clone(&clock);
+                let write = Arc::clone(&transition_and_resolve);
                 Arc::new(move |project_key, task_id, note| {
-                    let guard = conn.lock().map_err(|_| conn_poisoned())?;
-                    transition_human(
-                        &guard,
-                        clock.as_ref(),
-                        &TransitionInput {
-                            project_key,
-                            task_id,
-                            to_status: TaskStatus::Interrupted,
-                            reason: note,
-                        },
-                        AuditActor::Ui,
-                    )
-                    .map(|_| ())
-                    .map_err(|error| WriteFailure {
-                        code: error.code().to_owned(),
-                        detail: error.to_string(),
-                    })
+                    write(project_key, task_id, TaskStatus::Interrupted, note)
                 })
             };
             let transition: SpecStatusWrite = {
@@ -1053,31 +1042,14 @@ pub fn decision_faces_at(
                 })
             };
             let task_transition: TaskStatusWrite = {
-                let conn = Arc::clone(&conn);
-                let clock = Arc::clone(&clock);
+                let write = Arc::clone(&transition_and_resolve);
                 Arc::new(move |project_key, task_id, to_status, note| {
-                    let guard = conn.lock().map_err(|_| conn_poisoned())?;
                     let reason = if note.trim().is_empty() {
                         "人工切换"
                     } else {
                         note.trim()
                     };
-                    transition_human(
-                        &guard,
-                        clock.as_ref(),
-                        &TransitionInput {
-                            project_key,
-                            task_id,
-                            to_status,
-                            reason,
-                        },
-                        AuditActor::Ui,
-                    )
-                    .map(|_| ())
-                    .map_err(|error| WriteFailure {
-                        code: error.code().to_owned(),
-                        detail: error.to_string(),
-                    })
+                    write(project_key, task_id, to_status, reason)
                 })
             };
             let bug_resolve: BugResolveWrite = {
@@ -1117,6 +1089,87 @@ pub fn decision_faces_at(
         }
         Err(error) => degraded_faces(&error.to_string()),
     }
+}
+
+fn task_transition_write(dispatch: DispatchService) -> TaskStatusWrite {
+    Arc::new(move |project_key, task_id, to_status, reason| {
+        dispatch
+            .with_event_log(|conn, clock| {
+                let outcome = match transition_human(
+                    conn,
+                    clock,
+                    &TransitionInput {
+                        project_key,
+                        task_id,
+                        to_status,
+                        reason,
+                    },
+                    AuditActor::Ui,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        return Ok(Err(WriteFailure {
+                            code: error.code().to_owned(),
+                            detail: error.to_string(),
+                        }));
+                    }
+                };
+                if !kinds_for_left_status(outcome.from_status, to_status).is_empty() {
+                    let result = task_detail(
+                        conn,
+                        &TaskDetailInput {
+                            project_key,
+                            task_id,
+                        },
+                    )
+                    .map_err(|error| (error.code(), error.to_string()))
+                    .and_then(|detail| {
+                        resolve_on_status_leave(
+                            conn,
+                            clock,
+                            &StatusLeaveInput {
+                                project_key,
+                                slug: &detail.card.slug,
+                                task_id,
+                                from: outcome.from_status,
+                                to: to_status,
+                                reason,
+                            },
+                        )
+                        .map_err(|error| (error.code(), error.to_string()))
+                    });
+                    if let Err((code, detail)) = result {
+                        report_degraded(
+                            stderr_diag_sink(),
+                            "transition_task_escalation",
+                            project_key,
+                            code,
+                            &detail,
+                        );
+                    }
+                }
+                if !outcome.restored.is_empty() {
+                    let auto_reason = format!("关联流转触发自动恢复：{reason}");
+                    if let Err(error) = resolve_for_restored(
+                        conn,
+                        clock,
+                        project_key,
+                        &outcome.restored,
+                        &auto_reason,
+                    ) {
+                        report_degraded(
+                            stderr_diag_sink(),
+                            "transition_task_escalation",
+                            project_key,
+                            error.code(),
+                            &error.to_string(),
+                        );
+                    }
+                }
+                Ok(Ok(()))
+            })
+            .map_err(|_| conn_poisoned())?
+    })
 }
 
 fn degraded_faces(detail: &str) -> StudioDecisionFaces {
@@ -2481,5 +2534,99 @@ mod tests {
             list_project_worktrees_in(root.path(), "absent-proj", &runner),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn decision_faces_task_transition_and_interrupt_resolve_escalations_and_restored_waiters() {
+        use forge_dispatch::escalations::{
+            BRANCH_CHECK_KIND, EscalationOpenInput, fold_open, open_escalation,
+        };
+        use forge_dispatch::events::{EventLog, Stream};
+
+        let root = tempfile::tempdir().expect("临时根");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        let specs = SpecService::from_shared(Arc::clone(&conn));
+        seed_projects(&specs, &["proj-a"]);
+        let clock = TestClock;
+
+        let task_blocked = "66666666-6666-4666-8666-666666666601";
+        let task_completed = "66666666-6666-4666-8666-666666666602";
+        let task_prereq = "66666666-6666-4666-8666-666666666603";
+        let task_waiter = "66666666-6666-4666-8666-666666666604";
+        let task_interrupt_completed = "66666666-6666-4666-8666-666666666605";
+
+        {
+            let guard = conn.lock().expect("连接锁");
+            for (id, local_id, status) in [
+                (task_blocked, "1.1", "blocked"),
+                (task_completed, "1.2", "completed"),
+                (task_prereq, "1.3", "pending"),
+                (task_waiter, "1.4", "blocked"),
+                (task_interrupt_completed, "1.5", "completed"),
+            ] {
+                guard
+                    .execute(
+                        "INSERT INTO task_tasks (id, project_key, slug, local_id, title, task_type, expert, task_status, brief, ac_json, priority, scope_json, context_json, tiers, complexity, created_at, updated_at)
+                         VALUES (?1, 'proj-a', 'esc-ui', ?2, '待裁决测试', 'coding-feature', 'feature-dev', ?3, '', '[]', 'P1', '{}', '[]', '[\"internal-api\"]', 'medium', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                        [id, local_id, status],
+                    )
+                    .expect("预置任务");
+            }
+            guard
+                .execute(
+                    "INSERT INTO task_edges (task_id, prerequisite_id, origin, created_at, updated_at)
+                     VALUES (?1, ?2, 'manual', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                    [task_waiter, task_prereq],
+                )
+                .expect("预置等待边");
+            for (task_id, local_id, kind) in [
+                (task_blocked, "1.1", "escalated"),
+                (task_completed, "1.2", BRANCH_CHECK_KIND),
+                (task_waiter, "1.4", "triage_replay_failed"),
+                (task_interrupt_completed, "1.5", BRANCH_CHECK_KIND),
+            ] {
+                open_escalation(
+                    &guard,
+                    &clock,
+                    &EscalationOpenInput {
+                        project_key: "proj-a",
+                        slug: "esc-ui",
+                        kind,
+                        task_id,
+                        local_id,
+                        detail: "测试待裁决",
+                        session_id: None,
+                    },
+                )
+                .expect("登记待裁决");
+            }
+        }
+
+        let faces = decision_faces_at(root.path(), stub_runner(), Arc::new(TestClock));
+        faces
+            .interrupt_task("proj-a", task_blocked, "UI 中断受阻任务")
+            .expect("interrupt blocked");
+        faces
+            .transition_task_status("proj-a", task_completed, TaskStatus::Pending, "UI 重开")
+            .expect("transition completed");
+        faces
+            .transition_task_status("proj-a", task_prereq, TaskStatus::Skipped, "UI 跳过前置")
+            .expect("transition prereq to skipped");
+        faces
+            .interrupt_task("proj-a", task_interrupt_completed, "UI 中断已完成任务")
+            .expect("interrupt completed");
+
+        let guard = conn.lock().expect("连接锁");
+        let events = EventLog::new(&guard, &clock)
+            .list_by_scope("proj-a", Stream::Escalation, Some("esc-ui"))
+            .expect("读待裁决流");
+        let open = fold_open(&events, &|id| match id {
+            x if x == task_blocked || x == task_waiter => Some("blocked".to_owned()),
+            x if x == task_completed || x == task_interrupt_completed => {
+                Some("completed".to_owned())
+            }
+            _ => None,
+        });
+        assert_eq!(open.len(), 0);
     }
 }

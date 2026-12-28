@@ -103,21 +103,25 @@ async fn handle_transition_task(
             },
         )
         .map_err(|err| ForgeMcpError::from_task(&err))?;
-        let (mut resolved, mut diag) = (Vec::new(), None);
-        if outcome.from_status == TaskStatus::Blocked && to_status != TaskStatus::Blocked {
-            match forge_dispatch::escalations::resolve_open_kinds(
-                &conn,
-                clock.as_ref(),
-                &project_key,
-                &slug,
-                &task_id,
-                &forge_dispatch::escalations::BLOCKED_KINDS,
-                &reason,
-            ) {
-                Ok(kinds) => resolved = kinds,
-                Err(error) => diag = Some(format!("[escalation.resolved] 解除失败：{error}")),
-            }
-        }
+        let (resolved, diag) = match forge_dispatch::escalations::resolve_after_transition(
+            &conn,
+            clock.as_ref(),
+            &forge_dispatch::escalations::StatusLeaveInput {
+                project_key: &project_key,
+                slug: &slug,
+                task_id: &task_id,
+                from: outcome.from_status,
+                to: to_status,
+                reason: &reason,
+            },
+            &outcome.restored,
+        ) {
+            Ok(kinds) => (kinds, None),
+            Err(error) => (
+                Vec::new(),
+                Some(format!("[escalation.resolved] 解除失败：{error}")),
+            ),
+        };
         Ok((outcome.from_status, resolved, diag))
     })?;
     let mut lines = vec![format!(

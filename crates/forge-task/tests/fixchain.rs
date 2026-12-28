@@ -93,7 +93,10 @@ fn blocked_submit(conn: &mut rusqlite::Connection, local_id: &str, reason: &str)
 }
 
 #[cfg(test)]
-fn success_submit(conn: &mut rusqlite::Connection, local_id: &str) {
+fn success_submit(
+    conn: &mut rusqlite::Connection,
+    local_id: &str,
+) -> forge_task::submit::SubmitOutcome {
     submit(
         conn,
         &fixed_clock(),
@@ -117,7 +120,7 @@ fn success_submit(conn: &mut rusqlite::Connection, local_id: &str) {
             notes: None,
         },
     )
-    .expect("success settlement");
+    .expect("success settlement")
 }
 
 #[cfg(test)]
@@ -241,8 +244,16 @@ fn fix_card_completion_restores_blocked_source_to_pending() {
     assert_eq!(status_of(&conn, &source.task_id), "blocked");
     claim_fixture(&mut conn, "fix-1");
 
-    success_submit(&mut conn, "fix-1");
+    let outcome = success_submit(&mut conn, "fix-1");
 
+    assert_eq!(
+        outcome.restored,
+        vec![forge_task::fixchain::RestoredTaskRef {
+            task_id: source.task_id.clone(),
+            slug: SLUG.to_owned(),
+            local_id: source.local_id.clone(),
+        }]
+    );
     assert_eq!(
         status_of(&conn, &source.task_id),
         "pending",
@@ -276,7 +287,7 @@ fn fix_card_skipped_via_tool_transition_also_restores_blocked_source() {
     assert_eq!(status_of(&conn, &source.task_id), "blocked");
     let fix_id = task_id_of(&conn, "fix-1");
 
-    transition_via_tool(
+    let outcome = transition_via_tool(
         &conn,
         &fixed_clock(),
         &TransitionInput {
@@ -288,6 +299,14 @@ fn fix_card_skipped_via_tool_transition_also_restores_blocked_source() {
     )
     .expect("tool-face skip of the fix card");
 
+    assert_eq!(
+        outcome.restored,
+        vec![forge_task::fixchain::RestoredTaskRef {
+            task_id: source.task_id.clone(),
+            slug: SLUG.to_owned(),
+            local_id: source.local_id.clone(),
+        }]
+    );
     assert_eq!(
         status_of(&conn, &source.task_id),
         "pending",

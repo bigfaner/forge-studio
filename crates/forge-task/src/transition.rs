@@ -7,6 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
+use crate::fixchain::RestoredTaskRef;
 use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::TaskRepo;
 
@@ -35,9 +36,10 @@ pub struct TransitionInput<'a> {
     pub reason: &'a str,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransitionOutcome {
     pub from_status: TaskStatus,
+    pub restored: Vec<RestoredTaskRef>,
 }
 
 /// 程序面写入点（claim / submit 等域内动词）：引擎校验边后查动作表，双键齐备才落库。
@@ -140,11 +142,16 @@ fn write_transition(
         actor,
         session_id: None,
     })?;
-    if matches!(input.to_status, TaskStatus::Completed | TaskStatus::Skipped) {
-        crate::fixchain::run_restore_hook(&tx, clock, input.task_id)?;
-    }
+    let restored = if matches!(input.to_status, TaskStatus::Completed | TaskStatus::Skipped) {
+        crate::fixchain::run_restore_hook(&tx, clock, input.task_id)?
+    } else {
+        Vec::new()
+    };
     tx.commit()?;
-    Ok(TransitionOutcome { from_status: from })
+    Ok(TransitionOutcome {
+        from_status: from,
+        restored,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -230,5 +237,8 @@ pub fn revise_and_requeue(
         session_id: None,
     })?;
     tx.commit()?;
-    Ok(TransitionOutcome { from_status: from })
+    Ok(TransitionOutcome {
+        from_status: from,
+        restored: Vec::new(),
+    })
 }

@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
+use crate::fixchain::RestoredTaskRef;
 use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::{SettlementInsert, SettlementRepo, TaskRepo};
 
@@ -387,6 +388,7 @@ pub struct SubmitOutcome {
     pub status: TaskStatus,
     pub settlement_id: String,
     pub seq: i64,
+    pub restored: Vec<RestoredTaskRef>,
     pub hook_diagnostics: Vec<TaskError>,
 }
 
@@ -762,10 +764,7 @@ pub fn submit_with_hook(
         .transpose()?
         .flatten();
 
-    enforce_debt_gate(&tx, input, &task_id)?;
-    enforce_ac_gate(&tx, input, &task_id)?;
-    enforce_tier_gate(&tx, input, &task_id)?;
-    enforce_delivery_gate(input)?;
+    enforce_submit_gates(&tx, input, &task_id)?;
 
     let stored = repo
         .status_of(input.project_key, &task_id)?
@@ -839,9 +838,11 @@ pub fn submit_with_hook(
         actor: AuditActor::PluginTool,
         session_id: input.session_id,
     })?;
-    if matches!(to, TaskStatus::Completed | TaskStatus::Skipped) {
-        crate::fixchain::run_restore_hook(&tx, clock, &task_id)?;
-    }
+    let restored = if matches!(to, TaskStatus::Completed | TaskStatus::Skipped) {
+        crate::fixchain::run_restore_hook(&tx, clock, &task_id)?
+    } else {
+        Vec::new()
+    };
     tx.commit()?;
 
     let settled = SubmitOutcome {
@@ -849,9 +850,21 @@ pub fn submit_with_hook(
         status: to,
         settlement_id: row.id,
         seq: row.seq,
+        restored,
         hook_diagnostics: Vec::new(),
     };
     Ok(apply_settle_hook(settled, hook))
+}
+
+fn enforce_submit_gates(
+    conn: &Connection,
+    input: &SubmitInput<'_>,
+    task_id: &str,
+) -> Result<(), TaskError> {
+    enforce_debt_gate(conn, input, task_id)?;
+    enforce_ac_gate(conn, input, task_id)?;
+    enforce_tier_gate(conn, input, task_id)?;
+    enforce_delivery_gate(input)
 }
 
 /// 挂点只在结算事务提交之后进入；失败不回滚结算，错误折叠进回执诊断（spec 2.7，裁决 14）。

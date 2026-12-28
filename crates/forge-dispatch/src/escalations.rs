@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 
 use forge_infra::ports::Clock;
+use forge_task::fixchain::RestoredTaskRef;
+use forge_task::machines::TaskStatus;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::errors::DispatchError;
@@ -263,6 +265,93 @@ pub fn resolve_open_kinds_in_open_transaction(
         resolved.push(payload.kind);
     }
     resolved.sort();
+    Ok(resolved)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StatusLeaveInput<'a> {
+    pub project_key: &'a str,
+    pub slug: &'a str,
+    pub task_id: &'a str,
+    pub from: TaskStatus,
+    pub to: TaskStatus,
+    pub reason: &'a str,
+}
+
+#[must_use]
+pub fn kinds_for_left_status(from: TaskStatus, to: TaskStatus) -> &'static [&'static str] {
+    if from == to {
+        return &[];
+    }
+    match from {
+        TaskStatus::Blocked => &BLOCKED_KINDS,
+        TaskStatus::Completed => std::slice::from_ref(&BRANCH_CHECK_KIND),
+        _ => &[],
+    }
+}
+
+pub fn resolve_on_status_leave(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &StatusLeaveInput<'_>,
+) -> Result<Vec<String>, DispatchError> {
+    let kinds = kinds_for_left_status(input.from, input.to);
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    resolve_open_kinds(
+        conn,
+        clock,
+        input.project_key,
+        input.slug,
+        input.task_id,
+        kinds,
+        input.reason,
+    )
+}
+
+pub fn resolve_for_restored(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    restored: &[RestoredTaskRef],
+    reason: &str,
+) -> Result<Vec<(String, Vec<String>)>, DispatchError> {
+    let mut resolved = Vec::new();
+    for task in restored {
+        let kinds = resolve_open_kinds(
+            conn,
+            clock,
+            project_key,
+            &task.slug,
+            &task.task_id,
+            &BLOCKED_KINDS,
+            reason,
+        )?;
+        if !kinds.is_empty() {
+            resolved.push((task.local_id.clone(), kinds));
+        }
+    }
+    Ok(resolved)
+}
+
+pub fn resolve_after_transition(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &StatusLeaveInput<'_>,
+    restored: &[RestoredTaskRef],
+) -> Result<Vec<String>, DispatchError> {
+    let mut resolved = resolve_on_status_leave(conn, clock, input)?;
+    if !restored.is_empty() {
+        let auto_reason = format!("关联流转触发自动恢复：{}", input.reason);
+        for (_, kinds) in
+            resolve_for_restored(conn, clock, input.project_key, restored, &auto_reason)?
+        {
+            resolved.extend(kinds);
+        }
+        resolved.sort();
+        resolved.dedup();
+    }
     Ok(resolved)
 }
 
