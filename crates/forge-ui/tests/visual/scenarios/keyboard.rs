@@ -370,6 +370,16 @@ fn panel_toggle_scenario() -> Scenario {
         press_secondary(Action::ToggleLeftPanel),
         settle_rail(false),
         Step::ExpectState(expect_panels(false, false)),
+        press_secondary(Action::ToggleLeftPanel),
+        settle_rail(true),
+        press_secondary(Action::ToggleRightPanel),
+        settle_inspector(true),
+        Step::ExpectState(expect_panels(true, true)),
+        press_secondary(Action::ToggleRightPanel),
+        settle_inspector(false),
+        press_secondary(Action::ToggleLeftPanel),
+        settle_rail(false),
+        Step::ExpectState(expect_panels(false, false)),
     ];
     scenario("keyboard-panel-toggles", steps)
 }
