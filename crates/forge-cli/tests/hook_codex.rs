@@ -295,13 +295,13 @@ impl CodexHarness {
             .expect("query event_type count")
     }
 
-    fn task_dir(&self, local_id: &str) -> PathBuf {
+    fn task_dir(&self, slug: &str, local_id: &str) -> PathBuf {
         DispatchPaths {
             project_key: self.project_key(),
             project_root: PathBuf::from(self.project_str()),
             forge_home: self.forge_home.clone(),
         }
-        .task_dir(local_id)
+        .task_dir(slug, local_id)
         .expect("resolve task_dir")
     }
 }
@@ -446,7 +446,7 @@ fn codex_worker_lifecycle_and_stop_stepping_closed_loop() {
         .expect("additionalContext 应为字符串");
     assert!(ctx.contains(WORKER_CORE));
     assert!(ctx.contains("实现任务 1.1"));
-    assert!(!h.task_dir("1.1").join("dispatch-brief.md").exists());
+    assert!(!h.task_dir("demo", "1.1").join("dispatch-brief.md").exists());
     assert_eq!(h.event_count("attempt.worker_started"), 1);
 
     let _ = h.hook_exec(
@@ -537,7 +537,7 @@ fn codex_worker_start_rejects_mismatched_cwd_project_key_with_diagnostics() {
     );
     assert_eq!(rendered, None, "cwd 不一致时 stdout 必须为空");
     assert_eq!(h.event_count("attempt.worker_started"), 0);
-    assert!(!h.task_dir("1.1").join("dispatch-brief.md").exists());
+    assert!(!h.task_dir("demo", "1.1").join("dispatch-brief.md").exists());
 }
 
 #[test]
@@ -566,7 +566,7 @@ fn codex_worker_start_handles_8000_char_overflow_and_detached_fallback() {
     assert!(ctx.contains(WORKER_CORE));
     assert!(!ctx.contains(&"中".repeat(500)));
 
-    let brief_file = h.task_dir("1.1").join("dispatch-brief.md");
+    let brief_file = h.task_dir("demo", "1.1").join("dispatch-brief.md");
     assert!(brief_file.exists(), "溢出简报应落盘到 TASK_DIR");
     let disk_text = std::fs::read_to_string(&brief_file).expect("读盘");
     assert!(disk_text.contains("HEAD_"));

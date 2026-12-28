@@ -171,7 +171,7 @@ pub struct ForgeDirsArgs {
 pub struct ForgeResolvePathArgs {
     #[schemars(
         with = "String",
-        description = "Directory key with params — controlled enum generated from the declared entries: spec.dir (requires: slug); spec.dossier_dir (requires: slug, localId). Unknown dest is rejected with the legal set."
+        description = "Directory key with params — controlled enum generated from the declared entries: spec.dir (requires: slug); spec.dossier_dir (requires: slug, localId); task_loop.task_dir (requires: slug, localId). Unknown dest is rejected with the legal set."
     )]
     pub dest: String,
     #[schemars(

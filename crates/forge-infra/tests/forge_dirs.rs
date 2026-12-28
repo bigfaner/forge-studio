@@ -164,6 +164,38 @@ fn parameterized_keys_resolve_with_params() -> Result<(), Box<dyn Error>> {
                 .join("3")
         )
     );
+    let task_dir = dirs.get("task_loop.task_dir").and_then(|d| d.dir.clone());
+    assert_eq!(
+        task_dir,
+        Some(
+            PathBuf::from(r"X:\forge-home")
+                .join("projects")
+                .join("Z-project-demo@fd13f7e6")
+                .join("task-dispatch")
+                .join("demo-spec")
+                .join("3")
+        )
+    );
+
+    let mut other_params = empty_params();
+    other_params.insert("slug".to_owned(), "other-spec".to_owned());
+    other_params.insert("localId".to_owned(), "3".to_owned());
+    let other_dirs = resolve(&registry(), &sources(), &other_params)?;
+    let other_task_dir = other_dirs
+        .get("task_loop.task_dir")
+        .and_then(|d| d.dir.clone());
+    assert_eq!(
+        other_task_dir,
+        Some(
+            PathBuf::from(r"X:\forge-home")
+                .join("projects")
+                .join("Z-project-demo@fd13f7e6")
+                .join("task-dispatch")
+                .join("other-spec")
+                .join("3")
+        )
+    );
+    assert_ne!(task_dir, other_task_dir);
     Ok(())
 }
 
@@ -176,6 +208,22 @@ fn missing_params_leave_dir_empty_but_not_erroneous() -> Result<(), Box<dyn Erro
     let dossier = dirs.get("spec.dossier_dir").ok_or("卷宗行缺失")?;
     assert!(dossier.dir.is_none());
     assert_eq!(dossier.params, vec!["slug", "localId"]);
+    let task_dir = dirs
+        .get("task_loop.task_dir")
+        .ok_or("task_loop.task_dir 行缺失")?;
+    assert!(task_dir.dir.is_none());
+    assert_eq!(task_dir.params, vec!["slug", "localId"]);
+
+    let mut only_local_id = empty_params();
+    only_local_id.insert("localId".to_owned(), "fix-2".to_owned());
+    let partial = resolve(&registry(), &sources(), &only_local_id)?;
+    assert!(
+        partial
+            .get("task_loop.task_dir")
+            .ok_or("task_loop.task_dir 行缺失")?
+            .dir
+            .is_none()
+    );
     Ok(())
 }
 

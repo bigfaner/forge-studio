@@ -205,8 +205,9 @@ fn task_loop_entries() -> Vec<DirKeyEntry> {
             key: "task_loop.task_dir",
             description: "任务循环任务目录（resume.md 进度文件与证据产物在此）",
             deps: &["task_loop.runtime_dir"],
-            params: &["localId"],
+            params: &["slug", "localId"],
             resolve: |_sources, resolved, params| {
+                let slug = require_param("task_loop.task_dir", params, "slug")?;
                 let local_id = require_param("task_loop.task_dir", params, "localId")?;
                 let runtime =
                     resolved
@@ -215,7 +216,7 @@ fn task_loop_entries() -> Vec<DirKeyEntry> {
                             key: "task_loop.task_dir",
                             dep: "task_loop.runtime_dir".to_owned(),
                         })?;
-                Ok(runtime.join(local_id))
+                Ok(runtime.join(slug).join(local_id))
             },
         },
     ]

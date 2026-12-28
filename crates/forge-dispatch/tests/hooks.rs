@@ -342,7 +342,7 @@ fn claude_task_dispatch_rewrites_prompt_and_keeps_unchanged_fields() {
         "中档共用门禁：{prompt}"
     );
     assert!(!prompt.contains('{'), "零占位变量：{prompt}");
-    let task_dir = fx.paths.task_dir(LOCAL_ID).expect("task dir");
+    let task_dir = fx.paths.task_dir(SLUG, LOCAL_ID).expect("task dir");
     assert!(
         prompt.contains(task_dir.to_string_lossy().as_ref()),
         "TASK_DIR 绝对路径：{prompt}"
@@ -1026,7 +1026,7 @@ fn merged_start_8000_chars_inlines_and_8001_chars_writes_atomic_brief_file() {
     assert!(exact_text.contains(&exact_brief));
     let exact_task_dir = fx_exact
         .paths
-        .task_dir(&claimed_exact.local_id)
+        .task_dir(SLUG, &claimed_exact.local_id)
         .expect("task dir");
     assert!(!exact_task_dir.join(DISPATCH_BRIEF_FILE_NAME).exists());
     {
@@ -1067,7 +1067,7 @@ fn merged_start_8000_chars_inlines_and_8001_chars_writes_atomic_brief_file() {
 
     let over_task_dir = fx_over
         .paths
-        .task_dir(&claimed_over.local_id)
+        .task_dir(SLUG, &claimed_over.local_id)
         .expect("over task dir");
     let brief_file = over_task_dir.join(DISPATCH_BRIEF_FILE_NAME);
     assert!(brief_file.starts_with(&fx_over.paths.forge_home));
@@ -1175,7 +1175,12 @@ fn merged_start_reconciles_cwd_project_key() {
         payloads(&guard, "attempt", "attempt.worker_started"),
         [] as [String; 0]
     );
-    assert!(!fx.paths.task_dir(LOCAL_ID).expect("task dir").exists());
+    assert!(
+        !fx.paths
+            .task_dir(SLUG, LOCAL_ID)
+            .expect("task dir")
+            .exists()
+    );
 }
 
 #[test]
@@ -1250,7 +1255,7 @@ fn merged_start_triage_analyst_injects_idempotently_and_overflows_to_file() {
     assert!(!over_text.contains("TRIAGE_TAIL"));
     let over_task_dir = fx_over
         .paths
-        .task_dir(&over_claimed.local_id)
+        .task_dir(SLUG, &over_claimed.local_id)
         .expect("over task dir");
     let triage_file = over_task_dir.join(TRIAGE_PROMPT_FILE_NAME);
     assert!(over_text.contains(&triage_file.display().to_string()));
@@ -1375,4 +1380,148 @@ fn worker_stop_falls_back_to_single_unstarted_attempt_and_diagnoses_multiple() {
     )
     .expect("hook_stop");
     assert_eq!(stop_decision, StopDecision::Allow);
+}
+
+fn add_and_claim_in_container(
+    fx: &Fixture,
+    clock: &FixedClock,
+    slug: &str,
+    session: &str,
+    brief: &str,
+) -> forge_dispatch::claim::ClaimedReceipt {
+    {
+        let guard = lock(&fx.shared);
+        forge_task::add::add_task(
+            &guard,
+            clock,
+            &AddTaskInput {
+                project_key: PROJECT_KEY,
+                slug,
+                title: "隔离任务",
+                brief: Some(brief),
+                acceptance_criteria_json: Some(r#"["判据一"]"#),
+                priority: Some("P0"),
+                tiers_json: Some(r#"["internal-api"]"#),
+                scope_json: None,
+                context_json: None,
+                depends_on: &[],
+                source_task: None,
+                block_source: false,
+            },
+        )
+        .expect("add container task");
+    }
+    let mut guard = lock(&fx.shared);
+    match claim_step(
+        &mut guard,
+        clock,
+        &ClaimStepInput {
+            project_key: PROJECT_KEY,
+            slug,
+            session_id: session,
+        },
+    )
+    .expect("claim container task")
+    {
+        ClaimReceipt::Claimed(claimed) => claimed,
+        other => panic!("expected Claimed for {slug}, got {other:?}"),
+    }
+}
+
+#[test]
+fn task_dir_isolates_same_local_id_across_containers() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    let long_brief_a = format!("ALPHA_BRIEF_{}", "甲".repeat(8_200));
+    let long_brief_b = format!("BETA_BRIEF_{}", "乙".repeat(8_200));
+    let claimed_a = add_and_claim_in_container(
+        &fx,
+        &clock,
+        "container-a",
+        "claude-code:session-a",
+        &long_brief_a,
+    );
+    let claimed_b = add_and_claim_in_container(
+        &fx,
+        &clock,
+        "container-b",
+        "claude-code:session-b",
+        &long_brief_b,
+    );
+    assert_eq!(claimed_a.local_id, claimed_b.local_id);
+
+    let dir_a = fx
+        .paths
+        .task_dir("container-a", &claimed_a.local_id)
+        .expect("dir a");
+    let dir_b = fx
+        .paths
+        .task_dir("container-b", &claimed_b.local_id)
+        .expect("dir b");
+    assert_ne!(dir_a, dir_b);
+    assert!(dir_a.ends_with(format!("task-dispatch/container-a/{}", claimed_a.local_id)));
+    assert!(dir_b.ends_with(format!("task-dispatch/container-b/{}", claimed_b.local_id)));
+
+    std::fs::create_dir_all(&dir_a).expect("create dir a");
+    std::fs::create_dir_all(&dir_b).expect("create dir b");
+    std::fs::write(dir_a.join("resume.md"), "resume-a").expect("write resume a");
+    std::fs::write(dir_b.join("resume.md"), "resume-b").expect("write resume b");
+
+    let dispatch_prompt = |slug: &str, session: &str, local_id: &str| {
+        let out = dispatch(
+            &fx,
+            &clock,
+            session,
+            true,
+            claude_tool(
+                &format!("forge-dispatch: kind=task; slug={slug}; local_id={local_id}"),
+                GENERIC_WORKER,
+            ),
+        )
+        .expect("dispatch");
+        let PreToolUseOutcome::Rewrite(map) = out else {
+            panic!("expected Rewrite for {slug}");
+        };
+        map["prompt"].as_str().expect("prompt").to_owned()
+    };
+    let prompt_a = dispatch_prompt("container-a", "claude-code:session-a", &claimed_a.local_id);
+    let prompt_b = dispatch_prompt("container-b", "claude-code:session-b", &claimed_b.local_id);
+    assert!(prompt_a.contains(dir_a.to_string_lossy().as_ref()));
+    assert!(!prompt_a.contains(dir_b.to_string_lossy().as_ref()));
+    assert!(prompt_b.contains(dir_b.to_string_lossy().as_ref()));
+    assert!(!prompt_b.contains(dir_a.to_string_lossy().as_ref()));
+
+    start_merged(
+        &fx,
+        &clock,
+        "claude-code:session-a",
+        "agent-a",
+        Some(GENERIC_WORKER),
+        Some(&fx.paths),
+    );
+    start_merged(
+        &fx,
+        &clock,
+        "claude-code:session-b",
+        "agent-b",
+        Some(GENERIC_WORKER),
+        Some(&fx.paths),
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(dir_a.join("resume.md")).expect("read resume a"),
+        "resume-a"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir_b.join("resume.md")).expect("read resume b"),
+        "resume-b"
+    );
+    let disk_brief_a =
+        std::fs::read_to_string(dir_a.join(DISPATCH_BRIEF_FILE_NAME)).expect("read brief a");
+    let disk_brief_b =
+        std::fs::read_to_string(dir_b.join(DISPATCH_BRIEF_FILE_NAME)).expect("read brief b");
+    assert!(disk_brief_a.contains("ALPHA_BRIEF_"));
+    assert!(!disk_brief_a.contains("BETA_BRIEF_"));
+    assert!(disk_brief_b.contains("BETA_BRIEF_"));
+    assert!(!disk_brief_b.contains("ALPHA_BRIEF_"));
 }

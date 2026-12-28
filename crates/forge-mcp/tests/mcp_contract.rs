@@ -1303,7 +1303,7 @@ async fn forge_dirs_lists_all_twelve_keys_with_resolved_paths() {
     assert_eq!(dossier["params"], json!(["slug", "localId"]));
     let task_dir = dir_row(&value, "task_loop.task_dir");
     assert_eq!(task_dir["dir"], Value::Null);
-    assert_eq!(task_dir["params"], json!(["localId"]));
+    assert_eq!(task_dir["params"], json!(["slug", "localId"]));
 }
 
 #[tokio::test]
@@ -1381,6 +1381,83 @@ async fn forge_resolve_path_resolves_spec_dir_and_dossier_dir() {
 }
 
 #[tokio::test]
+async fn forge_resolve_path_isolates_task_dir_by_slug_and_publishes_dest_schema() {
+    let session = session();
+    let alpha_task = call_dir(
+        &session,
+        "forge_resolve_path",
+        json!({
+            "dest": "task_loop.task_dir",
+            "slug": "alpha",
+            "localId": "fix-2",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("task_loop.task_dir 解析应成功");
+    assert_eq!(
+        alpha_task["params"],
+        json!({ "slug": "alpha", "localId": "fix-2" })
+    );
+    let beta_task = call_dir(
+        &session,
+        "forge_resolve_path",
+        json!({
+            "dest": "task_loop.task_dir",
+            "slug": "beta",
+            "localId": "fix-2",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("不同容器同 localId 解析应成功");
+    let runtime_dir = dir_row(
+        &call_dir(
+            &session,
+            "forge_dirs",
+            json!({ "dirKey": "task_loop.runtime_dir", "project_path": project_arg(&session) }),
+        )
+        .await
+        .expect("task_loop.runtime_dir 查询应成功"),
+        "task_loop.runtime_dir",
+    )["dir"]
+        .as_str()
+        .expect("runtime_dir 应为字符串")
+        .to_owned();
+    assert_dir(
+        &alpha_task["dir"],
+        &std::path::PathBuf::from(&runtime_dir)
+            .join("alpha")
+            .join("fix-2"),
+    );
+    assert_dir(
+        &beta_task["dir"],
+        &std::path::PathBuf::from(&runtime_dir)
+            .join("beta")
+            .join("fix-2"),
+    );
+    assert_ne!(alpha_task["dir"], beta_task["dir"]);
+
+    let tools = session
+        .client
+        .list_tools(None)
+        .await
+        .expect("list_tools 应成功")
+        .tools;
+    let resolve_tool = tools
+        .iter()
+        .find(|t| t.name == "forge_resolve_path")
+        .expect("forge_resolve_path 工具应存在");
+    let dest_desc = resolve_tool.input_schema["properties"]["dest"]["description"]
+        .as_str()
+        .expect("dest description 应为字符串");
+    assert!(
+        dest_desc.contains("task_loop.task_dir (requires: slug, localId)"),
+        "dest schema 描述应包含 task_loop.task_dir：{dest_desc}"
+    );
+}
+
+#[tokio::test]
 async fn forge_resolve_path_rejects_unknown_dest_missing_params_and_bad_params() {
     let session = session();
     let err = call_tool(
@@ -1408,6 +1485,15 @@ async fn forge_resolve_path_rejects_unknown_dest_missing_params_and_bad_params()
     .expect_err("缺 localId 应拒绝");
     assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
     assert!(err.message.contains("missing: localId"), "{err}");
+    let err = call_tool(
+        &session,
+        "forge_resolve_path",
+        json!({ "dest": "task_loop.task_dir", "localId": "fix-2", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("task_loop.task_dir 缺 slug 应拒绝");
+    assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
+    assert!(err.message.contains("missing: slug"), "{err}");
     let err = call_tool(
         &session,
         "forge_resolve_path",

@@ -42,14 +42,14 @@ pub struct DispatchPaths {
 }
 
 impl DispatchPaths {
-    /// `task_loop.task_dir`（forge_dirs 单源）：任务目录按 localId 参数化解析。
-    pub fn task_dir(&self, local_id: &str) -> Result<PathBuf, DispatchError> {
+    pub fn task_dir(&self, slug: &str, local_id: &str) -> Result<PathBuf, DispatchError> {
         let sources = DirSources {
             forge_home: self.forge_home.clone(),
             workspace_root: self.project_root.clone(),
             project_root: self.project_root.clone(),
         };
         let mut params = DirParams::new();
+        params.insert("slug".to_owned(), slug.to_owned());
         params.insert("localId".to_owned(), local_id.to_owned());
         let dirs = resolve(&registry(), &sources, &params)
             .map_err(|error| DispatchError::DirResolution(error.to_string()))?;
@@ -436,7 +436,7 @@ fn compose_task_brief_with(
     attempt: &AttemptRecord,
 ) -> Result<String, DispatchError> {
     let card = load_card(conn, &paths.project_key, &attempt.claim.task_id)?;
-    let task_dir = paths.task_dir(&attempt.claim.local_id)?;
+    let task_dir = paths.task_dir(&attempt.slug, &attempt.claim.local_id)?;
     let spec_dir = paths.spec_dir(&attempt.slug);
     let brief_task = BriefTask {
         slug: attempt.slug.clone(),
@@ -797,7 +797,7 @@ pub fn worker_start_merged(
             input.session_id,
         )?;
         let prompt = compose_triage_prompt_for(conn, paths, &slug, &local_id)?;
-        let inject = inline_or_overflow_triage(paths, &local_id, prompt)?;
+        let inject = inline_or_overflow_triage(paths, &slug, &local_id, prompt)?;
         return Ok(WorkerStartOutcome {
             inject: Some(inject),
             diagnostics: Vec::new(),
@@ -831,8 +831,13 @@ pub fn worker_start_merged(
             }
         };
     let brief = compose_task_brief_with(conn, paths, input.validity_domain, attempt)?;
-    let inject =
-        inline_or_overflow_brief(paths, input.worker_core, &attempt.claim.local_id, &brief)?;
+    let inject = inline_or_overflow_brief(
+        paths,
+        input.worker_core,
+        &attempt.slug,
+        &attempt.claim.local_id,
+        &brief,
+    )?;
     Ok(WorkerStartOutcome {
         inject: Some(inject),
         diagnostics: Vec::new(),
@@ -955,6 +960,7 @@ fn handle_merged_mismatch(
 fn inline_or_overflow_brief(
     paths: &DispatchPaths,
     worker_core: &str,
+    slug: &str,
     local_id: &str,
     brief: &str,
 ) -> Result<String, DispatchError> {
@@ -962,7 +968,9 @@ fn inline_or_overflow_brief(
     if merged.chars().count() <= MERGED_CONTEXT_INLINE_LIMIT {
         return Ok(merged);
     }
-    let brief_path = paths.task_dir(local_id)?.join(DISPATCH_BRIEF_FILE_NAME);
+    let brief_path = paths
+        .task_dir(slug, local_id)?
+        .join(DISPATCH_BRIEF_FILE_NAME);
     atomic_write_file(&brief_path, brief)?;
     Ok(format!(
         "{worker_core}\n\n---\n\n任务简报正文超过内联上限，已完整写入以下绝对路径文件，开工前必须先完整读取该文件：\n{}",
@@ -972,13 +980,16 @@ fn inline_or_overflow_brief(
 
 fn inline_or_overflow_triage(
     paths: &DispatchPaths,
+    slug: &str,
     local_id: &str,
     prompt: String,
 ) -> Result<String, DispatchError> {
     if prompt.chars().count() <= MERGED_CONTEXT_INLINE_LIMIT {
         return Ok(prompt);
     }
-    let prompt_path = paths.task_dir(local_id)?.join(TRIAGE_PROMPT_FILE_NAME);
+    let prompt_path = paths
+        .task_dir(slug, local_id)?
+        .join(TRIAGE_PROMPT_FILE_NAME);
     atomic_write_file(&prompt_path, &prompt)?;
     Ok(format!(
         "处置提示词正文超过内联上限，已完整写入以下绝对路径文件，处置前必须先完整读取该文件：\n{}",
