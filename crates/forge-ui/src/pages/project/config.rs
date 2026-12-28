@@ -2,24 +2,24 @@
 //! 目录经 `forge_dirs` 注册表解析，纯路径装配，不读文件系统；只读装配，视图函数零 `Result`。
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
 use forge_project::WorktreeEntry;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{IconName, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::common::opener::FolderOpenerHandle;
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_RED, KPI_HOVER_SURFACE};
 
-const PROJECT_ROOT_KEY: &str = "project.root";
 const WORKSPACE_TREE_KEY: &str = "workspace.forge";
 
 /// 树二子行的注册表键与自解释名称；行标签只取自解释名称，完整路径进 tooltip。
@@ -99,6 +99,7 @@ pub struct DirTree {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectConfig {
     pub project_name: String,
+    pub project_root: PathBuf,
     pub dirs: Vec<DirTree>,
     pub worktrees: Vec<WorktreeEntry>,
 }
@@ -113,6 +114,7 @@ pub fn load_project_config(
 ) -> ProjectConfig {
     ProjectConfig {
         project_name: project_name.to_owned(),
+        project_root: root.to_path_buf(),
         dirs: load_dirs(forge_home, root, project_key),
         worktrees,
     }
@@ -150,22 +152,13 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
             })
         })
         .collect();
-    vec![
-        DirTree {
-            key: PROJECT_ROOT_KEY,
-            label: "项目根目录",
-            dir: root.to_path_buf(),
-            exists: root.exists(),
-            children: Vec::new(),
-        },
-        DirTree {
-            key: WORKSPACE_TREE_KEY,
-            label: "项目工作区 (.forge/)",
-            dir: forge_dir.clone(),
-            exists: forge_dir.exists(),
-            children,
-        },
-    ]
+    vec![DirTree {
+        key: WORKSPACE_TREE_KEY,
+        label: "项目工作区 (.forge/)",
+        dir: forge_dir.clone(),
+        exists: forge_dir.exists(),
+        children,
+    }]
 }
 
 /// 目录树行（表头与子行同构）：行首目录标签（左对齐、同一起始位置，过窄截断）
@@ -253,7 +246,42 @@ fn dir_tree_elements(cx: &App, trees: &[DirTree]) -> Vec<AnyElement> {
     elements
 }
 
-fn worktree_row_element(cx: &App, idx: usize, wt: &WorktreeEntry) -> AnyElement {
+pub type WorktreeCreateCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type WorktreeRemoveCallback = Rc<dyn Fn(WorktreeEntry, &mut Window, &mut App)>;
+
+fn worktree_remove_button(
+    idx: usize,
+    wt: &WorktreeEntry,
+    project_root: &Path,
+    on_remove: Option<&WorktreeRemoveCallback>,
+) -> Option<AnyElement> {
+    if idx == 0 || Path::new(&wt.path) == project_root {
+        return None;
+    }
+    let handler = Rc::clone(on_remove?);
+    let wt_owned = wt.clone();
+    let label = if wt.prunable { "清理" } else { "删除" };
+    let id = SharedString::from(format!("ov-cfg-wt-remove-{idx}"));
+    Some(
+        Button::new(id)
+            .outline()
+            .small()
+            .label(label)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                handler(wt_owned.clone(), window, cx);
+            })
+            .into_any_element(),
+    )
+}
+
+fn worktree_row_element(
+    cx: &App,
+    idx: usize,
+    wt: &WorktreeEntry,
+    project_root: &Path,
+    on_remove: Option<&WorktreeRemoveCallback>,
+) -> AnyElement {
     let theme = cx.theme();
     let (dot_color, status_label) = if wt.prunable {
         (DOT_RED, "已失效")
@@ -322,7 +350,8 @@ fn worktree_row_element(cx: &App, idx: usize, wt: &WorktreeEntry) -> AnyElement 
                         .text_color(theme.muted_foreground)
                         .whitespace_nowrap()
                         .child(status_label),
-                ),
+                )
+                .children(worktree_remove_button(idx, wt, project_root, on_remove)),
         )
         .child(
             div()
@@ -351,7 +380,12 @@ fn worktree_row_element(cx: &App, idx: usize, wt: &WorktreeEntry) -> AnyElement 
     row.into_any_element()
 }
 
-fn worktree_elements(cx: &App, worktrees: &[WorktreeEntry]) -> Vec<AnyElement> {
+fn worktree_elements(
+    cx: &App,
+    worktrees: &[WorktreeEntry],
+    project_root: &Path,
+    on_remove: Option<&WorktreeRemoveCallback>,
+) -> Vec<AnyElement> {
     if worktrees.is_empty() {
         return vec![
             div()
@@ -364,7 +398,7 @@ fn worktree_elements(cx: &App, worktrees: &[WorktreeEntry]) -> Vec<AnyElement> {
     worktrees
         .iter()
         .enumerate()
-        .map(|(idx, wt)| worktree_row_element(cx, idx, wt))
+        .map(|(idx, wt)| worktree_row_element(cx, idx, wt, project_root, on_remove))
         .collect()
 }
 
@@ -429,11 +463,35 @@ pub(crate) fn ins_box(
         .into_any_element()
 }
 
+#[derive(Clone, Default)]
+pub struct WorktreeActions {
+    pub on_create: Option<WorktreeCreateCallback>,
+    pub on_remove: Option<WorktreeRemoveCallback>,
+}
+
+impl std::fmt::Debug for WorktreeActions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorktreeActions")
+            .field("has_create", &self.on_create.is_some())
+            .field("has_remove", &self.on_remove.is_some())
+            .finish()
+    }
+}
+
 /// 默认态整列：ins-head + 产物目录盒；config 未就绪时只渲染头部。
 pub fn project_config_panel(
     cx: &App,
     project_key: &str,
     config: Option<&ProjectConfig>,
+) -> AnyElement {
+    project_config_panel_with_actions(cx, project_key, config, &WorktreeActions::default())
+}
+
+pub fn project_config_panel_with_actions(
+    cx: &App,
+    project_key: &str,
+    config: Option<&ProjectConfig>,
+    actions: &WorktreeActions,
 ) -> AnyElement {
     let head_title = config
         .and_then(|config| (!config.project_name.is_empty()).then(|| config.project_name.clone()))
@@ -447,18 +505,36 @@ pub fn project_config_panel(
         .child(ins_head(cx, head_title));
     match config {
         Some(config) => {
-            let wt_count = div()
-                .text_size(px(11.))
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("{} 个", config.worktrees.len()))
-                .into_any_element();
+            let mut wt_head = h_flex().items_center().gap(px(6.)).child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{} 个", config.worktrees.len())),
+            );
+            if let Some(on_create) = &actions.on_create {
+                let on_create = Rc::clone(on_create);
+                wt_head = wt_head.child(
+                    Button::new("ov-cfg-wt-new")
+                        .outline()
+                        .small()
+                        .label("新建")
+                        .on_click(move |_, window, cx| {
+                            on_create(window, cx);
+                        }),
+                );
+            }
             panel
                 .child(ins_box(
                     cx,
                     "ov-cfg-worktrees",
                     "Worktree",
-                    Some(wt_count),
-                    worktree_elements(cx, &config.worktrees),
+                    Some(wt_head.into_any_element()),
+                    worktree_elements(
+                        cx,
+                        &config.worktrees,
+                        &config.project_root,
+                        actions.on_remove.as_ref(),
+                    ),
                 ))
                 .child(ins_box(
                     cx,
@@ -482,18 +558,13 @@ mod tests {
     }
 
     #[test]
-    fn dirs_render_project_root_and_workspace_forge_trees() {
+    fn dirs_render_workspace_forge_tree_without_duplicate_project_root() {
         let root = PathBuf::from("/nonexistent-forge-ui-config-test/project");
         let config = loaded(&root);
-        assert_eq!(config.dirs.len(), 2, "项目根目录与工作区 .forge 两棵树");
+        assert_eq!(config.project_root, root);
+        assert_eq!(config.dirs.len(), 1, "右栏仅保留工作区 .forge 一棵树");
 
-        let root_tree = &config.dirs[0];
-        assert_eq!(root_tree.key, PROJECT_ROOT_KEY);
-        assert_eq!(root_tree.label, "项目根目录");
-        assert_eq!(root_tree.dir, root);
-        assert_eq!(root_tree.children, []);
-
-        let ws_tree = &config.dirs[1];
+        let ws_tree = &config.dirs[0];
         assert_eq!(ws_tree.key, WORKSPACE_TREE_KEY);
         assert_eq!(ws_tree.dir, root.join(".forge"));
         let labels: Vec<&str> = ws_tree
@@ -540,15 +611,15 @@ mod tests {
         std::fs::create_dir_all(root.join(".forge").join("docs")).expect("建 docs 目录");
         let config = load_project_config(&root.join("home"), root, "slug-a", "项目名", Vec::new());
 
-        assert!(config.dirs[0].exists, "项目根目录存在");
-        assert!(config.dirs[1].exists, ".forge 根目录存在");
-        let docs = config.dirs[1]
+        assert_eq!(config.project_root, root);
+        assert!(config.dirs[0].exists, ".forge 根目录存在");
+        let docs = config.dirs[0]
             .children
             .iter()
             .find(|c| c.key == "project.docs_dir")
             .expect("docs 行应在场");
         assert!(docs.exists, "已建 docs 目录应标 exists=true");
-        let probes = config.dirs[1]
+        let probes = config.dirs[0]
             .children
             .iter()
             .find(|c| c.key == "project.probes_dir")

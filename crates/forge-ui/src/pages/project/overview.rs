@@ -960,6 +960,248 @@ impl OverviewPage {
         .detach();
     }
 
+    pub fn open_create_worktree_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project_root) = self.config.as_ref().map(|cfg| cfg.project_root.clone()) else {
+            return;
+        };
+        let name_input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder("分支与 Worktree 名称（如 feat/auth）")
+        });
+        let from_input = cx.new(|cx| {
+            gpui_kit::component::input::InputState::new(window, cx)
+                .placeholder("可选：基于分支（留空取当前 HEAD）")
+        });
+        let page = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let name_for_ok = name_input.clone();
+            let from_for_ok = from_input.clone();
+            let page_for_ok = page.clone();
+            let root_for_ok = project_root.clone();
+            dialog
+                .title("新建 Worktree")
+                .w(px(440.))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("名称 / 分支名"),
+                                )
+                                .child(
+                                    gpui_kit::component::input::Input::new(&name_input)
+                                        .id("wt-create-name")
+                                        .small()
+                                        .w_full(),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("基线分支（可选）"),
+                                )
+                                .child(
+                                    gpui_kit::component::input::Input::new(&from_input)
+                                        .id("wt-create-from")
+                                        .small()
+                                        .w_full(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(cx.theme().muted_foreground)
+                                .child("目录将自动创建在 .forge/worktrees/<名称> 下。"),
+                        ),
+                )
+                .footer(widgets::dialog_footer_buttons(
+                    "wt-create-cancel",
+                    "wt-create-confirm",
+                    "创建",
+                    gpui_kit::component::button::ButtonVariants::primary,
+                    move |_, window, cx| {
+                        let name = name_for_ok.read(cx).value().trim().to_owned();
+                        if name.is_empty() {
+                            window
+                                .push_notification(Notification::error("请输入 Worktree 名称"), cx);
+                            return;
+                        }
+                        let from_raw = from_for_ok.read(cx).value().trim().to_owned();
+                        let from = (!from_raw.is_empty()).then_some(from_raw);
+                        let _ = page_for_ok.update(cx, |_, cx| {
+                            Self::spawn_create_worktree(
+                                root_for_ok.clone(),
+                                name.clone(),
+                                from.clone(),
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                ))
+        });
+    }
+
+    fn spawn_create_worktree(
+        project_root: std::path::PathBuf,
+        name: String,
+        from: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let window_handle = window.window_handle();
+        let page = cx.entity().downgrade();
+        let task = cx.background_spawn(async move {
+            let deps = forge_infra::worktree::WorktreeDeps {
+                runner: &forge_infra::ports::SystemRunner,
+                canonicalize: &forge_infra::ports::FsCanonicalize,
+            };
+            let req = forge_infra::worktree::CreateRequest {
+                cwd: &project_root,
+                name: &name,
+                branch: Some(&name),
+                path: None,
+                worktrees_root: None,
+                from: from.as_deref(),
+                includes: &[],
+            };
+            forge_infra::worktree::create(&deps, &req).map(|outcome| outcome.path)
+        });
+        cx.spawn(async move |_, cx| {
+            let result = task.await;
+            let _ = cx.update_window(window_handle, |_, window, cx| match result {
+                Ok(path) => {
+                    window.push_notification(
+                        Notification::success(format!("已创建 Worktree：{}", path.display())),
+                        cx,
+                    );
+                    let _ = page.update(cx, OverviewPage::reload_config);
+                }
+                Err(err) => {
+                    window.push_notification(
+                        Notification::error(format!("创建 Worktree 失败：{err}")).autohide(false),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_remove_worktree(
+        &mut self,
+        wt: forge_project::WorktreeEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project_root) = self.config.as_ref().map(|cfg| cfg.project_root.clone()) else {
+            return;
+        };
+        if wt.prunable || !wt.dirty {
+            Self::spawn_remove_worktree(project_root, wt.path, false, wt.prunable, window, cx);
+            return;
+        }
+        let page = cx.entity().downgrade();
+        let path = wt.path.clone();
+        let branch = wt.branch.unwrap_or_else(|| "detached".to_owned());
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let page_for_ok = page.clone();
+            let root_for_ok = project_root.clone();
+            let path_for_ok = path.clone();
+            dialog
+                .title("确认强制删除 Worktree")
+                .w(px(440.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_size(px(13.)).child(format!(
+                            "Worktree（{branch}）存在未提交改动，强制删除将丢弃这些改动："
+                        )))
+                        .child(
+                            div()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_size(px(11.5))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(path.clone()),
+                        ),
+                )
+                .footer(widgets::dialog_footer_buttons(
+                    "wt-remove-cancel",
+                    "wt-remove-confirm",
+                    "强制删除",
+                    gpui_kit::component::button::ButtonVariants::danger,
+                    move |_, window, cx| {
+                        let _ = page_for_ok.update(cx, |_, cx| {
+                            Self::spawn_remove_worktree(
+                                root_for_ok.clone(),
+                                path_for_ok.clone(),
+                                true,
+                                false,
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                ))
+        });
+    }
+
+    fn spawn_remove_worktree(
+        project_root: std::path::PathBuf,
+        target: String,
+        force: bool,
+        prunable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let window_handle = window.window_handle();
+        let page = cx.entity().downgrade();
+        let task = cx.background_spawn(async move {
+            let deps = forge_infra::worktree::WorktreeDeps {
+                runner: &forge_infra::ports::SystemRunner,
+                canonicalize: &forge_infra::ports::FsCanonicalize,
+            };
+            let req = forge_infra::worktree::RemoveRequest {
+                cwd: &project_root,
+                target: &target,
+                worktrees_root: None,
+                force,
+                delete_branch: false,
+            };
+            forge_infra::worktree::remove(&deps, &req)
+        });
+        cx.spawn(async move |_, cx| {
+            let result = task.await;
+            let _ = cx.update_window(window_handle, |_, window, cx| match result {
+                Ok(_) => {
+                    let msg = if prunable {
+                        "已清理失效 Worktree"
+                    } else {
+                        "已删除 Worktree"
+                    };
+                    window.push_notification(Notification::success(msg), cx);
+                    let _ = page.update(cx, OverviewPage::reload_config);
+                }
+                Err(err) => {
+                    window.push_notification(
+                        Notification::error(format!("操作 Worktree 失败：{err}")).autohide(false),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
     /// 右栏工人态装配：`worker_detail` 读面一次（不存在会话按空结构收敛）。
     pub fn reload_worker_detail(&mut self, cx: &mut Context<Self>) {
         let Some(session_id) = self.selected_worker.clone() else {
@@ -2722,6 +2964,11 @@ impl Render for OverviewPage {
             kpi_strip_skeleton(if narrow { 3 } else { 5 })
         };
 
+        let header = overview_project_header(
+            cx,
+            self.project_name.as_deref().unwrap_or(&self.project_key),
+            self.config.as_ref().map(|cfg| cfg.project_root.as_path()),
+        );
         let border = theme.border;
         let canvas = v_flex()
             .id("overview-canvas")
@@ -2742,6 +2989,7 @@ impl Render for OverviewPage {
             .py(px(14.))
             .px(px(16.))
             .bg(theme.background)
+            .child(header)
             .child(strip)
             .when(
                 !self.decisions.is_empty()
@@ -2761,10 +3009,25 @@ impl Render for OverviewPage {
             .child(spec_card(cx, &page, self))
             .child(bug_card(cx, &page, self));
 
-        let inspector_content = config::project_config_panel(
+        let wt_page_create = page.clone();
+        let wt_page_remove = page.clone();
+        let wt_actions = config::WorktreeActions {
+            on_create: Some(Rc::new(move |window, cx| {
+                let _ = wt_page_create.update(cx, |page, cx| {
+                    page.open_create_worktree_dialog(window, cx);
+                });
+            })),
+            on_remove: Some(Rc::new(move |wt, window, cx| {
+                let _ = wt_page_remove.update(cx, |page, cx| {
+                    page.request_remove_worktree(wt, window, cx);
+                });
+            })),
+        };
+        let inspector_content = config::project_config_panel_with_actions(
             cx,
             self.project_name.as_deref().unwrap_or(&self.project_key),
             self.config.as_ref(),
+            &wt_actions,
         );
         let inspector_width = self
             .studio
@@ -2833,6 +3096,69 @@ impl Render for OverviewPage {
             .child(canvas)
             .when(!narrow && inspector_visible, |row| row.child(inspector))
     }
+}
+
+fn overview_project_header(cx: &App, title: &str, project_root: Option<&Path>) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let foreground = theme.foreground;
+    let mut row = h_flex()
+        .id("ov-project-header")
+        .test_support()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(title.to_owned()),
+        );
+    if let Some(root) = project_root {
+        let root_buf = root.to_path_buf();
+        let display = root.display().to_string();
+        let tooltip = display.clone();
+        row = row.child(
+            h_flex()
+                .id("ov-project-root")
+                .test_support()
+                .items_center()
+                .gap(px(5.))
+                .min_w_0()
+                .cursor_pointer()
+                .text_color(muted)
+                .hover(move |s| s.text_color(foreground))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(SharedString::from(format!(
+                        "打开目录：{tooltip}"
+                    )))
+                    .build(window, cx)
+                })
+                .on_click(move |_, window, cx: &mut App| {
+                    let opener = cx
+                        .try_global::<crate::common::opener::FolderOpenerHandle>()
+                        .map(|handle| Arc::clone(&handle.0));
+                    if let Some(opener) = opener {
+                        opener(&root_buf, window, cx);
+                    }
+                })
+                .child(Icon::new(IconName::FolderOpen).xsmall())
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(mono)
+                        .text_size(px(12.))
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(display),
+                ),
+        );
+    }
+    row.into_any_element()
 }
 
 impl EventEmitter<NavEvent> for OverviewPage {}

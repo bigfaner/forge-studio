@@ -692,10 +692,6 @@ fn product_tree_scenario() -> Scenario {
                 let ws = path_of(&ws_cell);
                 let forge_dir = ws.join(".forge");
 
-                let root_row = forge_dir_label_parts(&label_of(PROJECT_ROOT_KEY));
-                assert_eq!(root_row.name, "项目根目录", "树一表头 = 项目根目录");
-                assert_path_contains(&root_row.path, &ws);
-
                 let ws_label = label_of(WORKSPACE_TREE_KEY);
                 assert!(
                     ws_label.contains("项目工作区 (.forge/)"),
@@ -821,8 +817,8 @@ fn product_tree_scenario() -> Scenario {
     ]);
     let ws_for_root_open = Rc::clone(&ws_cell);
     steps.extend(click_open_and_expect(
-        "打开项目根目录",
-        "cfg-dir-open-project.root",
+        "打开概览页头项目根目录",
+        "ov-project-root",
         Arc::clone(&requested),
         move || path_of(&ws_for_root_open),
     ));

@@ -810,8 +810,7 @@ fn decisions_scenario() -> Scenario {
     }
 }
 
-const DIR_ROW_KEYS: [&str; 8] = [
-    "project.root",
+const DIR_ROW_KEYS: [&str; 7] = [
     "workspace.forge",
     "project.docs_dir",
     "project.probes_dir",
@@ -863,12 +862,12 @@ fn reload_config() -> Step {
 
 fn settle_dir_panel() -> Step {
     settle_when(
-        "产物目录面板装配收敛（两棵目录树 + 八个目录行在场）",
+        "产物目录面板装配收敛（工作区 .forge 目录树 + 七个目录行在场）",
         |studio, window, cx| {
             overview_page_of(studio)
                 .read(cx)
                 .config()
-                .is_some_and(|config| config.dirs.len() == 2)
+                .is_some_and(|config| config.dirs.len() == 1)
                 && DIR_ROW_KEYS
                     .iter()
                     .all(|key| window.try_find(named(format!("cfg-dir-{key}"))).is_some())
@@ -880,17 +879,15 @@ fn expect_dir_panel() -> Expect {
     Box::new(|studio, window, cx| {
         let page = overview_page_of(studio);
         let config = page.read(cx).config().expect("配置应已装配").clone();
-        assert_eq!(config.dirs[0].key, "project.root");
-        assert_eq!(config.dirs[0].label, "项目根目录");
         assert_eq!(
-            config.dirs[0].dir,
+            config.project_root,
             forge_ui::studio_read::decision_doc_root(PROJECT_KEY),
-            "树一 = 项目根目录"
+            "概览页头应持有项目根目录"
         );
-        assert_eq!(config.dirs[1].key, "workspace.forge");
-        assert_eq!(config.dirs[1].label, "项目工作区 (.forge/)");
-        assert_eq!(config.dirs[1].dir, config.dirs[0].dir.join(".forge"));
-        let child_labels: Vec<&str> = config.dirs[1]
+        assert_eq!(config.dirs[0].key, "workspace.forge");
+        assert_eq!(config.dirs[0].label, "项目工作区 (.forge/)");
+        assert_eq!(config.dirs[0].dir, config.project_root.join(".forge"));
+        let child_labels: Vec<&str> = config.dirs[0]
             .children
             .iter()
             .map(|child| child.label.as_str())
