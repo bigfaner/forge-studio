@@ -1001,13 +1001,11 @@ fn single_mcp_handles_registry_json_permissions_and_toml_fidelity() {
             "--scope",
             "user",
             "forge",
-            "-e",
-            &format!("FORGE_HOME={}", env.home.path().display()),
             "--",
             "/tmp/forge",
             "mcp",
         ],
-        "-e 与 FORGE_HOME 键值作为独立参数传给 claude，位置在 -- 之前"
+        "claude mcp add 不硬编码 FORGE_HOME"
     );
     assert_eq!(calls[1].1, ["mcp", "remove", "forge"]);
     drop(calls);
@@ -1145,11 +1143,10 @@ fn registry_manual_command_quotes_exe_and_forge_home_with_spaces() {
     assert_eq!(
         err.to_string(),
         format!(
-            "claude 不在 PATH 上，MCP 未登记；请手工执行：claude mcp add --scope user forge -e \"FORGE_HOME={}\" -- \"{}\" mcp",
-            spaced_root.display(),
+            "claude 不在 PATH 上，MCP 未登记；请手工执行：claude mcp add --scope user forge -- \"{}\" mcp",
             exe.display()
         ),
-        "手工命令的 exe 与 env 值各自整体加双引号，路径含空格时手抄可用"
+        "手工命令的 exe 加双引号，不硬编码 FORGE_HOME"
     );
 }
 
@@ -1256,7 +1253,7 @@ fn install_mcp_quiet(
 }
 
 #[test]
-fn single_mcp_writes_forge_home_env_in_toml_subtable_and_json_object() {
+fn single_mcp_omits_hardcoded_forge_home_in_toml_and_json() {
     let env = Env::new();
     let exe = Path::new("/tmp/forge");
     let forge_home = Path::new("/forge-root");
@@ -1280,7 +1277,7 @@ fn single_mcp_writes_forge_home_env_in_toml_subtable_and_json_object() {
         assert!(text.contains("# keep comment"));
         assert!(text.contains("model = \"o3\""));
         assert!(text.contains("[mcp_servers.other]\ncommand = \"node\""));
-        assert!(text.contains("[mcp_servers.forge.env]\nFORGE_HOME = \"/forge-root\"\n"));
+        assert!(!text.contains("FORGE_HOME"));
         let doc: toml_edit::DocumentMut = text.parse().expect("合法 TOML");
         let forge = doc["mcp_servers"]["forge"].as_table().expect("forge 表");
         assert_eq!(forge["command"].as_str(), Some("/tmp/forge"));
@@ -1289,12 +1286,7 @@ fn single_mcp_writes_forge_home_env_in_toml_subtable_and_json_object() {
             forge["default_tools_approval_mode"].as_str(),
             Some("approve")
         );
-        assert_eq!(
-            forge["env"]
-                .as_table()
-                .and_then(|t| t["FORGE_HOME"].as_str()),
-            Some("/forge-root")
-        );
+        assert!(forge.get("env").is_none());
     }
 
     let claude_json = layout(Agent::ClaudeCode, Scope::Project)
@@ -1327,7 +1319,6 @@ fn single_mcp_writes_forge_home_env_in_toml_subtable_and_json_object() {
         json!({
             "command": "/tmp/forge",
             "args": ["mcp"],
-            "env": { "FORGE_HOME": "/forge-root" },
         })
     );
     assert_eq!(
@@ -1357,7 +1348,6 @@ fn single_mcp_writes_forge_home_env_in_toml_subtable_and_json_object() {
                 "command": "/tmp/forge",
                 "args": ["mcp"],
                 "tools": { "list_tasks": { "eager": true } },
-                "env": { "FORGE_HOME": "/forge-root" },
             })
         );
     }
@@ -1401,7 +1391,7 @@ fn mcp_file_for(agent: Agent, scope: Scope, env: &Env) -> PathBuf {
 }
 
 #[test]
-fn skip_policy_patches_only_env_forge_home_in_json_entry() {
+fn skip_policy_cleans_only_legacy_env_forge_home_in_json_entry() {
     let env = Env::new();
     let exe = Path::new("/tmp/forge");
     let forge_home = Path::new("/forge-root");
@@ -1411,7 +1401,12 @@ fn skip_policy_patches_only_env_forge_home_in_json_entry() {
         "topLevel": { "keep": true },
         "mcpServers": {
             "other": { "command": "node", "args": ["server.js"], "env": { "A": "1" } },
-            "forge": { "command": "/tmp/forge", "args": ["mcp"], "timeout": 5 }
+            "forge": {
+                "command": "/tmp/forge",
+                "args": ["mcp"],
+                "timeout": 5,
+                "env": { "FORGE_HOME": "/old/root" }
+            }
         }
     }))
     .expect("serialize")
@@ -1431,7 +1426,7 @@ fn skip_policy_patches_only_env_forge_home_in_json_entry() {
         vec![(
             true,
             format!(
-                "{}：已补写 forge 条目的 env.FORGE_HOME",
+                "{}：已清理 forge 条目残留的 env.FORGE_HOME",
                 file.file_name().expect("name").to_string_lossy()
             )
         )]
@@ -1444,18 +1439,20 @@ fn skip_policy_patches_only_env_forge_home_in_json_entry() {
             "forge": {
                 "command": "/tmp/forge",
                 "args": ["mcp"],
-                "timeout": 5,
-                "env": { "FORGE_HOME": "/forge-root" }
+                "timeout": 5
             }
         }
     }))
     .expect("serialize")
         + "\n";
-    assert_eq!(after, expected, "只增改 forge.env.FORGE_HOME，其余字节不变");
+    assert_eq!(
+        after, expected,
+        "移除残留 env.FORGE_HOME 并清理空 env 对象，其余不变"
+    );
 }
 
 #[test]
-fn skip_policy_patches_env_when_forge_home_differs_in_json_entry() {
+fn skip_policy_preserves_other_env_keys_when_cleaning_forge_home_in_json_entry() {
     let env = Env::new();
     let exe = Path::new("/tmp/forge");
     let forge_home = Path::new("/forge-root");
@@ -1487,8 +1484,8 @@ fn skip_policy_patches_env_when_forge_home_differs_in_json_entry() {
 
     assert_eq!(
         read_json_file(&file)["mcpServers"]["forge"]["env"],
-        json!({ "FORGE_HOME": "/forge-root", "KEEP": "yes" }),
-        "env 已存在时只增改 FORGE_HOME 一个键"
+        json!({ "KEEP": "yes" }),
+        "env 含其余键时只移除 FORGE_HOME 一个键"
     );
 }
 
@@ -1529,13 +1526,13 @@ fn skip_policy_keeps_json_entry_when_command_differs() {
 }
 
 #[test]
-fn skip_policy_patches_only_env_forge_home_in_toml_table() {
+fn skip_policy_cleans_legacy_env_forge_home_in_toml_table() {
     let env = Env::new();
     let exe = Path::new("/tmp/forge");
     let forge_home = Path::new("/forge-root");
     let file = mcp_file_for(Agent::Codex, Scope::User, &env);
     let head = "# keep comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"node\"\n\n";
-    let forge = "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\ntimeout = 5\n";
+    let forge = "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\ntimeout = 5\n\n[mcp_servers.forge.env]\nFORGE_HOME = \"/old/root\"\n";
     fs::write(&file, format!("{head}{forge}")).expect("seed toml");
 
     let reported = install_mcp_with_lines(
@@ -1552,18 +1549,19 @@ fn skip_policy_patches_only_env_forge_home_in_toml_table() {
     assert!(after.contains(
         "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\ntimeout = 5\n"
     ));
-    assert!(after.contains("[mcp_servers.forge.env]\nFORGE_HOME = \"/forge-root\"\n"));
+    assert!(!after.contains("FORGE_HOME"));
+    assert!(!after.contains("[mcp_servers.forge.env]"));
 }
 
 #[test]
-fn overwrite_policy_rewrites_whole_forge_entry_with_env_in_toml() {
+fn overwrite_policy_rewrites_whole_forge_entry_without_env_in_toml() {
     let env = Env::new();
     let exe = Path::new("/tmp/forge");
     let forge_home = Path::new("/forge-root");
     let file = mcp_file_for(Agent::Codex, Scope::User, &env);
     fs::write(
         &file,
-        "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\nstale_key = true\n",
+        "[mcp_servers.forge]\ncommand = \"/tmp/forge\"\nargs = [\"mcp\"]\nstale_key = true\n\n[mcp_servers.forge.env]\nFORGE_HOME = \"/old/root\"\n",
     )
     .expect("seed toml");
 
@@ -1571,5 +1569,5 @@ fn overwrite_policy_rewrites_whole_forge_entry_with_env_in_toml() {
 
     let text = fs::read_to_string(&file).expect("read toml");
     assert!(!text.contains("stale_key"));
-    assert!(text.contains("FORGE_HOME = \"/forge-root\""));
+    assert!(!text.contains("FORGE_HOME"));
 }

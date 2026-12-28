@@ -65,14 +65,14 @@ fn assert_common_file_registration(
     assert_eq!(reg.hints, hint_texts(agent, scope));
 }
 
-fn registered_entry(exe: &Path, forge_home: &Path) -> McpRegistered {
-    McpRegistered::Registered(entry_of(exe, forge_home))
+fn registered_entry(exe: &Path) -> McpRegistered {
+    McpRegistered::Registered(entry_of(exe, None))
 }
 
-fn entry_of(exe: &Path, forge_home: &Path) -> McpRegisteredEntry {
+fn entry_of(exe: &Path, forge_home: Option<&Path>) -> McpRegisteredEntry {
     McpRegisteredEntry {
         command: Some(exe.to_string_lossy().into_owned()),
-        forge_home: Some(forge_home.to_string_lossy().into_owned()),
+        forge_home: forge_home.map(|path| path.to_string_lossy().into_owned()),
     }
 }
 
@@ -112,13 +112,13 @@ fn claude_project_json_entry_roundtrip() {
         "读面条目文本与文件内 forge 条目解析后相等"
     );
     assert_eq!(
-        parse_json_entry_text(&entry_text)["env"]["FORGE_HOME"],
-        json!(home.path().to_string_lossy()),
-        "条目文本应带 env.FORGE_HOME"
+        parse_json_entry_text(&entry_text).get("env"),
+        None,
+        "条目文本不硬编码 env.FORGE_HOME"
     );
     assert_eq!(
         mcp_registered(agent, scope, root, Some(&exe), home.path()).expect("读状态应成功"),
-        registered_entry(&exe, home.path())
+        registered_entry(&exe)
     );
 
     drive(agent, scope, true, home.path(), root, &exe);
@@ -158,10 +158,9 @@ fn antigravity_user_eager_roundtrip() {
         json!({
             "command": exe.to_string_lossy(),
             "args": ["mcp"],
-            "env": { "FORGE_HOME": root.to_string_lossy() },
             "tools": tools,
         }),
-        "读面条目文本应带 env.FORGE_HOME 与 eager 工具清单"
+        "读面条目文本应带 eager 工具清单且不硬编码 env.FORGE_HOME"
     );
     assert_eq!(
         parse_json_entry_text(&entry_text),
@@ -169,7 +168,7 @@ fn antigravity_user_eager_roundtrip() {
     );
     assert_eq!(
         mcp_registered(agent, scope, root, Some(&exe), root).expect("读状态应成功"),
-        registered_entry(&exe, root)
+        registered_entry(&exe)
     );
 
     drive(agent, scope, true, root, project.path(), &exe);
@@ -212,7 +211,7 @@ fn codex_user_toml_roundtrip() {
     );
     assert_eq!(
         mcp_registered(agent, scope, root, Some(&exe), root).expect("读状态应成功"),
-        registered_entry(&exe, root)
+        registered_entry(&exe)
     );
 
     drive(agent, scope, true, root, project.path(), &exe);
@@ -250,8 +249,7 @@ fn claude_user_registry_form_is_described_without_disk_or_commands() {
     assert_eq!(
         manual.register,
         format!(
-            "claude mcp add --scope user forge -e \"FORGE_HOME={}\" -- \"{}\" mcp",
-            home.path().display(),
+            "claude mcp add --scope user forge -- \"{}\" mcp",
             exe.display()
         ),
         "手工登记命令与 registry::add_command 的输出生成一致"
@@ -390,7 +388,7 @@ fn non_object_json_root_reports_invalid_with_prefix() {
 }
 
 #[test]
-fn file_form_entries_expose_command_and_forge_home() {
+fn file_form_entries_expose_command_without_hardcoded_forge_home() {
     let home = TempDir::new().expect("临时 HOME");
     let project = TempDir::new().expect("临时项目");
     let root = home.path();
@@ -403,47 +401,93 @@ fn file_form_entries_expose_command_and_forge_home() {
         drive(agent, scope, false, root, project.path(), &exe);
         assert_eq!(
             mcp_registered(agent, scope, scope_root, Some(&exe), root).expect("读状态应成功"),
-            registered_entry(&exe, root),
-            "{agent:?} {scope:?} 应暴露登记的 command 与 env.FORGE_HOME"
+            registered_entry(&exe),
+            "{agent:?} {scope:?} 新安装应暴露 command 且无硬编码 FORGE_HOME"
+        );
+        assert_eq!(
+            mcp_registered(agent, scope, scope_root, Some(&exe), project.path())
+                .expect("切根后读状态应成功"),
+            registered_entry(&exe),
+            "{agent:?} {scope:?} 无硬编码 FORGE_HOME 切根不漂移"
         );
     }
 }
 
 #[test]
-fn mismatched_command_or_forge_home_reports_stale() {
+fn mismatched_command_or_legacy_forge_home_reports_stale_and_reinstall_clears_it() {
     let home = TempDir::new().expect("临时 HOME");
     let project = TempDir::new().expect("临时项目");
     let root = home.path();
     let exe = home.path().join("bin").join("forge");
     let other_exe = home.path().join("other").join("forge");
+    let legacy_root = home.path().join("legacy-forge-home");
     for (agent, scope, scope_root) in [
         (Agent::ClaudeCode, Scope::Project, project.path()),
         (Agent::Antigravity, Scope::User, root),
         (Agent::Codex, Scope::User, root),
     ] {
-        drive(agent, scope, false, root, project.path(), &exe);
+        let file = mcp_file_of(agent, scope, scope_root);
+        fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
+        match agent.definition().install.layout(scope).mcp.format {
+            McpFormat::Toml => {
+                fs::write(
+                    &file,
+                    format!(
+                        "[mcp_servers.forge]\ncommand = \"{}\"\nargs = [\"mcp\"]\n\n[mcp_servers.forge.env]\nFORGE_HOME = \"{}\"\n",
+                        exe.display(),
+                        legacy_root.display()
+                    ),
+                )
+                .expect("种入旧 TOML 配置");
+            }
+            McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
+                fs::write(
+                    &file,
+                    serde_json::to_string_pretty(&json!({
+                        "mcpServers": {
+                            "forge": {
+                                "command": exe.to_string_lossy(),
+                                "args": ["mcp"],
+                                "env": { "FORGE_HOME": legacy_root.to_string_lossy() }
+                            }
+                        }
+                    }))
+                    .expect("序列化旧 JSON"),
+                )
+                .expect("种入旧 JSON 配置");
+            }
+            McpFormat::Registry => unreachable!(),
+        }
 
         assert_eq!(
-            mcp_registered(agent, scope, scope_root, Some(&other_exe), root).expect("读状态应成功"),
-            McpRegistered::Stale(entry_of(&exe, root)),
+            mcp_registered(agent, scope, scope_root, Some(&other_exe), &legacy_root)
+                .expect("读状态应成功"),
+            McpRegistered::Stale(entry_of(&exe, Some(&legacy_root))),
             "{agent:?} command 不一致应为 Stale 并带登记事实"
         );
         assert_eq!(
-            mcp_registered(agent, scope, scope_root, Some(&exe), project.path())
-                .expect("读状态应成功"),
-            McpRegistered::Stale(entry_of(&exe, root)),
-            "{agent:?} FORGE_HOME 不一致应为 Stale 并带登记事实"
+            mcp_registered(agent, scope, scope_root, Some(&exe), root).expect("读状态应成功"),
+            McpRegistered::Stale(entry_of(&exe, Some(&legacy_root))),
+            "{agent:?} 残留硬编码 FORGE_HOME 与活跃根不一致应为 Stale"
         );
         assert_eq!(
-            mcp_registered(agent, scope, scope_root, Some(&exe), root).expect("读状态应成功"),
-            registered_entry(&exe, root),
-            "{agent:?} 一致应为 Registered"
+            mcp_registered(agent, scope, scope_root, Some(&exe), &legacy_root)
+                .expect("读状态应成功"),
+            McpRegistered::Registered(entry_of(&exe, Some(&legacy_root))),
+            "{agent:?} 残留硬编码 FORGE_HOME 恰与活跃根一致时为 Registered"
+        );
+
+        drive(agent, scope, false, root, project.path(), &exe);
+        assert_eq!(
+            mcp_registered(agent, scope, scope_root, Some(&exe), root).expect("重装后读状态应成功"),
+            registered_entry(&exe),
+            "{agent:?} 重装后应清除残留硬编码 FORGE_HOME 并回到 Registered"
         );
     }
 }
 
 #[test]
-fn unlocated_exe_keeps_registered_even_when_forge_home_differs() {
+fn unlocated_exe_keeps_registered_even_when_legacy_forge_home_differs() {
     let home = TempDir::new().expect("临时 HOME");
     let project = TempDir::new().expect("临时项目");
     let root = home.path();
@@ -452,8 +496,8 @@ fn unlocated_exe_keeps_registered_even_when_forge_home_differs() {
         drive(agent, Scope::User, false, root, project.path(), &exe);
         assert_eq!(
             mcp_registered(agent, Scope::User, root, None, project.path()).expect("读状态应成功"),
-            registered_entry(&exe, root),
-            "{agent:?} exe 未定位时不比对 env，维持 Registered"
+            registered_entry(&exe),
+            "{agent:?} exe 未定位时不比对，维持 Registered"
         );
     }
 }

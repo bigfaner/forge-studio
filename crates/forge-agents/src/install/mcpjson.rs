@@ -20,7 +20,7 @@ const MCP_ARG: &str = "mcp";
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Written,
-    EnvPatched,
+    EnvCleaned,
     Skipped,
     Removed,
     Absent,
@@ -30,7 +30,7 @@ impl fmt::Display for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Outcome::Written => write!(f, "已写入 {SERVICE} 条目"),
-            Outcome::EnvPatched => write!(f, "已补写 {SERVICE} 条目的 env.{ENV_FORGE_HOME}"),
+            Outcome::EnvCleaned => write!(f, "已清理 {SERVICE} 条目残留的 env.{ENV_FORGE_HOME}"),
             Outcome::Skipped => write!(f, "已存在同名条目 {SERVICE}，跳过"),
             Outcome::Removed => write!(f, "已移除 {SERVICE} 条目"),
             Outcome::Absent => write!(f, "无 {SERVICE} 条目，无需处理"),
@@ -38,17 +38,14 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// 平铺条目（JsonEntry）：命令为本可执行文件的绝对路径，参数为 `mcp` 子命令。
-pub(crate) fn service_entry(exe: &Path, forge_home: &Path) -> Value {
+pub(crate) fn service_entry(exe: &Path) -> Value {
     serde_json::json!({
         "command": exe.to_string_lossy(),
         "args": [MCP_ARG],
-        "env": env_object(forge_home),
     })
 }
 
-/// 带 eager 工具清单的条目（JsonEntryWithEagerTools）：注册表里的全部工具各一条 `eager: true`，清单由调用方注入。
-pub(crate) fn eager_tools_entry(exe: &Path, forge_home: &Path, tool_names: &[&str]) -> Value {
+pub(crate) fn eager_tools_entry(exe: &Path, tool_names: &[&str]) -> Value {
     let mut tools = Map::new();
     for name in tool_names {
         tools.insert((*name).to_owned(), serde_json::json!({ "eager": true }));
@@ -57,32 +54,24 @@ pub(crate) fn eager_tools_entry(exe: &Path, forge_home: &Path, tool_names: &[&st
         "command": exe.to_string_lossy(),
         "args": [MCP_ARG],
         "tools": Value::Object(tools),
-        "env": env_object(forge_home),
     })
-}
-
-fn env_object(forge_home: &Path) -> Value {
-    serde_json::json!({ ENV_FORGE_HOME: forge_home.to_string_lossy() })
 }
 
 pub(crate) fn install(
     file: &Path,
     exe: &Path,
-    forge_home: &Path,
     entry: Value,
     policy: DuplicatePolicy,
 ) -> Result<Outcome, io::Error> {
     let (root, mut servers) = read_servers(file)?;
     if servers.contains_key(SERVICE) && policy == DuplicatePolicy::Skip {
-        return match skip_decision_for(&servers[SERVICE], exe, forge_home) {
+        return match skip_decision_for(&servers[SERVICE], exe) {
             SkipDecision::Keep => Ok(Outcome::Skipped),
-            SkipDecision::PatchEnv => {
-                let patched = servers
-                    .get_mut(SERVICE)
-                    .and_then(|existing| patch_env(existing, forge_home));
+            SkipDecision::CleanEnv => {
+                let cleaned = servers.get_mut(SERVICE).and_then(clean_env);
                 write_root(file, root, servers)?;
-                match patched {
-                    Some(()) => Ok(Outcome::EnvPatched),
+                match cleaned {
+                    Some(()) => Ok(Outcome::EnvCleaned),
                     None => Err(invalid(file, "的 forge 条目或其 env 不是对象")),
                 }
             }
@@ -93,7 +82,7 @@ pub(crate) fn install(
     Ok(Outcome::Written)
 }
 
-fn skip_decision_for(existing: &Value, exe: &Path, forge_home: &Path) -> SkipDecision {
+fn skip_decision_for(existing: &Value, exe: &Path) -> SkipDecision {
     let command = existing.get("command").and_then(Value::as_str);
     let args = existing
         .get("args")
@@ -104,32 +93,24 @@ fn skip_decision_for(existing: &Value, exe: &Path, forge_home: &Path) -> SkipDec
                 .map(|item| item.as_str())
                 .collect::<Option<Vec<_>>>()
         });
-    let env_home = existing
+    let has_legacy_env = existing
         .get("env")
         .and_then(Value::as_object)
-        .and_then(|env| env.get(ENV_FORGE_HOME))
-        .and_then(Value::as_str);
+        .is_some_and(|env| env.contains_key(ENV_FORGE_HOME));
     skip_decision(
         same_command_args(command, args.as_deref(), exe),
-        env_home,
-        forge_home,
+        has_legacy_env,
     )
 }
 
-fn patch_env(existing: &mut Value, forge_home: &Path) -> Option<()> {
-    let env = existing
-        .as_object_mut()?
-        .entry("env")
-        .or_insert_with(object);
-    env.as_object_mut()?.insert(
-        ENV_FORGE_HOME.to_owned(),
-        Value::String(forge_home.to_string_lossy().into_owned()),
-    );
+fn clean_env(existing: &mut Value) -> Option<()> {
+    let obj = existing.as_object_mut()?;
+    let env = obj.get_mut("env")?.as_object_mut()?;
+    env.remove(ENV_FORGE_HOME);
+    if env.is_empty() {
+        obj.remove("env");
+    }
     Some(())
-}
-
-fn object() -> Value {
-    Value::Object(Map::new())
 }
 
 pub(crate) fn uninstall(file: &Path) -> Result<Outcome, io::Error> {
@@ -207,39 +188,31 @@ mod tests {
         std::env::temp_dir().join("forge.exe")
     }
 
-    fn forge_home() -> PathBuf {
-        std::env::temp_dir().join("forge-root")
-    }
-
     #[test]
     fn eager_tools_entry_command_is_exe_absolute_path() {
         assert_eq!(
-            eager_tools_entry(&exe(), &forge_home(), TEST_TOOLS)["command"],
+            eager_tools_entry(&exe(), TEST_TOOLS)["command"],
             Value::String(exe().to_string_lossy().into_owned())
         );
     }
 
     #[test]
-    fn entries_carry_env_forge_home_from_injected_root() {
-        let expected = json!({ "FORGE_HOME": forge_home().to_string_lossy() });
-        assert_eq!(service_entry(&exe(), &forge_home())["env"], expected);
-        assert_eq!(
-            eager_tools_entry(&exe(), &forge_home(), TEST_TOOLS)["env"],
-            expected
-        );
+    fn entries_omit_hardcoded_env_forge_home() {
+        assert_eq!(service_entry(&exe()).get("env"), None);
+        assert_eq!(eager_tools_entry(&exe(), TEST_TOOLS).get("env"), None);
     }
 
     #[test]
     fn eager_tools_entry_args_is_mcp() {
         assert_eq!(
-            eager_tools_entry(&exe(), &forge_home(), TEST_TOOLS)["args"],
+            eager_tools_entry(&exe(), TEST_TOOLS)["args"],
             json!([MCP_ARG])
         );
     }
 
     #[test]
     fn eager_tools_entry_tools_cover_injected_names_with_eager_true() {
-        let entry = eager_tools_entry(&exe(), &forge_home(), TEST_TOOLS);
+        let entry = eager_tools_entry(&exe(), TEST_TOOLS);
         let tools = entry["tools"].as_object().expect("tools 应为 JSON 对象");
         assert_eq!(tools.len(), TEST_TOOLS.len());
         for name in TEST_TOOLS {
@@ -262,8 +235,7 @@ mod tests {
         let outcome = install(
             &file,
             &exe(),
-            &forge_home(),
-            eager_tools_entry(&exe(), &forge_home(), TEST_TOOLS),
+            eager_tools_entry(&exe(), TEST_TOOLS),
             DuplicatePolicy::Overwrite,
         )
         .expect("安装应成功");
@@ -272,6 +244,7 @@ mod tests {
         let root: Value = serde_json::from_str(&text).expect("应为合法 JSON");
         let forge = &root["mcpServers"][SERVICE];
         assert_eq!(forge["args"], json!([MCP_ARG]));
+        assert_eq!(forge.get("env"), None);
         assert_eq!(
             forge["tools"].as_object().expect("tools").len(),
             TEST_TOOLS.len()
@@ -293,14 +266,7 @@ mod tests {
 "#,
         )
         .expect("种入既有配置");
-        install(
-            &file,
-            &exe(),
-            &forge_home(),
-            service_entry(&exe(), &forge_home()),
-            DuplicatePolicy::Skip,
-        )
-        .expect("安装应成功");
+        install(&file, &exe(), service_entry(&exe()), DuplicatePolicy::Skip).expect("安装应成功");
         let root: Value =
             serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
         let servers = root["mcpServers"].as_object().expect("mcpServers");
@@ -320,14 +286,8 @@ mod tests {
 }
 "#;
         fs::write(&file, before).expect("种入既有配置");
-        let outcome = install(
-            &file,
-            &exe(),
-            &forge_home(),
-            service_entry(&exe(), &forge_home()),
-            DuplicatePolicy::Skip,
-        )
-        .expect("安装应返回跳过");
+        let outcome = install(&file, &exe(), service_entry(&exe()), DuplicatePolicy::Skip)
+            .expect("安装应返回跳过");
         assert_eq!(outcome, Outcome::Skipped);
         assert_eq!(
             fs::read_to_string(&file).expect("读取"),
@@ -354,8 +314,7 @@ mod tests {
         let outcome = install(
             &file,
             &exe(),
-            &forge_home(),
-            eager_tools_entry(&exe(), &forge_home(), TEST_TOOLS),
+            eager_tools_entry(&exe(), TEST_TOOLS),
             DuplicatePolicy::Overwrite,
         )
         .expect("安装应成功");
@@ -385,14 +344,7 @@ mod tests {
         let dir = tempdir().expect("临时目录");
         let file = dir.path().join("mcp_config.json");
         fs::write(&file, "").expect("种入空文件");
-        install(
-            &file,
-            &exe(),
-            &forge_home(),
-            service_entry(&exe(), &forge_home()),
-            DuplicatePolicy::Skip,
-        )
-        .expect("安装应成功");
+        install(&file, &exe(), service_entry(&exe()), DuplicatePolicy::Skip).expect("安装应成功");
         let root: Value =
             serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
         assert_eq!(
@@ -409,8 +361,7 @@ mod tests {
         install(
             &file,
             &exe(),
-            &forge_home(),
-            eager_tools_entry(&exe(), &forge_home(), TEST_TOOLS),
+            eager_tools_entry(&exe(), TEST_TOOLS),
             DuplicatePolicy::Overwrite,
         )
         .expect("安装应成功");
@@ -431,13 +382,7 @@ mod tests {
         let file = dir.path().join("mcp_config.json");
         let before = "{ not json";
         fs::write(&file, before).expect("种入非法 JSON");
-        let outcome = install(
-            &file,
-            &exe(),
-            &forge_home(),
-            service_entry(&exe(), &forge_home()),
-            DuplicatePolicy::Skip,
-        );
+        let outcome = install(&file, &exe(), service_entry(&exe()), DuplicatePolicy::Skip);
         match outcome {
             Ok(_) => panic!("非空非法 JSON 应报错"),
             Err(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}"),
@@ -454,13 +399,7 @@ mod tests {
         let dir = tempdir().expect("临时目录");
         let file = dir.path().join("mcp_config.json");
         fs::write(&file, "[1, 2]\n").expect("种入非对象 JSON");
-        match install(
-            &file,
-            &exe(),
-            &forge_home(),
-            service_entry(&exe(), &forge_home()),
-            DuplicatePolicy::Skip,
-        ) {
+        match install(&file, &exe(), service_entry(&exe()), DuplicatePolicy::Skip) {
             Ok(_) => panic!("顶层非对象应报错"),
             Err(e) => assert!(
                 e.to_string().contains("顶层不是 JSON 对象"),
@@ -517,8 +456,7 @@ mod tests {
         let outcome = install(
             &project.path().join(".mcp.json"),
             &exe_path,
-            &forge_home(),
-            service_entry(&exe_path, &forge_home()),
+            service_entry(&exe_path),
             DuplicatePolicy::Skip,
         )
         .expect("安装应返回跳过");

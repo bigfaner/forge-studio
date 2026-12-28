@@ -332,8 +332,6 @@ fn registry_agent_records_mcp_through_injected_runner_only() {
                 "--scope".into(),
                 "user".into(),
                 SERVICE.to_owned(),
-                "-e".into(),
-                format!("FORGE_HOME={}", fixture.home.path().display()),
                 "--".into(),
                 fixture.exe.to_string_lossy().into_owned(),
                 "mcp".into(),
@@ -1300,8 +1298,9 @@ fn assert_mcp_row_rewritten_as_current(app: &Actions) {
         json!(exe.display().to_string())
     );
     assert_eq!(
-        entry["mcpServers"][SERVICE]["env"]["FORGE_HOME"],
-        json!(app.home.path().display().to_string())
+        entry["mcpServers"][SERVICE].get("env"),
+        None,
+        "重装后应清除残留硬编码 env.FORGE_HOME"
     );
     assert_eq!(
         mcp_row(app).project.state,

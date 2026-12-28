@@ -411,7 +411,6 @@ pub fn install_mcp(
     let mcp = McpStep {
         runner,
         exe: env.exe,
-        forge_home: env.forge_home,
         claude_command: env.claude_command,
         eager_tool_names: env.eager_tool_names,
         duplicate_override: env.duplicate_override,
@@ -440,7 +439,6 @@ pub fn uninstall_mcp(
     let mcp = McpStep {
         runner,
         exe: Path::new(""),
-        forge_home: Path::new(""),
         claude_command,
         eager_tool_names: &[],
         duplicate_override: None,
@@ -632,7 +630,7 @@ pub fn run(
     let InstallRequest {
         scope,
         uninstall,
-        forge_home,
+        forge_home: _,
         home_root,
         project_root,
         exe,
@@ -665,7 +663,6 @@ pub fn run(
     let mcp = McpStep {
         runner,
         exe,
-        forge_home,
         claude_command,
         eager_tool_names,
         duplicate_override,
@@ -695,7 +692,6 @@ pub fn run(
 struct McpStep<'a> {
     runner: &'a dyn CommandRunner,
     exe: &'a Path,
-    forge_home: &'a Path,
     claude_command: Option<&'a str>,
     eager_tool_names: &'a [&'a str],
     duplicate_override: Option<DuplicatePolicy>,
@@ -706,7 +702,7 @@ const MCP_ARGS: [&str; 1] = ["mcp"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SkipDecision {
-    PatchEnv,
+    CleanEnv,
     Keep,
 }
 
@@ -714,9 +710,9 @@ fn same_command_args(command: Option<&str>, args: Option<&[&str]>, exe: &Path) -
     command == Some(exe.to_string_lossy().as_ref()) && args == Some(&MCP_ARGS[..])
 }
 
-fn skip_decision(command_matches: bool, env_home: Option<&str>, forge_home: &Path) -> SkipDecision {
-    if command_matches && env_home != Some(forge_home.to_string_lossy().as_ref()) {
-        SkipDecision::PatchEnv
+fn skip_decision(command_matches: bool, has_legacy_env: bool) -> SkipDecision {
+    if command_matches && has_legacy_env {
+        SkipDecision::CleanEnv
     } else {
         SkipDecision::Keep
     }
@@ -735,12 +731,11 @@ fn register_mcp(
         McpFormat::Registry => Some(if uninstall {
             registry::uninstall(mcp.runner, mcp.claude_command)?
         } else {
-            registry::install(mcp.runner, mcp.exe, mcp.claude_command, mcp.forge_home)?
+            registry::install(mcp.runner, mcp.exe, mcp.claude_command)?
         }),
         McpFormat::JsonEntry => {
             install_mcpjson(
                 mcp.exe,
-                mcp.forge_home,
                 paths.mcp_file.as_deref(),
                 uninstall,
                 duplicate,
@@ -753,11 +748,10 @@ fn register_mcp(
             let tool_names = mcp.eager_tool_names;
             install_mcpjson(
                 mcp.exe,
-                mcp.forge_home,
                 paths.mcp_file.as_deref(),
                 uninstall,
                 duplicate,
-                |exe, forge_home| mcpjson::eager_tools_entry(exe, forge_home, tool_names),
+                |exe| mcpjson::eager_tools_entry(exe, tool_names),
                 emit,
             )?;
             None
@@ -769,7 +763,7 @@ fn register_mcp(
             let toml_outcome = if uninstall {
                 mcptoml::uninstall(file)?
             } else {
-                mcptoml::install(file, mcp.exe, mcp.forge_home, duplicate)?
+                mcptoml::install(file, mcp.exe, duplicate)?
             };
             report_mcp(file, &toml_outcome, emit);
             None
@@ -898,11 +892,10 @@ fn missing_mcp_file() -> InstallError {
 
 fn install_mcpjson(
     exe: &Path,
-    forge_home: &Path,
     file: Option<&Path>,
     uninstall: bool,
     duplicate: DuplicatePolicy,
-    entry: impl Fn(&Path, &Path) -> serde_json::Value,
+    entry: impl Fn(&Path) -> serde_json::Value,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
     let Some(file) = file else {
@@ -911,7 +904,7 @@ fn install_mcpjson(
     let outcome = if uninstall {
         mcpjson::uninstall(file)?
     } else {
-        mcpjson::install(file, exe, forge_home, entry(exe, forge_home), duplicate)?
+        mcpjson::install(file, exe, entry(exe), duplicate)?
     };
     report_mcp(file, &outcome, emit);
     Ok(())
@@ -938,7 +931,7 @@ impl McpFileOutcome for mcpjson::Outcome {
     fn changed(&self) -> bool {
         matches!(
             self,
-            mcpjson::Outcome::Written | mcpjson::Outcome::EnvPatched | mcpjson::Outcome::Removed
+            mcpjson::Outcome::Written | mcpjson::Outcome::EnvCleaned | mcpjson::Outcome::Removed
         )
     }
 }
@@ -947,7 +940,7 @@ impl McpFileOutcome for mcptoml::Outcome {
     fn changed(&self) -> bool {
         matches!(
             self,
-            mcptoml::Outcome::Written | mcptoml::Outcome::EnvPatched | mcptoml::Outcome::Removed
+            mcptoml::Outcome::Written | mcptoml::Outcome::EnvCleaned | mcptoml::Outcome::Removed
         )
     }
 }
@@ -1246,9 +1239,8 @@ mod tests {
     }
 
     #[test]
-    fn skip_decision_patches_only_when_command_matches_and_env_home_differs() {
+    fn skip_decision_cleans_only_when_command_matches_and_legacy_env_present() {
         let exe = Path::new("/tmp/forge");
-        let forge_home = Path::new("/forge-root");
         assert!(same_command_args(Some("/tmp/forge"), Some(&["mcp"]), exe));
         assert!(!same_command_args(Some("/TMP/forge"), Some(&["mcp"]), exe));
         assert!(!same_command_args(
@@ -1259,19 +1251,10 @@ mod tests {
         assert!(!same_command_args(Some("/tmp/forge"), None, exe));
         assert!(!same_command_args(None, Some(&["mcp"]), exe));
 
-        assert_eq!(
-            skip_decision(true, None, forge_home),
-            SkipDecision::PatchEnv
-        );
-        assert_eq!(
-            skip_decision(true, Some("/other/root"), forge_home),
-            SkipDecision::PatchEnv
-        );
-        assert_eq!(
-            skip_decision(true, Some("/forge-root"), forge_home),
-            SkipDecision::Keep
-        );
-        assert_eq!(skip_decision(false, None, forge_home), SkipDecision::Keep);
+        assert_eq!(skip_decision(true, true), SkipDecision::CleanEnv);
+        assert_eq!(skip_decision(true, false), SkipDecision::Keep);
+        assert_eq!(skip_decision(false, true), SkipDecision::Keep);
+        assert_eq!(skip_decision(false, false), SkipDecision::Keep);
     }
 
     #[test]
@@ -1279,16 +1262,16 @@ mod tests {
         let file = Path::new("/root/cwd/mcp_config.json");
         let json = report_lines(file, &mcpjson::Outcome::Written);
         let toml = report_lines(file, &mcptoml::Outcome::Skipped);
-        let patched = report_lines(file, &mcpjson::Outcome::EnvPatched);
+        let cleaned = report_lines(file, &mcpjson::Outcome::EnvCleaned);
         assert_eq!(
             json,
             vec![(true, "mcp_config.json：已写入 forge 条目".to_owned())]
         );
         assert_eq!(
-            patched,
+            cleaned,
             vec![(
                 true,
-                "mcp_config.json：已补写 forge 条目的 env.FORGE_HOME".to_owned()
+                "mcp_config.json：已清理 forge 条目残留的 env.FORGE_HOME".to_owned()
             )]
         );
         assert_eq!(
@@ -1305,7 +1288,7 @@ mod tests {
         let file = Path::new("x.toml");
         for (outcome, expect_ok) in [
             (mcptoml::Outcome::Written, true),
-            (mcptoml::Outcome::EnvPatched, true),
+            (mcptoml::Outcome::EnvCleaned, true),
             (mcptoml::Outcome::Removed, true),
             (mcptoml::Outcome::Skipped, false),
             (mcptoml::Outcome::Absent, false),

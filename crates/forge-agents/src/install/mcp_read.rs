@@ -51,28 +51,26 @@ pub enum McpRegistered {
     Invalid(String),
 }
 
-/// 登记描述的纯函数读面：全部输入来自定义常量与参数，不触盘。
 #[must_use]
 pub fn mcp_registration(
     agent: Agent,
     scope: Scope,
     root: &Path,
     exe: Option<&Path>,
-    forge_home: &Path,
+    _forge_home: &Path,
     eager_tool_names: &[&str],
 ) -> McpRegistration {
     let definition = agent.definition();
     let layout = definition.install.layout(scope);
     let hints = scoped_hints(definition.install.hints, scope);
     if let McpFormat::Registry = layout.mcp.format {
-        return registry_registration(layout, exe, forge_home, hints);
+        return registry_registration(layout, exe, hints);
     }
     McpRegistration {
         format: layout.mcp.format,
         target: McpTarget::File(file_face(layout, root)),
         duplicate: layout.mcp.duplicate,
-        entry_text: exe
-            .map(|exe| entry_text_of(layout.mcp.format, exe, forge_home, eager_tool_names)),
+        entry_text: exe.map(|exe| entry_text_of(layout.mcp.format, exe, eager_tool_names)),
         manual: None,
         hints,
     }
@@ -207,7 +205,6 @@ fn file_face(layout: crate::Layout, root: &Path) -> PathBuf {
 fn registry_registration(
     layout: crate::Layout,
     exe: Option<&Path>,
-    forge_home: &Path,
     hints: Vec<&'static str>,
 ) -> McpRegistration {
     McpRegistration {
@@ -216,28 +213,21 @@ fn registry_registration(
         duplicate: layout.mcp.duplicate,
         entry_text: None,
         manual: exe.map(|exe| McpManualCommands {
-            register: registry::add_command(exe, forge_home),
+            register: registry::add_command(exe),
             remove: registry::remove_command(),
         }),
         hints,
     }
 }
 
-fn entry_text_of(
-    format: McpFormat,
-    exe: &Path,
-    forge_home: &Path,
-    eager_tool_names: &[&str],
-) -> String {
+fn entry_text_of(format: McpFormat, exe: &Path, eager_tool_names: &[&str]) -> String {
     match format {
         McpFormat::Registry => String::new(),
-        McpFormat::JsonEntry => mcpjson::entry_text(&mcpjson::service_entry(exe, forge_home)),
-        McpFormat::JsonEntryWithEagerTools => mcpjson::entry_text(&mcpjson::eager_tools_entry(
-            exe,
-            forge_home,
-            eager_tool_names,
-        )),
-        McpFormat::Toml => mcptoml::forge_table_text(exe, forge_home),
+        McpFormat::JsonEntry => mcpjson::entry_text(&mcpjson::service_entry(exe)),
+        McpFormat::JsonEntryWithEagerTools => {
+            mcpjson::entry_text(&mcpjson::eager_tools_entry(exe, eager_tool_names))
+        }
+        McpFormat::Toml => mcptoml::forge_table_text(exe),
     }
 }
 
@@ -264,10 +254,12 @@ fn is_current(entry: &McpRegisteredEntry, exe: Option<&Path>, forge_home: &Path)
     let Some(exe) = exe else {
         return true;
     };
-    let same = |registered: &Option<String>, current: &Path| {
-        registered.as_deref() == Some(current.to_string_lossy().as_ref())
-    };
-    same(&entry.command, exe) && same(&entry.forge_home, forge_home)
+    let command_matches = entry.command.as_deref() == Some(exe.to_string_lossy().as_ref());
+    let forge_home_ok = entry
+        .forge_home
+        .as_deref()
+        .is_none_or(|registered| registered == forge_home.to_string_lossy().as_ref());
+    command_matches && forge_home_ok
 }
 
 fn scoped_hints(hints: &'static [(HintScope, &'static str)], scope: Scope) -> Vec<&'static str> {
@@ -304,7 +296,7 @@ mod tests {
         assert_eq!(
             reg.manual,
             Some(McpManualCommands {
-                register: registry::add_command(&exe(), Path::new("HOME")),
+                register: registry::add_command(&exe()),
                 remove: registry::remove_command(),
             })
         );
@@ -327,10 +319,7 @@ mod tests {
         );
         assert_eq!(
             reg.entry_text,
-            Some(mcpjson::entry_text(&mcpjson::service_entry(
-                &exe(),
-                Path::new("HOME")
-            )))
+            Some(mcpjson::entry_text(&mcpjson::service_entry(&exe())))
         );
         assert_eq!(reg.manual, None);
     }
@@ -345,10 +334,35 @@ mod tests {
             Path::new(""),
             &[],
         );
-        assert_eq!(
-            reg.entry_text,
-            Some(mcptoml::forge_table_text(&exe(), Path::new("")))
-        );
+        assert_eq!(reg.entry_text, Some(mcptoml::forge_table_text(&exe())));
+    }
+
+    #[test]
+    fn is_current_accepts_absent_forge_home_and_flags_mismatched_legacy_forge_home() {
+        let current_exe = exe();
+        let active_root = Path::new("/active/root");
+        let other_root = Path::new("/other/root");
+        let clean = McpRegisteredEntry {
+            command: Some(current_exe.to_string_lossy().into_owned()),
+            forge_home: None,
+        };
+        assert!(is_current(&clean, Some(&current_exe), active_root));
+        assert!(is_current(&clean, Some(&current_exe), other_root));
+
+        let legacy_matching = McpRegisteredEntry {
+            command: Some(current_exe.to_string_lossy().into_owned()),
+            forge_home: Some("/active/root".to_owned()),
+        };
+        assert!(is_current(
+            &legacy_matching,
+            Some(&current_exe),
+            active_root
+        ));
+        assert!(!is_current(
+            &legacy_matching,
+            Some(&current_exe),
+            other_root
+        ));
     }
 
     #[test]

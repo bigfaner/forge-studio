@@ -333,7 +333,7 @@ fn mcp_view_matches_read_face_for_each_file_form() {
             view.registered,
             Ok(McpRegistered::Registered(McpRegisteredEntry {
                 command: Some(exe.to_string_lossy().into_owned()),
-                forge_home: Some(home.path().to_string_lossy().into_owned()),
+                forge_home: None,
             })),
             "安装后应为已登记并带登记事实"
         );
@@ -741,11 +741,12 @@ fn mcp_view_reports_stale_and_registered_facts() {
     let home = TempDir::new().expect("临时 HOME");
     let project = TempDir::new().expect("临时项目");
     let exe = exe_of(&home);
+    let other_exe = home.path().join("other").join("forge");
     let agent = Agent::Codex;
     drive(agent, Scope::User, false, home.path(), project.path(), &exe);
     let entry = McpRegisteredEntry {
         command: Some(exe.to_string_lossy().into_owned()),
-        forge_home: Some(home.path().to_string_lossy().into_owned()),
+        forge_home: None,
     };
 
     let stale = mcp_view(
@@ -753,7 +754,7 @@ fn mcp_view_reports_stale_and_registered_facts() {
         Scope::User,
         home.path(),
         project.path(),
-        Some(&exe),
+        Some(&other_exe),
         project.path(),
         EAGER_TOOLS,
     );

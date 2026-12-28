@@ -278,7 +278,6 @@ fn claude_user_roundtrip() {
     let layout = def.install.user;
     let root = home.path();
     let exe_text = exe.to_string_lossy().into_owned();
-    let home_forge_env = format!("FORGE_HOME={}", root.display());
 
     let lines = env
         .drive(agent, Scope::User, false, Some("claude"))
@@ -301,8 +300,6 @@ fn claude_user_roundtrip() {
                 "--scope",
                 "user",
                 "forge",
-                "-e",
-                home_forge_env.as_str(),
                 "--",
                 exe_text.as_str(),
                 "mcp"
@@ -402,7 +399,6 @@ fn claude_project_roundtrip() {
         &json!({
             "command": exe_text,
             "args": ["mcp"],
-            "env": { "FORGE_HOME": home.path().display().to_string() },
         }),
     );
     assert_hooks_installed(agent, &layout.hooks_file.resolve(root), &exe);
@@ -490,7 +486,7 @@ fn antigravity_user_roundtrip() {
             .mcp_file
             .expect("agy 用户级应有 MCP JSON")
             .resolve(root),
-        &json!({ "command": exe_text, "args": ["mcp"], "env": { "FORGE_HOME": home.path().display().to_string() }, "tools": tools }),
+        &json!({ "command": exe_text, "args": ["mcp"], "tools": tools }),
     );
     assert_eq!(
         parse_json(
@@ -588,7 +584,7 @@ fn antigravity_project_roundtrip() {
             .mcp_file
             .expect("agy 项目级应有 MCP JSON")
             .resolve(root),
-        &json!({ "command": exe_text, "args": ["mcp"], "env": { "FORGE_HOME": home.path().display().to_string() }, "tools": tools }),
+        &json!({ "command": exe_text, "args": ["mcp"], "tools": tools }),
     );
     assert_hooks_installed(agent, &layout.hooks_file.resolve(root), &exe);
     assert!(
@@ -969,8 +965,7 @@ fn claude_user_install_errors_when_claude_missing_before_any_write() {
     assert_eq!(
         err.to_string(),
         format!(
-            "claude 不在 PATH 上，MCP 未登记；请手工执行：claude mcp add --scope user forge -e \"FORGE_HOME={}\" -- \"{}\" mcp",
-            home.path().display(),
+            "claude 不在 PATH 上，MCP 未登记；请手工执行：claude mcp add --scope user forge -- \"{}\" mcp",
             exe.display()
         ),
         "错误文案应携带可复制的完整手工命令"

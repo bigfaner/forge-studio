@@ -66,12 +66,16 @@ impl Sandbox {
         cmd
     }
 
-    fn command_env(&self, key: &str) -> String {
+    fn command_env(&self, key: &str) -> Option<String> {
         let text = must(std::fs::read_to_string(
             self.project.path().join(".agents").join("mcp_config.json"),
         ));
         let json: serde_json::Value = must(serde_json::from_str(&text));
-        must_opt(json["mcpServers"]["forge"]["env"][key].as_str()).to_owned()
+        json["mcpServers"]["forge"]
+            .get("env")
+            .and_then(|env| env.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
     }
 
     fn written_command(&self) -> String {
@@ -161,18 +165,11 @@ fn forge_cli_path_env_pointing_to_another_forge_leaves_command_unchanged() {
 }
 
 #[test]
-fn mcp_env_forge_home_is_discovered_forge_root() {
+fn mcp_entry_omits_hardcoded_forge_home_env() {
     let sandbox = Sandbox::new();
     let out = sandbox.install(None);
     assert_success(&out);
-    assert_eq!(
-        sandbox.command_env("FORGE_HOME"),
-        sandbox.forge_root.path().to_string_lossy()
-    );
-    assert_ne!(
-        sandbox.command_env("FORGE_HOME"),
-        sandbox.home.path().to_string_lossy()
-    );
+    assert_eq!(sandbox.command_env("FORGE_HOME"), None);
 }
 
 #[test]

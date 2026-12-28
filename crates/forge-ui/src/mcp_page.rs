@@ -175,8 +175,10 @@ pub fn stale_reason(entry: &McpRegisteredEntry) -> String {
 #[must_use]
 pub fn registered_facts(entry: &McpRegisteredEntry) -> String {
     let command = entry.command.as_deref().unwrap_or("未记录");
-    let forge_home = entry.forge_home.as_deref().unwrap_or("未记录");
-    format!("登记的 command 为 {command}，FORGE_HOME 为 {forge_home}")
+    match entry.forge_home.as_deref() {
+        Some(forge_home) => format!("登记的 command 为 {command}，FORGE_HOME 为 {forge_home}"),
+        None => format!("登记的 command 为 {command}"),
+    }
 }
 
 fn snippet_missing(registration: &McpRegistration) -> bool {
@@ -961,8 +963,18 @@ mod tests {
         );
         assert_eq!(
             detail_reason(&view(McpFormat::Toml, Ok(stale()))),
+            Some("已登记但内容过期：登记的 command 为 /old/bin/forge".to_string())
+        );
+        assert_eq!(
+            detail_reason(&view(
+                McpFormat::Toml,
+                Ok(McpRegistered::Stale(McpRegisteredEntry {
+                    command: Some("/bin/forge".to_string()),
+                    forge_home: Some("/old/root".to_string()),
+                }))
+            )),
             Some(
-                "已登记但内容过期：登记的 command 为 /old/bin/forge，FORGE_HOME 为 未记录"
+                "已登记但内容过期：登记的 command 为 /bin/forge，FORGE_HOME 为 /old/root"
                     .to_string()
             )
         );
