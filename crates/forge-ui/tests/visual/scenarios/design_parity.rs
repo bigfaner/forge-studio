@@ -570,6 +570,114 @@ fn settle_stable(element: &'static str) -> Step {
     crate::harness::settle_stable("页面根 bounds 收敛", element)
 }
 
+fn project_overflow_scenario() -> Scenario {
+    parity_data(
+        "parity-project-overflow",
+        vec![
+            Step::Act {
+                describe: "预置 32 个登记项目",
+                action: Box::new(|_, _, _| {
+                    let home = catalog::forge_home();
+                    for index in 0..32 {
+                        let key = format!("parity-overflow-{index:02}");
+                        crate::project_seed::seed_project_row(
+                            &home,
+                            &key,
+                            &key,
+                            &format!("走查项目 {index:02}"),
+                        );
+                    }
+                }),
+            },
+            super::support::reload_studio(),
+            settle_when("32 个项目已装载", |studio, _, _| {
+                studio
+                    .projects()
+                    .iter()
+                    .filter(|p| p.key.starts_with("parity-overflow-"))
+                    .count()
+                    == 32
+            }),
+            Step::ExpectState(super::support::expect_viewport(PARITY_SIZE)),
+            click("打开项目切换弹层", id("proj-switch")),
+            settle_stable("proj-pop-content"),
+            Step::Snapshot("overflow"),
+            Step::ExpectState(Box::new(|_, window, _| {
+                let bounds = window.find(ElementId::from("proj-pop-content")).bounds();
+                crate::harness::assert_bounds_within_viewport(
+                    "多项目弹层",
+                    bounds,
+                    window.viewport_size(),
+                );
+            })),
+        ],
+    )
+}
+
+fn active_list_scroll_scenario(page: PageId, list: &'static str, name: &'static str) -> Scenario {
+    let mut steps = vec![Step::Act {
+        describe: "预置足以溢出列表的 32 个条目",
+        action: Box::new(move |_, _, _| {
+            let home = catalog::forge_home();
+            for index in 0..32 {
+                let name = format!("parity-scroll-{index:02}");
+                let source = format!("---\nname: {name}\ndescription: 滚动走查\n---\n\n正文");
+                match page {
+                    PageId::Skills => {
+                        forge_agents::capabilities::save_skill(
+                            &home,
+                            &name,
+                            &std::collections::BTreeMap::from([(
+                                std::path::PathBuf::from("SKILL.md"),
+                                source.into_bytes(),
+                            )]),
+                        )
+                        .expect("预置技能");
+                    }
+                    PageId::Experts => {
+                        forge_agents::capabilities::save_expert(&home, &name, &source)
+                            .expect("预置专家");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }),
+    }];
+    steps.extend(super::support::click_sidebar(page));
+    steps.extend([
+        Step::ExpectState(super::support::expect_viewport(PARITY_SIZE)),
+        settle_stable(list),
+        Step::ExpectState(Box::new(move |_, window, _| {
+            let bounds = window.find(ElementId::from(list)).bounds();
+            crate::harness::assert_bounds_within_viewport(list, bounds, window.viewport_size());
+        })),
+        Step::Snapshot("before-scroll"),
+        Step::Act {
+            describe: "滚动列表并立即捕获活动态",
+            action: Box::new(move |_, window, cx| {
+                let card = ElementId::from("entry-card-0");
+                let before = window.find(card.clone()).bounds();
+                crate::harness::scroll(window, &id(list), gpui_kit::point(px(0.), px(-240.)), cx);
+                crate::harness::frame(window, cx);
+                let after = window.try_find(card).map(|el| el.bounds());
+                assert_ne!(after, Some(before), "列表滚动后首行位置应变化");
+                let bounds = window.find(ElementId::from(list)).bounds();
+                crate::harness::dispatch(
+                    window,
+                    gpui_kit::MouseMoveEvent {
+                        position: gpui_kit::point(bounds.right() - px(2.), bounds.top() + px(80.)),
+                        modifiers: gpui_kit::Modifiers::default(),
+                        pressed_button: None,
+                    },
+                    cx,
+                );
+            }),
+        },
+        Step::Snapshot("active-scroll"),
+    ]);
+    parity_data(name, steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         overview_scenario(),
@@ -584,5 +692,12 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         agent_scenario(PageId::Hooks, "Hooks", "parity-agent-hooks"),
         settings_scenario(),
         command_palette_scenario(),
+        project_overflow_scenario(),
+        active_list_scroll_scenario(PageId::Skills, "skill-list", "parity-skill-scroll-active"),
+        active_list_scroll_scenario(
+            PageId::Experts,
+            "expert-list",
+            "parity-expert-scroll-active",
+        ),
     ]
 }

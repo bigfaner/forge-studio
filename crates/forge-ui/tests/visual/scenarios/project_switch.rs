@@ -16,14 +16,14 @@ use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 use gpui_kit::base::test_support::TextSnapshot;use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, px};
+use gpui_kit::{ElementId, px, size};
 
 use forge_ui::pages::PageId;
 use forge_ui::catalog;
 
 use super::support::{
-    WALKTHROUGH_SIZE, click, click_sidebar, expect_crumbs, reload_counts_capture, reload_studio,
-    select_project_steps, settle_counts_baseline,
+    WALKTHROUGH_SIZE, click, click_sidebar, expect_crumbs, expect_viewport, reload_counts_capture,
+    reload_studio, select_project_steps, settle_counts_baseline,
 };
 use crate::harness::{Scenario, Step, id, settle_when};
 
@@ -472,8 +472,9 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     vec![Scenario {
         ignored: false,
         name: "shell-proj-pop",
-        size: WALKTHROUGH_SIZE,
+        size: size(px(1280.), px(840.)),
         steps: vec![
+            Step::ExpectState(expect_viewport(size(px(1280.), px(840.)))),
             reload_counts_capture(&baseline),
             settle_counts_baseline(&baseline),
             Step::Act {

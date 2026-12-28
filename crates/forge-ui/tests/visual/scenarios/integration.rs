@@ -1093,6 +1093,72 @@ fn mcp_stale_scenario() -> Scenario {
     scenario("integration-mcp-stale", steps)
 }
 
+fn external_config_scenario() -> Scenario {
+    let mut steps = vec![Step::Act {
+        describe: "预置外部 Codex Hook 与 MCP",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            let hooks = Agent::Codex
+                .definition()
+                .install
+                .user
+                .hooks_file
+                .resolve(&home);
+            std::fs::create_dir_all(hooks.parent().expect("Hook 父目录")).expect("创建目录");
+            std::fs::write(
+                hooks,
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo ext-hook"}]}]}}"#,
+            )
+            .expect("写入外部 Hook");
+            std::fs::write(
+                home.join(".codex/config.toml"),
+                "[mcp_servers.ext_srv]\ncommand = \"npx\"\nargs = [\"-y\", \"srv\"]\n",
+            )
+            .expect("写入外部 MCP");
+        }),
+    }];
+    steps.extend(click_sidebar(PageId::Integration));
+    steps.extend(pick_agent("Codex"));
+    steps.extend([
+        click("搜索外部条目", id("integration-search-input")),
+        Step::Keystrokes { text: "e x t" },
+        Step::Snapshot("filtered-rows"),
+        settle_when("外部 Hook 与 MCP 入表", |_, window, _| {
+            (0..2).all(|index| row_text(window, index).is_some_and(|text| text.contains("外部")))
+        }),
+        Step::ExpectState(expect_viewport(size(px(1280.), px(840.)))),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let rows = [
+                row_text(window, 0).expect("外部首行"),
+                row_text(window, 1).expect("外部次行"),
+            ];
+            assert!(
+                rows.iter()
+                    .any(|text| text == "Stop|Hook · 外部 · echo ext-hook"),
+                "{rows:?}"
+            );
+            assert!(
+                rows.iter().any(|text| text == "ext_srv|MCP · 外部 · npx"),
+                "{rows:?}"
+            );
+            for index in 0..2 {
+                assert!(
+                    window
+                        .try_find(ElementId::from(SharedString::from(format!("goto-{index}"))))
+                        .is_none(),
+                    "外部行无查看入口"
+                );
+            }
+        })),
+    ]);
+    Scenario {
+        name: "parity-external-config",
+        size: size(px(1280.), px(840.)),
+        steps,
+        ignored: true,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let mut table = scenario(
         "integration-table-narrow-wide",
@@ -1178,6 +1244,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             toast_page_switch_scenario(),
             toast_jump_scenario(),
             no_cli_banner_scenario(),
+            external_config_scenario(),
             mcp_stale_scenario(),
         ])
         .collect()

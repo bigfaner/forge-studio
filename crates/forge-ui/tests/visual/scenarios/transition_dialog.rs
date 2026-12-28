@@ -4,16 +4,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, Entity, Pixels, Window, px};
+use gpui_kit::{ElementId, Entity, Pixels, Window, px, size};
 
 use forge_ui::common::dialogs::{
     TransitionCheck, TransitionDialogData, TransitionDialogState, TransitionEdge,
     TransitionEdgeVerdict, transition_dialog,
 };
-use forge_ui::common::widgets::PillVariant;
+use forge_ui::common::widgets::{PillVariant, dialog::DIALOG_MIN_WIDTH};
 use gpui_kit::component::WindowExt as _;
 
-use super::support::{click, scenario_at, WALKTHROUGH_SIZE};
+use super::support::{click, expect_viewport, scenario_at};
 use crate::harness::{Anchor, Scenario, Step, settle_when};
 
 type StateCell = Rc<RefCell<Option<Entity<TransitionDialogState>>>>;
@@ -149,24 +149,25 @@ fn transition_dialog_scenario() -> Scenario {
     let docs: DocsCell = Rc::default();
 
     scenario_at(
-        WALKTHROUGH_SIZE,
+        size(px(1280.), px(840.)),
         "transition-dialog",
         vec![
             open_transition(
-                "打开状态流转弹窗（宽 460，无选中）",
+                "打开状态流转弹窗（最小宽度档，无选中）",
                 Rc::clone(&state_cell),
                 Rc::clone(&confirmed),
                 Rc::clone(&docs),
             ),
             settle_open("状态流转弹窗入场就绪"),
+            Step::ExpectState(expect_viewport(size(px(1280.), px(840.)))),
             Step::ExpectState(Box::new(|_, window, _| {
                 let surface = window
                     .try_find(ElementId::from("surface"))
                     .expect("弹窗 surface 应在场");
                 let width = surface.bounds().size.width.as_f32();
                 assert!(
-                    (455.0..=465.0).contains(&width),
-                    "弹窗宽应为 460，实测 {width}"
+                    (width - DIALOG_MIN_WIDTH).abs() <= 5.0,
+                    "弹窗宽应为 {DIALOG_MIN_WIDTH}，实测 {width}"
                 );
                 for name in [
                     "tr-check-0",
