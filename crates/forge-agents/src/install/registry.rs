@@ -13,6 +13,7 @@ const ENV_FORGE_HOME: &str = "FORGE_HOME";
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Registered,
+    Removed,
     Skipped {
         reason: String,
         manual_command: String,
@@ -71,7 +72,13 @@ pub(crate) fn install(
         exe_text.as_str(),
         MCP_ARG,
     ];
-    dispatch(runner, claude_command, &args, &add_command(exe, forge_home))
+    dispatch(
+        runner,
+        claude_command,
+        &args,
+        &add_command(exe, forge_home),
+        Outcome::Registered,
+    )
 }
 
 pub(crate) fn uninstall(
@@ -79,7 +86,13 @@ pub(crate) fn uninstall(
     claude_command: Option<&str>,
 ) -> Result<Outcome, RegistryError> {
     let args = ["mcp", "remove", SERVICE];
-    dispatch(runner, claude_command, &args, &remove_command())
+    dispatch(
+        runner,
+        claude_command,
+        &args,
+        &remove_command(),
+        Outcome::Removed,
+    )
 }
 
 fn dispatch(
@@ -87,6 +100,7 @@ fn dispatch(
     claude_command: Option<&str>,
     args: &[&str],
     manual_command: &str,
+    success: Outcome,
 ) -> Result<Outcome, RegistryError> {
     let Some(program) = claude_command else {
         return Err(RegistryError::ClaudeMissing {
@@ -94,7 +108,7 @@ fn dispatch(
         });
     };
     match runner.run(program, args, None) {
-        Ok(output) if output.code == 0 => Ok(Outcome::Registered),
+        Ok(output) if output.code == 0 => Ok(success),
         Ok(output) => Ok(Outcome::Skipped {
             reason: format!("claude mcp 退出码 {}", output.code),
             manual_command: manual_command.to_owned(),

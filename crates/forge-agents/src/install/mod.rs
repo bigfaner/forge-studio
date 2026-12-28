@@ -980,6 +980,7 @@ fn report_hooks(outcome: &hooks::Outcome, emit: &mut dyn FnMut(bool, &str)) {
 fn report_registry(outcome: &registry::Outcome, emit: &mut dyn FnMut(bool, &str)) {
     match outcome {
         registry::Outcome::Registered => emit(true, "MCP 服务已登记（claude mcp，forge）"),
+        registry::Outcome::Removed => emit(true, "MCP 服务已移除（claude mcp，forge）"),
         registry::Outcome::Skipped {
             reason,
             manual_command,
