@@ -22,10 +22,11 @@ use gpui_kit::component::tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree}
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
-    Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, point, px, rgb, size,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
+    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Path, PathBuilder, Pixels, Point, Render, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, point, px,
+    rgb, size,
 };
 
 use crate::common::graph::{DagTask, layer, lifted_endpoint, stagger};
@@ -624,6 +625,20 @@ impl TreeRailState {
     #[must_use]
     pub fn width(&self) -> f32 {
         self.rail_width
+    }
+
+    /// 左树搜索框持焦；折叠态尚未建搜索框时无落点。
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        if let Some(input) = &self.search_input {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    #[must_use]
+    pub fn search_focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        self.search_input
+            .as_ref()
+            .map(|input| input.read(cx).focus_handle(cx))
     }
 
     pub fn set_filter(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {

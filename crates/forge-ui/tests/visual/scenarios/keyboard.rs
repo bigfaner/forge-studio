@@ -3,7 +3,8 @@
 //! 任意页打开并聚焦输入、键入过滤、回车直达；⌘B / ⌘⇧B 切换左树与右栏零竖条收起/展开；
 //! 技能 / 专家列表持焦点时 ↑ / ↓ 移动焦点并滚入视口、Enter 打开，搜索框内的方向键归输入框；
 //! 项目导航左树 ↑ / ↓ 高亮跟随并滚入视口、Enter 展开分支或打开叶子、↑ 回到上一项；
-//! 技能 / 专家编辑器内 ⌘S 落盘并弹保存 toast，含搜索框的各页 ⌘F 聚焦本页搜索框。
+//! 技能 / 专家编辑器内 ⌘S 落盘并弹保存 toast，含搜索框的各页 ⌘F 聚焦本页搜索框；
+//! 项目页 ⌘F 聚焦左树搜索框，框内方向键不移树，点回树后 ↑ / ↓ 照常。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -639,6 +640,22 @@ fn expect_highlight(expected: &'static str, key: TreeRowKey) -> Expect {
     })
 }
 
+fn expect_tree_search_focused() -> Expect {
+    Box::new(|studio: &Studio, window: &Window, cx: &App| {
+        let rail = studio.rail().expect("左树在场");
+        let search = window.find(ElementId::from("tree-search-input"));
+        assert!(search.visible(), "左树搜索框应在场");
+        let expected = rail.read(cx).search_focus_handle(cx).expect("左树搜索框已建");
+        assert_eq!(window.focused(cx), Some(expected), "项目页 ⌘F 后左树搜索框持有焦点");
+    })
+}
+
+fn expect_tree_selection(key: Option<TreeRowKey>) -> Expect {
+    Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+        assert_eq!(studio.rail().expect("左树在场").read(cx).selected(), key.as_ref());
+    })
+}
+
 fn expect_spec_opened() -> Expect {
     Box::new(|studio: &Studio, _: &Window, _: &App| {
         match studio.nav_stack().last() {
@@ -876,6 +893,64 @@ fn save_and_find_scenario() -> Scenario {
     scenario("keyboard-save-and-find", steps)
 }
 
+fn tree_search_find_scenario() -> Scenario {
+    let mut steps = vec![
+        fixture_act("左树 ⌘F 夹具", &[], build_tree_fixture),
+        Step::Act {
+            describe: "壳层左树重读内核",
+            action: Box::new(|studio, _, cx| studio.update(cx, Studio::reload_tree)),
+        },
+    ];
+    steps.push(settle_when("总览页在场且左树 roadmap 行出现", |studio, window, _| {
+        studio.current_page() == PageId::Overview
+            && window.try_find(ElementId::from("tree-rm-kb-rm")).is_some()
+    }));
+    steps.extend([
+        press_secondary(Action::Find),
+        Step::ExpectState(expect_tree_search_focused()),
+        Step::Snapshot("find-focuses-tree-search"),
+        Step::Keystrokes { text: "down" },
+        Step::ExpectState(expect_tree_search_focused()),
+        Step::ExpectState(expect_tree_selection(Some(TreeRowKey::Overview))),
+        click("点击 roadmap 行使左树持焦点", id("tree-rm-kb-rm")),
+        Step::ExpectState(expect_highlight("tree-rm-kb-rm", TreeRowKey::Roadmap("kb-rm".to_owned()))),
+    ]);
+    steps.push(settle_when("roadmap 页已打开", |studio, _, _| {
+        studio.current_page() == PageId::RoadmapXray
+    }));
+    steps.extend([
+        press_secondary(Action::Find),
+        Step::ExpectState(expect_tree_search_focused()),
+        Step::Snapshot("find-focuses-tree-search-roadmap"),
+        click("点击 roadmap 行回到树", id("tree-rm-kb-rm")),
+        Step::Keystrokes { text: "enter" },
+        settle_when("Enter 展开 roadmap 分支", |_, window, _| {
+            window.try_find(ElementId::from("tree-ms-kb-rm-1")).is_some()
+        }),
+        Step::Keystrokes { text: "down" },
+        settle_highlight_in_view(),
+        Step::Keystrokes { text: "enter" },
+        settle_when("Enter 展开里程碑分支", |_, window, _| {
+            window.try_find(ElementId::from("tree-spec-kb-spec")).is_some()
+        }),
+        Step::Keystrokes { text: "down" },
+        settle_highlight_in_view(),
+        Step::ExpectState(expect_highlight(
+            "tree-spec-kb-spec",
+            TreeRowKey::Spec {
+                slug: "kb-spec".to_owned(),
+                standalone: false,
+            },
+        )),
+        Step::Keystrokes { text: "enter" },
+        Step::ExpectState(expect_spec_opened()),
+        press_secondary(Action::Find),
+        Step::ExpectState(expect_tree_search_focused()),
+        Step::Snapshot("find-focuses-tree-search-spec"),
+    ]);
+    scenario("find-focuses-tree-search", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         nav_history_scenario(),
@@ -885,5 +960,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         experts_list_scenario(),
         tree_navigation_scenario(),
         save_and_find_scenario(),
+        tree_search_find_scenario(),
     ]
 }

@@ -471,6 +471,12 @@ fn focus_ledger_search(view: AnyView, window: &mut Window, cx: &mut App) {
     );
 }
 
+fn focus_tree_rail_search(view: AnyView, window: &mut Window, cx: &mut App) {
+    if let Ok(rail) = view.downcast::<TreeRailState>() {
+        rail.update(cx, |rail, cx| rail.focus_search(window, cx));
+    }
+}
+
 type FocusSearchFn = fn(AnyView, &mut Window, &mut App);
 
 /// 一条浏览历史 = 用户当时看到的整页：页面、面包屑归属链与页内选中。
@@ -1234,14 +1240,22 @@ impl Studio {
         if window.has_active_dialog(cx) {
             return;
         }
-        let focus_search: FocusSearchFn = match self.current_page() {
-            PageId::Skills => focus_skills_search,
-            PageId::Experts => focus_experts_search,
-            PageId::Integration => focus_integration_search,
-            PageId::Ledger => focus_ledger_search,
-            _ => return,
+        let project_page = matches!(
+            self.current_page(),
+            PageId::Overview | PageId::RoadmapXray | PageId::SpecDetail
+        );
+        let (view, focus_search): (Option<AnyView>, FocusSearchFn) = if project_page {
+            (self.rail().map(Entity::into), focus_tree_rail_search)
+        } else {
+            let focus_search = match self.current_page() {
+                PageId::Skills => focus_skills_search,
+                PageId::Experts => focus_experts_search,
+                PageId::Integration => focus_integration_search,
+                PageId::Ledger => focus_ledger_search,
+                _ => return,
+            };
+            (self.page_view(self.current_page()), focus_search)
         };
-        let view = self.page_view(self.current_page());
         if let Some(view) = view {
             focus_search(view, window, cx);
         }
@@ -5484,6 +5498,58 @@ mod tests {
             cx,
             crate::pages::project::ledger::LedgerPage::search_focus_handle,
         );
+    }
+
+    #[gpui_kit::test]
+    fn secondary_f_focuses_tree_search_on_project_pages(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, studio) = open_studio_with_history(cx);
+        let find_key = secondary_keystroke_source(shortcuts::Action::Find);
+        studio.update(cx, |studio, cx| {
+            studio.jump_for_toast("kb-find", PageId::Overview, cx);
+        });
+        let pages = [
+            (PageId::Overview, None),
+            (
+                PageId::RoadmapXray,
+                Some(NavTarget::Roadmap {
+                    slug: "kb-rm".to_owned(),
+                }),
+            ),
+            (
+                PageId::SpecDetail,
+                Some(NavTarget::SpecDetail {
+                    slug: "kb-spec".to_owned(),
+                    view: SpecView::AcLink,
+                }),
+            ),
+        ];
+        for (page, target) in pages {
+            studio.update(cx, |studio, cx| {
+                match target {
+                    Some(target) => studio.navigate(target, None),
+                    None => studio.open_page(page),
+                }
+                cx.notify();
+            });
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .expect("项目页渲染");
+            let rail = studio
+                .read_with(cx, |studio, _| studio.rail())
+                .expect("项目页左树在场");
+            cx.update_window(window.into(), |_, window, cx| {
+                let key = Keystroke::parse_with_os(&find_key, cx.platform_info().os)
+                    .unwrap_or_else(|_| panic!("按键 {find_key} 应是合法 keystroke"));
+                window.dispatch_keystroke(key, cx);
+                window.render_frame(cx);
+            })
+            .expect("⌘F 分发");
+            let expected = rail.read_with(cx, TreeRailState::search_focus_handle);
+            let focused = cx
+                .update_window(window.into(), |_, window, cx| window.focused(cx))
+                .expect("读焦点");
+            assert_eq!(focused, expected, "{page:?} 页 ⌘F 后左树搜索框持有焦点");
+        }
     }
 
     #[gpui_kit::test]
