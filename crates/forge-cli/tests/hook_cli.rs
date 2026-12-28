@@ -313,10 +313,22 @@ fn unreadable_database_fails_open_with_exit_zero_and_stderr_diagnosis() {
     );
 }
 
+struct FixedClock(chrono::DateTime<chrono::Utc>);
+
+impl forge_infra::ports::Clock for FixedClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.0
+    }
+}
+
 #[test]
 fn stop_with_empty_chain_head_allows_and_writes_diagnostic_to_stderr() {
     let home = make_home();
-    let clock = forge_infra::ports::SystemClock;
+    let clock = FixedClock(
+        chrono::DateTime::parse_from_rfc3339("2026-12-28T10:00:00Z")
+            .expect("固定时间戳合法")
+            .with_timezone(&chrono::Utc),
+    );
     let shared = forge_compose::open_forge_db(&home.forge_root(), &clock).expect("开库失败");
     let project_key = "test-project-empty-head";
     let old_slug = "done-slug";
