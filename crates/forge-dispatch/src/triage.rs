@@ -1531,11 +1531,10 @@ mod tests {
             slug,
             session_id: session,
         };
-        assert!(
-            pending_of(&conn, &at_boundary, "proj", &task.task_id)
-                .expect("pending_of")
-                .is_some()
-        );
+        let pending = pending_of(&conn, &at_boundary, "proj", &task.task_id)
+            .expect("pending_of")
+            .expect("boundary must remain pending");
+        assert_eq!(pending.requested_session.as_deref(), Some(session));
         let receipt = crate::claim::claim_step(&mut conn, &at_boundary, &input).expect("boundary");
         assert!(matches!(receipt, ClaimReceipt::TriageInProgress { .. }));
 

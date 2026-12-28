@@ -172,10 +172,7 @@ impl CodexHarness {
         std::fs::create_dir_all(&forge_home).expect("创建 forge_home");
         std::fs::create_dir_all(&project_root).expect("创建 project_root");
         std::fs::create_dir_all(&other_project).expect("创建 other_project");
-        let now = DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z")
-            .expect("固定时间")
-            .with_timezone(&Utc);
-        let clock = Arc::new(FixedClock(now));
+        let clock = Arc::new(FixedClock(Utc::now()));
         let conn = forge_compose::open_forge_db(&forge_home, clock.as_ref()).expect("开库");
         let expert_probe: Arc<dyn ExpertProbe> = Arc::new(SetExpertProbe::with(experts));
         let clock_trait: Arc<dyn Clock> = Arc::<FixedClock>::clone(&clock);
