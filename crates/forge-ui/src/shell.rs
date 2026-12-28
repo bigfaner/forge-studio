@@ -1,7 +1,7 @@
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use gpui_kit::base::TestTextExt as _;
@@ -25,11 +25,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Action, Anchor, AnyElement, AnyView, App, AppContext as _, Axis, Context, DragMoveEvent,
-    ElementId, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyBindingContextPredicate, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
+    Action, Anchor, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Axis, Context,
+    DragMoveEvent, ElementId, Entity, FocusHandle, Focusable as _, FontWeight, Global,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate, KeystrokeEvent,
+    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 
 use crate::catalog;
@@ -76,6 +77,140 @@ gpui_kit::actions!(
         Save
     ]
 );
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EscapeLayer {
+    Dialog,
+    Popover,
+    Input,
+    Edit,
+    Filter,
+    RightDrawer,
+}
+
+/// Esc 仲裁顺序：单次按键只退最靠前的可退层。
+pub const ESCAPE_LAYERS: [EscapeLayer; 6] = [
+    EscapeLayer::Dialog,
+    EscapeLayer::Popover,
+    EscapeLayer::Input,
+    EscapeLayer::Edit,
+    EscapeLayer::Filter,
+    EscapeLayer::RightDrawer,
+];
+
+/// 页面/组件向壳登记的「本层可退」出口：`active` 报告本层是否有可退之物，`exit` 执行退出。
+type EscapeAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub struct EscapeExit {
+    active: Rc<dyn Fn(&App) -> bool>,
+    exit: EscapeAction,
+}
+
+impl std::fmt::Debug for EscapeExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EscapeExit")
+    }
+}
+
+impl EscapeExit {
+    pub fn new(
+        active: impl Fn(&App) -> bool + 'static,
+        exit: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            active: Rc::new(active),
+            exit: Rc::new(exit),
+        }
+    }
+}
+
+/// 登记凭证：持有期间出口在场，丢弃即注销。
+#[derive(Debug)]
+pub struct EscapeExitGuard(Rc<()>);
+
+#[derive(Default)]
+pub struct EscapeExits {
+    exits: Vec<(EscapeLayer, Weak<()>, EscapeExit)>,
+}
+
+impl Global for EscapeExits {}
+
+impl std::fmt::Debug for EscapeExits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EscapeExits")
+            .field("len", &self.exits.len())
+            .finish()
+    }
+}
+
+impl EscapeExits {
+    pub fn register(layer: EscapeLayer, cx: &mut App, exit: EscapeExit) -> EscapeExitGuard {
+        let guard = EscapeExitGuard(Rc::new(()));
+        cx.default_global::<Self>()
+            .exits
+            .push((layer, Rc::downgrade(&guard.0), exit));
+        guard
+    }
+
+    fn prune(cx: &mut App) {
+        cx.default_global::<Self>()
+            .exits
+            .retain(|(_, token, _)| token.strong_count() > 0);
+    }
+
+    fn has_active(layer: EscapeLayer, cx: &mut App) -> bool {
+        let exits = Self::live(layer, cx);
+        exits.iter().any(|exit| (exit.active)(cx))
+    }
+
+    fn fire(layer: EscapeLayer, window: &mut Window, cx: &mut App) -> bool {
+        let exits = Self::live(layer, cx);
+        let Some(exit) = exits.into_iter().find(|exit| (exit.active)(cx)) else {
+            return false;
+        };
+        (exit.exit)(window, cx);
+        true
+    }
+
+    fn live(layer: EscapeLayer, cx: &mut App) -> Vec<EscapeExit> {
+        Self::prune(cx);
+        cx.default_global::<Self>()
+            .exits
+            .iter()
+            .filter(|(registered, _, _)| *registered == layer)
+            .map(|(_, _, exit)| EscapeExit {
+                active: Rc::clone(&exit.active),
+                exit: Rc::clone(&exit.exit),
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EscapeVerdict {
+    Exited(EscapeLayer),
+    Delegated,
+    Idle,
+}
+
+/// 退层动作延后到按键分发结束后执行：分发进行中改焦点/弹窗会破坏当前分发树。
+fn defer_escape_exit(layer: EscapeLayer, studio: &Entity<Studio>, window: &Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let studio = studio.clone();
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            run_escape_exit(layer, &studio, window, cx);
+        });
+    });
+}
+
+/// 登记出口先于壳内建动作；出口的探针可读壳实体，故不能在壳的 update 内触发。
+fn run_escape_exit(layer: EscapeLayer, studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
+    if EscapeExits::fire(layer, window, cx) {
+        return;
+    }
+    studio.update(cx, |studio, cx| studio.exit_escape_layer(layer, window, cx));
+}
 
 /// 技能 / 专家编辑器子树的键位上下文：`secondary-s` 只在此注册，编辑器不在场时按键无落点。
 pub const EDITOR_KEY_CONTEXT: &str = "CapabilityEditor";
@@ -458,6 +593,9 @@ pub struct Studio {
     palette_dialog: Option<DialogId>,
     focus_handle: OnceCell<FocusHandle>,
     focus_restore: OnceCell<Subscription>,
+    escape_window: OnceCell<AnyWindowHandle>,
+    escape_arbiter: OnceCell<Subscription>,
+    escape_edit_exit: OnceCell<EscapeExitGuard>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -593,6 +731,9 @@ impl Studio {
             palette_dialog: None,
             focus_handle: OnceCell::new(),
             focus_restore: OnceCell::new(),
+            escape_window: OnceCell::new(),
+            escape_arbiter: OnceCell::new(),
+            escape_edit_exit: OnceCell::new(),
         };
         let key_bindings = studio_key_bindings(cx);
         cx.bind_keys(key_bindings);
@@ -1104,6 +1245,138 @@ impl Studio {
         if let Some(view) = view {
             focus_search(view, window, cx);
         }
+    }
+
+    fn escape_interceptor(
+        studio: WeakEntity<Self>,
+    ) -> impl FnMut(&KeystrokeEvent, &mut Window, &mut App) + 'static {
+        move |event, window, cx| {
+            if event.keystroke.key != "escape"
+                || event.keystroke.modifiers.number_of_modifiers() != 0
+            {
+                return;
+            }
+            let Some(studio) = studio.upgrade() else {
+                return;
+            };
+            let owns_window = studio
+                .read(cx)
+                .escape_window
+                .get()
+                .is_some_and(|handle| *handle == window.window_handle());
+            if !owns_window {
+                return;
+            }
+            let (shell_focus, right_drawer_open) = studio.read(cx).escape_facts();
+            let verdict =
+                Self::arbitrate_escape(shell_focus.as_ref(), right_drawer_open, window, cx);
+            if let EscapeVerdict::Exited(layer) = verdict {
+                cx.stop_propagation();
+                defer_escape_exit(layer, &studio, window, cx);
+            }
+        }
+    }
+
+    fn escape_facts(&self) -> (Option<FocusHandle>, bool) {
+        (
+            self.focus_handle.get().cloned(),
+            !self.right_drawer_collapsed,
+        )
+    }
+
+    fn arbitrate_escape(
+        shell_focus: Option<&FocusHandle>,
+        right_drawer_open: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> EscapeVerdict {
+        for layer in ESCAPE_LAYERS {
+            if EscapeExits::has_active(layer, cx) {
+                return EscapeVerdict::Exited(layer);
+            }
+            let verdict = match layer {
+                EscapeLayer::Dialog => {
+                    if crate::common::dialog_stack::has_back(cx) && window.has_active_dialog(cx) {
+                        EscapeVerdict::Exited(layer)
+                    } else if window.has_active_dialog(cx) {
+                        EscapeVerdict::Delegated
+                    } else {
+                        EscapeVerdict::Idle
+                    }
+                }
+                EscapeLayer::Popover => {
+                    if gpui_kit::component::GlobalState::is_in_deferred_context(cx) {
+                        EscapeVerdict::Delegated
+                    } else {
+                        EscapeVerdict::Idle
+                    }
+                }
+                EscapeLayer::Input => {
+                    let focused = window.focused(cx);
+                    match focused {
+                        Some(focus) if shell_focus != Some(&focus) => EscapeVerdict::Exited(layer),
+                        _ => EscapeVerdict::Idle,
+                    }
+                }
+                EscapeLayer::RightDrawer => {
+                    if right_drawer_open {
+                        EscapeVerdict::Exited(layer)
+                    } else {
+                        EscapeVerdict::Idle
+                    }
+                }
+                EscapeLayer::Edit | EscapeLayer::Filter => EscapeVerdict::Idle,
+            };
+            if verdict != EscapeVerdict::Idle {
+                return verdict;
+            }
+        }
+        EscapeVerdict::Idle
+    }
+
+    fn exit_escape_layer(
+        &mut self,
+        layer: EscapeLayer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match layer {
+            EscapeLayer::Dialog => {
+                crate::common::dialog_stack::try_pop(window, cx);
+            }
+            EscapeLayer::Input => window.blur(cx),
+            EscapeLayer::RightDrawer => self.toggle_right_drawer(cx),
+            EscapeLayer::Popover | EscapeLayer::Edit | EscapeLayer::Filter => {}
+        }
+    }
+
+    fn register_capability_edit_exit(cx: &mut Context<Self>) -> EscapeExitGuard {
+        let studio = cx.entity().downgrade();
+        let probe = studio.clone();
+        EscapeExits::register(
+            EscapeLayer::Edit,
+            cx,
+            EscapeExit::new(
+                move |cx| {
+                    probe
+                        .upgrade()
+                        .is_some_and(|studio| studio.read(cx).is_edit_dirty(cx))
+                },
+                move |window, cx| {
+                    if let Some(studio) = studio.upgrade() {
+                        studio.update(cx, |studio, cx| studio.exit_dirty_edit(window, cx));
+                    }
+                },
+            ),
+        )
+    }
+
+    fn is_edit_dirty(&self, cx: &App) -> bool {
+        self.has_unsaved_capability_edit(cx)
+    }
+
+    fn exit_dirty_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_unsaved_guard(window, cx, Box::new(|_, _| {}));
     }
 
     /// 持焦元素随页面切换或编辑器退出被卸载后，焦点落到最近的存活祖先，
@@ -2819,6 +3092,12 @@ impl Render for Studio {
                 Self::restore_focus_after_focus_lost(window, cx);
             })
         });
+        self.escape_window.get_or_init(|| window.window_handle());
+        self.escape_edit_exit
+            .get_or_init(|| Self::register_capability_edit_exit(cx));
+        let studio = cx.entity().downgrade();
+        self.escape_arbiter
+            .get_or_init(|| cx.intercept_keystrokes(Self::escape_interceptor(studio)));
         if window.focused(cx).is_none() {
             window.focus(&focus_handle, cx);
         }
@@ -2956,6 +3235,9 @@ mod tests {
             palette_dialog: None,
             focus_handle: OnceCell::new(),
             focus_restore: OnceCell::new(),
+            escape_window: OnceCell::new(),
+            escape_arbiter: OnceCell::new(),
+            escape_edit_exit: OnceCell::new(),
         }
     }
 
@@ -4872,6 +5154,175 @@ mod tests {
             .filter(gpui_kit::base::test_support::TextSnapshot::visible)
             .map(|text| text.text().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn escape_layers_follow_the_spec_order() {
+        assert_eq!(
+            ESCAPE_LAYERS,
+            [
+                EscapeLayer::Dialog,
+                EscapeLayer::Popover,
+                EscapeLayer::Input,
+                EscapeLayer::Edit,
+                EscapeLayer::Filter,
+                EscapeLayer::RightDrawer,
+            ]
+        );
+    }
+
+    fn register_exit(
+        studio: &Entity<Studio>,
+        cx: &mut gpui_kit::TestAppContext,
+        layer: EscapeLayer,
+        label: &'static str,
+        fired: &Rc<RefCell<Vec<&'static str>>>,
+    ) -> EscapeExitGuard {
+        let fired = Rc::clone(fired);
+        let pending = Rc::new(std::cell::Cell::new(true));
+        let armed = Rc::clone(&pending);
+        studio.update(cx, |_, cx| {
+            EscapeExits::register(
+                layer,
+                cx,
+                EscapeExit::new(
+                    move |_| armed.get(),
+                    move |_, _| {
+                        pending.set(false);
+                        fired.borrow_mut().push(label);
+                    },
+                ),
+            )
+        })
+    }
+
+    #[gpui_kit::test]
+    fn escape_peels_registered_layers_one_per_press_then_collapses_drawer(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, studio) = open_studio_with_history(cx);
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let _filter = register_exit(&studio, cx, EscapeLayer::Filter, "filter", &fired);
+        let edit = register_exit(&studio, cx, EscapeLayer::Edit, "edit", &fired);
+
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        assert_eq!(*fired.borrow(), ["edit"], "单次只退最靠前的 Edit 层");
+        studio.read_with(cx, |studio, _| assert!(!studio.right_drawer_collapsed()));
+
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        assert_eq!(*fired.borrow(), ["edit", "filter"], "再按退 Filter 层");
+        studio.read_with(cx, |studio, _| assert!(!studio.right_drawer_collapsed()));
+
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        assert_eq!(
+            *fired.borrow(),
+            ["edit", "filter"],
+            "登记层已空，不重复触发"
+        );
+        studio.read_with(cx, |studio, _| assert!(studio.right_drawer_collapsed()));
+
+        drop(edit);
+        studio.update(cx, Studio::toggle_right_drawer);
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        assert_eq!(
+            *fired.borrow(),
+            ["edit", "filter"],
+            "凭证丢弃即注销，Edit 层不再拦键"
+        );
+        studio.read_with(cx, |studio, _| assert!(studio.right_drawer_collapsed()));
+    }
+
+    #[gpui_kit::test]
+    fn escape_blurs_focused_element_before_lower_layers(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, studio) = open_studio_with_history(cx);
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let _filter = register_exit(&studio, cx, EscapeLayer::Filter, "filter", &fired);
+        let input = cx.update(|cx| cx.focus_handle());
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.focus(&input, cx);
+            assert_eq!(window.focused(cx), Some(input.clone()));
+        })
+        .expect("聚焦输入位");
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            assert_ne!(window.focused(cx), Some(input.clone()), "Esc 先失焦");
+        })
+        .expect("失焦");
+        assert!(fired.borrow().is_empty(), "失焦那一按不穿透到 Filter 层");
+
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        assert_eq!(*fired.borrow(), ["filter"]);
+    }
+
+    #[gpui_kit::test]
+    fn escape_pops_dialog_back_stack_then_closes_before_lower_layers(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, studio) = open_studio_with_history(cx);
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let _filter = register_exit(&studio, cx, EscapeLayer::Filter, "filter", &fired);
+        let reopened = Rc::new(std::cell::Cell::new(0_u32));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            crate::common::dialog_stack::clear_in(cx);
+            window.open_dialog(cx, |dialog, _, _| dialog.title("来源弹窗").child(div()));
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+        })
+        .expect("打开来源弹窗");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.close_dialog(cx);
+            let hit = Rc::clone(&reopened);
+            crate::common::dialog_stack::push_frame(cx, move |window, cx| {
+                hit.set(hit.get() + 1);
+                window.open_dialog(cx, |dialog, _, _| dialog.title("来源弹窗").child(div()));
+            });
+            window.open_dialog(cx, |dialog, _, _| dialog.title("目标弹窗").child(div()));
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+        })
+        .expect("压栈打开目标弹窗");
+
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        assert_eq!(reopened.get(), 1, "有返回栈时 Esc 退回来源弹窗而非关闭");
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(window.has_active_dialog(cx), "来源弹窗在场");
+            assert!(!crate::common::dialog_stack::has_back(cx));
+        })
+        .expect("退回来源弹窗");
+        assert!(fired.borrow().is_empty(), "弹窗层在场时不穿透到 Filter 层");
+
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(!window.has_active_dialog(cx), "无返回栈时 Esc 关闭顶层弹窗");
+        })
+        .expect("关闭弹窗");
+        assert_eq!(reopened.get(), 1);
+        assert!(
+            fired.borrow().is_empty(),
+            "关闭弹窗那一按不穿透到 Filter 层"
+        );
+
+        press_in_window(window, "escape", cx);
+        cx.run_until_parked();
+        if fired.borrow().is_empty() {
+            press_in_window(window, "escape", cx);
+            cx.run_until_parked();
+        }
+        assert_eq!(*fired.borrow(), ["filter"], "弹窗层清空后才轮到 Filter 层");
     }
 
     #[gpui_kit::test]
