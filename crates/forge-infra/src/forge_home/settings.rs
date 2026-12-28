@@ -36,12 +36,20 @@ pub fn store(forge_home: &Path, settings: &StudioSettings) -> io::Result<()> {
     write_atomic(&forge_home.join(FILE_NAME), text.as_bytes())
 }
 
-fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+pub(super) fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    let existing_perms = fs::metadata(path).ok().map(|meta| meta.permissions());
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let result = fs::write(&tmp, content).and_then(|()| fs::rename(&tmp, path));
+    let result = fs::write(&tmp, content)
+        .and_then(|()| {
+            if let Some(perms) = existing_perms {
+                fs::set_permissions(&tmp, perms)?;
+            }
+            Ok(())
+        })
+        .and_then(|()| fs::rename(&tmp, path));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }

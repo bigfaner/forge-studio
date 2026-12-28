@@ -47,7 +47,7 @@ pub fn enable(probe: &impl EnvProbe, forge_home: &Path) -> Result<(), ZshrcError
     }
     next.push_str(&path_line(forge_home));
     next.push('\n');
-    file.overwrite(next)
+    file.overwrite(&next)
 }
 
 pub fn disable(probe: &impl EnvProbe) -> Result<(), ZshrcError> {
@@ -63,7 +63,7 @@ pub fn disable(probe: &impl EnvProbe) -> Result<(), ZshrcError> {
         }
     }
     if removed {
-        file.overwrite(remaining)
+        file.overwrite(&remaining)
     } else {
         Ok(())
     }
@@ -90,8 +90,8 @@ impl Zshrc {
         Ok(content)
     }
 
-    fn overwrite(&self, content: String) -> Result<(), ZshrcError> {
-        fs::write(&self.path, content).map_err(ZshrcError::Io)
+    fn overwrite(&self, content: &str) -> Result<(), ZshrcError> {
+        super::settings::write_atomic(&self.path, content.as_bytes()).map_err(ZshrcError::Io)
     }
 }
 
