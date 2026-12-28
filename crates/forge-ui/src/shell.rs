@@ -625,6 +625,7 @@ pub struct Studio {
     /// 里程碑页回填的面包屑标签（里程碑 id → `M{seq} · 标题`）。
     milestone_crumb_labels: HashMap<String, String>,
     views: HashMap<PageId, AnyView>,
+    header_actions: HashMap<PageId, crate::pages::HeaderActionsRenderer>,
     nav_collapsed: bool,
     left_tree_collapsed: bool,
     right_drawer_collapsed: bool,
@@ -766,6 +767,7 @@ impl Studio {
             nav_stack: Vec::new(),
             milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
+            header_actions: HashMap::new(),
             nav_collapsed: true,
             left_tree_collapsed: false,
             right_drawer_collapsed: false,
@@ -1135,6 +1137,7 @@ impl Studio {
     fn select_project_default(&mut self, project_key: &str, cx: &mut Context<Self>) {
         self.reset_project_tree(project_key, cx);
         self.views.clear();
+        self.header_actions.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
         self.milestone_crumb_labels.clear();
@@ -1170,6 +1173,7 @@ impl Studio {
     pub fn jump_for_toast(&mut self, project_key: &str, page: PageId, cx: &mut Context<Self>) {
         self.reset_project_tree(project_key, cx);
         self.views.clear();
+        self.header_actions.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
         self.milestone_crumb_labels.clear();
@@ -1777,6 +1781,7 @@ impl Studio {
         };
         if seed.is_some() {
             self.views.remove(&page);
+            self.header_actions.remove(&page);
             self.subscriptions.remove(&page);
         }
         if let Some(view) = self.views.get(&page) {
@@ -1790,6 +1795,11 @@ impl Studio {
         let mut seed = seed.unwrap_or_else(|| self.current_seed(None, None));
         seed.rail = self.rail.as_ref().map(Entity::downgrade);
         let mount = (entry.build)(window, cx, &seed);
+        if let Some(renderer) = mount.header_actions {
+            self.header_actions.insert(page, renderer);
+        } else {
+            self.header_actions.remove(&page);
+        }
         self.subscriptions
             .insert(page, [mount.nav_events, mount.shell_status]);
         self.views.insert(page, mount.view.clone());
@@ -3065,69 +3075,9 @@ impl Studio {
     }
 
     fn render_agent_subnav_actions(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        match self.current {
-            PageId::Skills => {
-                let page = self
-                    .views
-                    .get(&PageId::Skills)?
-                    .clone()
-                    .downcast::<crate::skills_page::SkillsPage>()
-                    .ok()?;
-                let can_start = page.read(cx).can_start_action();
-                let page_import = page.downgrade();
-                let page_new = page.downgrade();
-                Some(widgets::capability_header_actions(
-                    widgets::CapabilityHeaderActionsSpec {
-                        import_id: "skill-import",
-                        new_id: "skill-new",
-                        new_label: "＋ 新建技能",
-                        busy: !can_start,
-                        editing: false,
-                    },
-                    move |_, window, cx| {
-                        let _ = page_import.upgrade().map(|page| {
-                            page.update(cx, |page, cx| page.open_import(window, cx));
-                        });
-                    },
-                    move |_, window, cx| {
-                        let _ = page_new.upgrade().map(|page| {
-                            page.update(cx, |page, cx| page.begin_new(window, cx));
-                        });
-                    },
-                ))
-            }
-            PageId::Experts => {
-                let page = self
-                    .views
-                    .get(&PageId::Experts)?
-                    .clone()
-                    .downcast::<crate::experts_page::ExpertsPage>()
-                    .ok()?;
-                let can_start = page.read(cx).can_start_action();
-                let page_import = page.downgrade();
-                let page_new = page.downgrade();
-                Some(widgets::capability_header_actions(
-                    widgets::CapabilityHeaderActionsSpec {
-                        import_id: "expert-import",
-                        new_id: "expert-new",
-                        new_label: "＋ 新建专家",
-                        busy: !can_start,
-                        editing: false,
-                    },
-                    move |_, window, cx| {
-                        let _ = page_import.upgrade().map(|page| {
-                            page.update(cx, |page, cx| page.open_import(window, cx));
-                        });
-                    },
-                    move |_, window, cx| {
-                        let _ = page_new.upgrade().map(|page| {
-                            page.update(cx, |page, cx| page.begin_new(window, cx));
-                        });
-                    },
-                ))
-            }
-            _ => None,
-        }
+        self.header_actions
+            .get(&self.current)
+            .and_then(|render| render(cx))
     }
 }
 
@@ -3255,6 +3205,7 @@ mod tests {
             nav_stack: Vec::new(),
             milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
+            header_actions: HashMap::new(),
             nav_collapsed: false,
             left_tree_collapsed: false,
             right_drawer_collapsed: false,
@@ -4149,48 +4100,29 @@ mod tests {
         .expect("列表按键分发");
     }
 
-    fn skills_visible(
-        studio: &Entity<Studio>,
+    fn visible_cards(
+        window: gpui_kit::WindowHandle<Studio>,
         cx: &mut gpui_kit::TestAppContext,
     ) -> (usize, Option<usize>) {
-        let page = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
-            .expect("技能页已挂载")
-            .downcast::<crate::skills_page::SkillsPage>()
-            .expect("技能页类型匹配");
-        page.read_with(cx, |page, _| {
-            let entries = page.scan_entries();
-            let visible = page.state().visible(&entries);
-            (
-                visible.len(),
-                page.state()
-                    .selected
-                    .as_ref()
-                    .and_then(|name| visible.iter().position(|entry| &entry.name == name)),
-            )
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let mut count = 0;
+            let mut selected = None;
+            while window.try_find(card_id(count)).is_some() {
+                if selected.is_none()
+                    && window
+                        .try_find(ElementId::from(SharedString::from(format!(
+                            "entry-card-active-{count}"
+                        ))))
+                        .is_some()
+                {
+                    selected = Some(count);
+                }
+                count += 1;
+            }
+            (count, selected)
         })
-    }
-
-    fn experts_visible(
-        studio: &Entity<Studio>,
-        cx: &mut gpui_kit::TestAppContext,
-    ) -> (usize, Option<usize>) {
-        let page = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
-            .expect("专家页已挂载")
-            .downcast::<crate::experts_page::ExpertsPage>()
-            .expect("专家页类型匹配");
-        page.read_with(cx, |page, _| {
-            let entries = page.scan_entries();
-            let visible = page.state().visible(&entries);
-            (
-                visible.len(),
-                page.state()
-                    .selected
-                    .as_ref()
-                    .and_then(|name| visible.iter().position(|entry| &entry.name == name)),
-            )
-        })
+        .expect("读取列表可见条目")
     }
 
     fn click_card(
@@ -4241,23 +4173,23 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
             .expect("扫描回流后渲染");
-        let (count, _) = skills_visible(&studio, cx);
+        let (count, _) = visible_cards(window, cx);
         assert!(count >= 4, "断言需可回绕列表，实际 {count} 项");
         let last = count - 1;
 
         click_card(window, 0, cx);
-        assert_eq!(skills_visible(&studio, cx).1, Some(0));
+        assert_eq!(visible_cards(window, cx).1, Some(0));
         press_list_key(window, "down", cx);
-        assert_eq!(skills_visible(&studio, cx).1, Some(1));
+        assert_eq!(visible_cards(window, cx).1, Some(1));
         expect_card_inside_list(window, "skill-list", 1, cx);
         press_list_key(window, "up", cx);
-        assert_eq!(skills_visible(&studio, cx).1, Some(0));
+        assert_eq!(visible_cards(window, cx).1, Some(0));
         press_list_key(window, "up", cx);
-        assert_eq!(skills_visible(&studio, cx).1, Some(last), "端点回绕");
+        assert_eq!(visible_cards(window, cx).1, Some(last), "端点回绕");
         expect_card_inside_list(window, "skill-list", last, cx);
         press_list_key(window, "enter", cx);
         assert_eq!(
-            skills_visible(&studio, cx).1,
+            visible_cards(window, cx).1,
             Some(last),
             "回车打开当前焦点项"
         );
@@ -4270,7 +4202,7 @@ mod tests {
         .expect("聚焦搜索框");
         press_list_key(window, "down", cx);
         assert_eq!(
-            skills_visible(&studio, cx).1,
+            visible_cards(window, cx).1,
             Some(last),
             "搜索框内的方向键归输入框，不移动列表焦点"
         );
@@ -4286,13 +4218,13 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
             .expect("扫描回流后渲染");
-        let (count, _) = experts_visible(&studio, cx);
+        let (count, _) = visible_cards(window, cx);
         assert!(count >= 2, "断言需至少两项，实际 {count} 项");
 
         click_card(window, 0, cx);
-        assert_eq!(experts_visible(&studio, cx).1, Some(0));
+        assert_eq!(visible_cards(window, cx).1, Some(0));
         press_list_key(window, "down", cx);
-        assert_eq!(experts_visible(&studio, cx).1, Some(1));
+        assert_eq!(visible_cards(window, cx).1, Some(1));
         expect_card_inside_list(window, "expert-list", 1, cx);
     }
 
@@ -4854,14 +4786,9 @@ mod tests {
         })
         .expect("技能页分段栏应渲染导入与新建按钮");
 
-        // 无改动时切分段直接退出编辑态并切换成功
-        let skills_view = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
-            .expect("技能页已挂载")
-            .downcast::<crate::skills_page::SkillsPage>()
-            .expect("类型匹配");
         cx.update_window(window.into(), |_, window, cx| {
-            skills_view.update(cx, |page, cx| page.begin_new(window, cx));
+            window.click(ElementId::from("skill-new"), cx);
+            window.render_frame(cx);
             studio.update(cx, |studio, cx| {
                 studio.guarded_open_page(PageId::Experts, window, cx);
             });
@@ -4870,26 +4797,21 @@ mod tests {
         .expect("无改动切换分段");
         studio.read_with(cx, |studio, cx| {
             assert_eq!(studio.current_page(), PageId::Experts);
-            assert!(!skills_view.read(cx).is_editing());
+            assert!(!EscapeExits::has_active(EscapeLayer::Edit, None, cx));
         });
 
-        // 有未保存改动时弹出确认框且停留在当前页
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.find(ElementId::from("expert-import")).visible());
             assert!(window.find(ElementId::from("expert-new")).visible());
+            window.click(ElementId::from("expert-new"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("expert-edit-name"), cx);
+            window.input("dirty-expert", cx);
         })
-        .expect("专家页分段栏应渲染导入与新建按钮");
-        let experts_view = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
-            .expect("专家页已挂载")
-            .downcast::<crate::experts_page::ExpertsPage>()
-            .expect("类型匹配");
+        .expect("输入未保存专家草稿");
+        cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
-            experts_view.update(cx, |page, cx| {
-                page.begin_new(window, cx);
-                page.apply_test_draft_source("# 未保存改动".into(), cx);
-            });
             studio.update(cx, |studio, cx| {
                 studio.guarded_open_page(PageId::Skills, window, cx);
             });
@@ -4923,18 +4845,15 @@ mod tests {
         })
         .expect("首帧渲染专家页");
 
-        let experts_view = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
-            .expect("专家页已挂载")
-            .downcast::<crate::experts_page::ExpertsPage>()
-            .expect("类型匹配");
-
-        // 路径一：crumbs_bar 回跳在脏编辑态下弹出确认框且停留在当前页
         cx.update_window(window.into(), |_, window, cx| {
-            experts_view.update(cx, |page, cx| {
-                page.begin_new(window, cx);
-                page.apply_test_draft_source("# 未保存专家".into(), cx);
-            });
+            window.click(ElementId::from("expert-new"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("expert-edit-name"), cx);
+            window.input("dirty-expert", cx);
+        })
+        .expect("输入未保存专家草稿");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
             studio.update(cx, |studio, cx| {
                 studio.guarded_jump_back(0, window, cx);
             });
@@ -4951,7 +4870,6 @@ mod tests {
             assert_eq!(studio.current_page(), PageId::Experts);
         });
 
-        // 路径二：状态栏待裁决入口点击在脏编辑态下弹出确认框且停留在当前页
         cx.update_window(window.into(), |_, window, cx| {
             window.click(ElementId::from("unsaved-guard-discard"), cx);
             window.render_frame(cx);
@@ -4966,18 +4884,14 @@ mod tests {
         });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
+            window.click(ElementId::from("expert-new"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("expert-edit-name"), cx);
+            window.input("dirty-expert", cx);
         })
-        .expect("再次渲染专家页");
-        let experts_view = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
-            .expect("专家页已挂载")
-            .downcast::<crate::experts_page::ExpertsPage>()
-            .expect("类型匹配");
+        .expect("再次输入未保存专家草稿");
+        cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
-            experts_view.update(cx, |page, cx| {
-                page.begin_new(window, cx);
-                page.apply_test_draft_source("# 未保存专家".into(), cx);
-            });
             window.click(ElementId::from("statusbar-pending"), cx);
             window.render_frame(cx);
             assert!(
@@ -5029,15 +4943,9 @@ mod tests {
         })
         .expect("首帧渲染技能页");
 
-        let skills_view = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
-            .expect("技能页已挂载")
-            .downcast::<crate::skills_page::SkillsPage>()
-            .expect("类型匹配");
-
-        // 无改动切项目直接无感退出编辑态并切换成功
         cx.update_window(window.into(), |_, window, cx| {
-            skills_view.update(cx, |page, cx| page.begin_new(window, cx));
+            window.click(ElementId::from("skill-new"), cx);
+            window.render_frame(cx);
             studio.update(cx, |studio, cx| {
                 studio.guarded_switch_project("proj-b".into(), window, cx);
             });
@@ -5046,20 +4954,19 @@ mod tests {
         .expect("无改动切项目");
         studio.read_with(cx, |studio, cx| {
             assert_eq!(studio.project_key.as_deref(), Some("proj-b"));
-            assert!(!skills_view.read(cx).is_editing());
+            assert!(!EscapeExits::has_active(EscapeLayer::Edit, None, cx));
         });
 
-        // 有未保存改动切项目时弹确认框并停留在原项目，确认后切项目
-        let skills_view = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
-            .expect("技能页已重新挂载")
-            .downcast::<crate::skills_page::SkillsPage>()
-            .expect("类型匹配");
         cx.update_window(window.into(), |_, window, cx| {
-            skills_view.update(cx, |page, cx| {
-                page.begin_new(window, cx);
-                page.apply_test_draft_source("# 未保存技能".into(), cx);
-            });
+            window.render_frame(cx);
+            window.click(ElementId::from("skill-new"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("skill-edit-name"), cx);
+            window.input("dirty-skill", cx);
+        })
+        .expect("输入未保存技能草稿");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
             studio.update(cx, |studio, cx| {
                 studio.guarded_switch_project("proj-a".into(), window, cx);
             });
@@ -5083,7 +4990,7 @@ mod tests {
         .expect("确认放弃后切到目标项目");
         studio.read_with(cx, |studio, cx| {
             assert_eq!(studio.project_key.as_deref(), Some("proj-a"));
-            assert!(!skills_view.read(cx).is_editing());
+            assert!(!EscapeExits::has_active(EscapeLayer::Edit, None, cx));
         });
     }
 
@@ -5866,24 +5773,22 @@ mod tests {
             assert!(studio.can_go(NavDirection::Forward));
         });
 
-        // 脏编辑态：后退先弹离开确认，放弃后回退；切项目重置历史
         studio.update(cx, |studio, cx| {
             studio.open_page(PageId::Skills);
             cx.notify();
         });
         cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
             .expect("进入技能页");
-        let skills_view = studio
-            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
-            .expect("技能页已挂载")
-            .downcast::<crate::skills_page::SkillsPage>()
-            .expect("类型匹配");
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            skills_view.update(cx, |page, cx| {
-                page.begin_new(window, cx);
-                page.apply_test_draft_source("# 未保存技能".into(), cx);
-            });
+            window.click(ElementId::from("skill-new"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("skill-edit-name"), cx);
+            window.input("dirty-skill", cx);
+        })
+        .expect("输入未保存技能草稿");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
             window.click(ElementId::from("nav-back"), cx);
             window.render_frame(cx);
             assert!(

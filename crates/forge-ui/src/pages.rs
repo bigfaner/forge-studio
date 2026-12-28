@@ -1,7 +1,8 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
-use gpui_kit::{AnyView, Context, EventEmitter, Subscription, WeakEntity, Window};
+use gpui_kit::{AnyElement, AnyView, App, Context, EventEmitter, Subscription, WeakEntity, Window};
 
 use crate::project_list::ProjectRow;
 
@@ -144,10 +145,13 @@ pub struct PageSeed {
     pub rail: Option<WeakEntity<TreeRailState>>,
 }
 
+pub type HeaderActionsRenderer = Rc<dyn Fn(&App) -> Option<AnyElement>>;
+
 pub struct PageMount {
     pub view: AnyView,
     pub nav_events: Subscription,
     pub shell_status: Subscription,
+    pub header_actions: Option<HeaderActionsRenderer>,
 }
 
 impl std::fmt::Debug for PageMount {
@@ -166,13 +170,10 @@ pub struct PageEntry {
     pub build: PageMounter,
 }
 
-fn mount<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Render>(
-    build: impl FnOnce(&mut Window, &mut Context<Studio>, &PageSeed) -> gpui_kit::Entity<E>,
-    window: &mut Window,
+fn mount_entity<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Render>(
+    page: gpui_kit::Entity<E>,
     cx: &mut Context<Studio>,
-    seed: &PageSeed,
 ) -> PageMount {
-    let page = build(window, cx, seed);
     let nav_events = cx.subscribe(&page, |studio: &mut Studio, _, event: &NavEvent, _| {
         studio.navigate(event.target.clone(), event.selection.clone());
     });
@@ -183,7 +184,35 @@ fn mount<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Rende
         view: page.into(),
         nav_events,
         shell_status,
+        header_actions: None,
     }
+}
+
+fn mount<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Render>(
+    build: impl FnOnce(&mut Window, &mut Context<Studio>, &PageSeed) -> gpui_kit::Entity<E>,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+    seed: &PageSeed,
+) -> PageMount {
+    mount_entity(build(window, cx, seed), cx)
+}
+
+fn mount_with_header_actions<
+    E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Render,
+>(
+    build: impl FnOnce(&mut Window, &mut Context<Studio>, &PageSeed) -> gpui_kit::Entity<E>,
+    header_actions: fn(&gpui_kit::Entity<E>, &App) -> AnyElement,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+    seed: &PageSeed,
+) -> PageMount {
+    let page = build(window, cx, seed);
+    let weak = page.downgrade();
+    let mut mounted = mount_entity(page, cx);
+    mounted.header_actions = Some(Rc::new(move |cx| {
+        weak.upgrade().map(|page| header_actions(&page, cx))
+    }));
+    mounted
 }
 
 #[must_use]
@@ -284,7 +313,15 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
                 group: PageGroup::Main,
                 selection: Some(SelectionKind::Skill),
             },
-            build: |window, cx, seed| mount(skills_page::build, window, cx, seed),
+            build: |window, cx, seed| {
+                mount_with_header_actions(
+                    skills_page::build,
+                    skills_page::header_actions,
+                    window,
+                    cx,
+                    seed,
+                )
+            },
         },
         PageEntry {
             meta: PageMeta {
@@ -295,7 +332,15 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
                 group: PageGroup::Main,
                 selection: Some(SelectionKind::Expert),
             },
-            build: |window, cx, seed| mount(experts_page::build, window, cx, seed),
+            build: |window, cx, seed| {
+                mount_with_header_actions(
+                    experts_page::build,
+                    experts_page::header_actions,
+                    window,
+                    cx,
+                    seed,
+                )
+            },
         },
         PageEntry {
             meta: PageMeta {

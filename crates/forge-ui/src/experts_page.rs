@@ -363,6 +363,31 @@ pub fn build<W: 'static>(
     })
 }
 
+pub fn header_actions(page: &Entity<ExpertsPage>, cx: &App) -> AnyElement {
+    let can_start = page.read(cx).can_start_action();
+    let page_import = page.downgrade();
+    let page_new = page.downgrade();
+    widgets::capability_header_actions(
+        widgets::CapabilityHeaderActionsSpec {
+            import_id: "expert-import",
+            new_id: "expert-new",
+            new_label: "＋ 新建专家",
+            busy: !can_start,
+            editing: false,
+        },
+        move |_, window, cx| {
+            let _ = page_import.upgrade().map(|page| {
+                page.update(cx, |page, cx| page.open_import(window, cx));
+            });
+        },
+        move |_, window, cx| {
+            let _ = page_new.upgrade().map(|page| {
+                page.update(cx, |page, cx| page.begin_new(window, cx));
+            });
+        },
+    )
+}
+
 fn escape_edit_exit(cx: &mut Context<ExpertsPage>) -> EscapeExitGuard {
     let page = cx.weak_entity();
     let probe = page.clone();

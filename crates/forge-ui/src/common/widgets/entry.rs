@@ -4,8 +4,8 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, FontWeight, IntoElement, ParentElement as _, Styled as _, Window,
-    div, px,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, TestSupportExt as _, Window, div, px,
 };
 
 use super::tag::{PillVariant, pill};
@@ -96,10 +96,16 @@ pub fn entry_card(
                 })
                 .child(badges),
         );
-    div()
+    let card = div()
         .when(active, |row| row.bg(list_active))
-        .child(list_item(index, active, border, on_select, body))
-        .into_any_element()
+        .child(list_item(index, active, border, on_select, body));
+    if active {
+        card.id(SharedString::from(format!("entry-card-active-{index}")))
+            .test_support()
+            .into_any_element()
+    } else {
+        card.into_any_element()
+    }
 }
 
 fn list_item(
