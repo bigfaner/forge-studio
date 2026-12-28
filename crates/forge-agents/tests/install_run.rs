@@ -338,7 +338,7 @@ fn claude_user_roundtrip() {
         lines,
         vec![
             (true, "hook 配置已移除".to_owned()),
-            (true, "MCP 服务已登记（claude mcp，forge）".to_owned()),
+            (true, "MCP 服务已移除（claude mcp，forge）".to_owned()),
         ],
         "卸载报告应逐行归属 stdout"
     );
