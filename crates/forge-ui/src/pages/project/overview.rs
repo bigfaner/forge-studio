@@ -196,6 +196,7 @@ fn phase_label(phase: &str) -> &str {
         "acceptance" => crate::common::labels::spec_status_label("awaiting_acceptance").label,
         "approval" => crate::common::labels::spec_status_label("awaiting_approval").label,
         "blocked" => "受阻 · 待处置",
+        "branch_check" => "回滚失败 · 待处置",
         "dispatch" => "输入未送达",
         "escalation" => "等待回答",
         other => other,
@@ -222,8 +223,6 @@ enum DecisionAction {
     Interrupt,
 }
 
-/// 行动作计划：验收行走 核对 AC / 验收通过 / 打回；受阻行 批准派生修复卡 / 转中断；
-/// 等待回答行 转中断；输入未送达行的内核动作（重试）无 UI 写缝背书，不渲染。
 #[must_use]
 fn action_plan(item: &DecisionItem) -> Vec<DecisionAction> {
     let slug = spec_slug_from_refs(&item.refs);
@@ -247,7 +246,7 @@ fn action_plan(item: &DecisionItem) -> Vec<DecisionAction> {
             plan
         }
         "blocked" => vec![DecisionAction::DeriveFix, DecisionAction::Interrupt],
-        "escalation" => vec![DecisionAction::Interrupt],
+        "branch_check" | "escalation" => vec![DecisionAction::Interrupt],
         _ => Vec::new(),
     }
 }
@@ -2117,6 +2116,18 @@ fn decision_ref_chips(
         .into_any_element()
 }
 
+#[must_use]
+fn decision_action_spec(action: &DecisionAction) -> (&'static str, &'static str) {
+    match action {
+        DecisionAction::CheckAc { .. } => ("dec-check-ac", "核对 AC"),
+        DecisionAction::Review { .. } => ("dec-review", "评审流转…"),
+        DecisionAction::Accept { .. } => ("dec-accept", "✓ 验收通过"),
+        DecisionAction::Reject { .. } => ("dec-reject", "打回"),
+        DecisionAction::DeriveFix => ("dec-fix", "手动派生修复卡"),
+        DecisionAction::Interrupt => ("dec-interrupt", "转中断"),
+    }
+}
+
 fn decision_action_button(
     page: &WeakEntity<OverviewPage>,
     item: &DecisionItem,
@@ -2124,14 +2135,7 @@ fn decision_action_button(
     inflight: &[DecisionActionKey],
     row_inflight: bool,
 ) -> AnyElement {
-    let (stem, label) = match action {
-        DecisionAction::CheckAc { .. } => ("dec-check-ac", "核对 AC"),
-        DecisionAction::Review { .. } => ("dec-review", "评审流转…"),
-        DecisionAction::Accept { .. } => ("dec-accept", "✓ 验收通过"),
-        DecisionAction::Reject { .. } => ("dec-reject", "打回"),
-        DecisionAction::DeriveFix => ("dec-fix", "批准派生修复卡"),
-        DecisionAction::Interrupt => ("dec-interrupt", "转中断"),
-    };
+    let (stem, label) = decision_action_spec(action);
     let event = match action {
         DecisionAction::CheckAc { slug } => OverviewEvent::OpenSpec {
             slug: slug.clone(),
@@ -3405,7 +3409,9 @@ mod tests {
 
     #[test]
     fn action_plan_follows_row_phase_and_spec_refs() {
-        use super::{DecisionAction, action_plan, phase_label, spec_slug_from_refs};
+        use super::{
+            DecisionAction, action_plan, decision_action_spec, phase_label, spec_slug_from_refs,
+        };
         use crate::pages::project::overview_data::DecisionItem;
 
         let item = |phase: &str, refs: &[&str]| DecisionItem {
@@ -3439,7 +3445,12 @@ mod tests {
         assert_eq!(
             action_plan(&item("blocked", &[])),
             vec![DecisionAction::DeriveFix, DecisionAction::Interrupt],
-            "受阻行：批准派生修复卡 / 转中断"
+            "受阻行：手动派生修复卡 / 转中断"
+        );
+        assert_eq!(
+            action_plan(&item("branch_check", &[])),
+            vec![DecisionAction::Interrupt],
+            "回滚失败行：仅转中断"
         );
         assert_eq!(
             action_plan(&item("escalation", &[])),
@@ -3451,8 +3462,17 @@ mod tests {
             Vec::<DecisionAction>::new(),
             "输入未送达行：内核「重试」无 UI 写缝背书，不渲染"
         );
+        assert_eq!(
+            decision_action_spec(&DecisionAction::DeriveFix),
+            ("dec-fix", "手动派生修复卡")
+        );
+        assert_eq!(
+            decision_action_spec(&DecisionAction::Interrupt),
+            ("dec-interrupt", "转中断")
+        );
         assert_eq!(phase_label("acceptance"), "待验收");
         assert_eq!(phase_label("blocked"), "受阻 · 待处置");
+        assert_eq!(phase_label("branch_check"), "回滚失败 · 待处置");
         assert_eq!(
             spec_slug_from_refs(&[".forge/specs/a-b/spec.md".to_owned()]),
             Some("a-b".to_owned())
@@ -3510,6 +3530,7 @@ mod tests {
     struct FakeDecisionWrite {
         fail_accept: bool,
         calls: Arc<Mutex<Vec<String>>>,
+        decisions: Arc<Mutex<Vec<DecisionItem>>>,
     }
 
     impl crate::studio_read::DecisionWrite for FakeDecisionWrite {
@@ -3532,11 +3553,37 @@ mod tests {
             Ok(())
         }
 
-        fn derive_fix_card(&self, _: &str, _: &str, _: &str) -> Result<String, WriteFailure> {
+        fn derive_fix_card(
+            &self,
+            project_key: &str,
+            task_id: &str,
+            _: &str,
+        ) -> Result<String, WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("derive_fix {project_key}:{task_id}"));
+            self.decisions
+                .lock()
+                .expect("decisions 锁")
+                .retain(|row| row.key != task_id);
             Ok("3.7".to_owned())
         }
 
-        fn interrupt_task(&self, _: &str, _: &str, _: &str) -> Result<(), WriteFailure> {
+        fn interrupt_task(
+            &self,
+            project_key: &str,
+            task_id: &str,
+            _: &str,
+        ) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("interrupt {project_key}:{task_id}"));
+            self.decisions
+                .lock()
+                .expect("decisions 锁")
+                .retain(|row| row.key != task_id);
             Ok(())
         }
 
@@ -3570,16 +3617,17 @@ mod tests {
         }
     }
 
-    struct EmptyDecisions;
+    struct MutableDecisions(Arc<Mutex<Vec<DecisionItem>>>);
 
-    impl crate::pages::project::overview_data::DecisionSource for EmptyDecisions {
+    impl crate::pages::project::overview_data::DecisionSource for MutableDecisions {
         fn decisions(&self, _: &str) -> Result<Vec<DecisionItem>, LoadFailure> {
-            Ok(Vec::new())
+            Ok(self.0.lock().expect("decisions 锁").clone())
         }
     }
 
     fn test_overview_page(
         write: SharedDecisionWrite,
+        decisions_source: Arc<dyn crate::pages::project::overview_data::DecisionSource>,
         cx: &mut gpui_kit::Context<OverviewPage>,
     ) -> OverviewPage {
         let reader: SharedReader = Arc::new(forge_dispatch::studio_read::SqliteStudioReader::new(
@@ -3597,7 +3645,7 @@ mod tests {
             project_name: None,
             reader: Arc::clone(&reader),
             read_source: Arc::new(KernelOverview::new(Arc::clone(&reader))),
-            decisions_source: Arc::new(EmptyDecisions),
+            decisions_source,
             decision_write: Some(write),
             decision_inflight: DecisionInflight::default(),
             kpi: None,
@@ -3676,9 +3724,11 @@ mod tests {
     #[test]
     fn decision_job_outcome_carries_toast_not_report_lines() {
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let decisions = Arc::new(Mutex::new(Vec::new()));
         let ok = FakeDecisionWrite {
             fail_accept: false,
             calls: Arc::clone(&calls),
+            decisions: Arc::clone(&decisions),
         };
         let outcome = DecisionWriteJob::Accept {
             slug: "spec-a".to_owned(),
@@ -3699,6 +3749,7 @@ mod tests {
         let failing = FakeDecisionWrite {
             fail_accept: true,
             calls,
+            decisions,
         };
         let outcome = DecisionWriteJob::Accept {
             slug: "spec-a".to_owned(),
@@ -3756,9 +3807,11 @@ mod tests {
     #[gpui_kit::test]
     fn decision_write_pending_sets_then_clears_on_injected_fake(cx: &mut gpui_kit::TestAppContext) {
         let calls = Arc::new(Mutex::new(Vec::new()));
+        let decisions = Arc::new(Mutex::new(Vec::new()));
         let write: SharedDecisionWrite = Arc::new(FakeDecisionWrite {
             fail_accept: true,
             calls: Arc::clone(&calls),
+            decisions: Arc::clone(&decisions),
         });
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -3766,7 +3819,8 @@ mod tests {
         });
         let mut entity = None;
         let window = cx.add_window(|window, cx| {
-            let page = cx.new(|cx| test_overview_page(write, cx));
+            let page =
+                cx.new(|cx| test_overview_page(write, Arc::new(MutableDecisions(decisions)), cx));
             entity = Some(page.clone());
             gpui_kit::component::Root::new(page, window, cx)
         });
@@ -3800,6 +3854,116 @@ mod tests {
             recorded,
             vec!["accept proj:spec-a"],
             "写径恰经注入替身执行一次"
+        );
+        let _ = window;
+    }
+
+    #[gpui_kit::test]
+    fn blocked_and_rollback_rows_render_expected_buttons_and_remove_after_action(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let decisions = Arc::new(Mutex::new(vec![
+            decision_item_for("task-blocked", "blocked"),
+            decision_item_for("task-rollback", "branch_check"),
+        ]));
+        let write: SharedDecisionWrite = Arc::new(FakeDecisionWrite {
+            fail_accept: false,
+            calls: Arc::clone(&calls),
+            decisions: Arc::clone(&decisions),
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                test_overview_page(
+                    write,
+                    Arc::new(MutableDecisions(Arc::clone(&decisions))),
+                    cx,
+                )
+            });
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let page = entity.expect("页面实体应在开窗时构造");
+        cx.update_window(window.into(), |_, _, cx| {
+            page.update(cx, OverviewPage::reload_decisions);
+        })
+        .expect("触发待裁决装载失败");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let fix_id = ElementId::from(SharedString::from("dec-fix-task-blocked"));
+            let blocked_interrupt_id =
+                ElementId::from(SharedString::from("dec-interrupt-task-blocked"));
+            let rollback_fix_id = ElementId::from(SharedString::from("dec-fix-task-rollback"));
+            let rollback_interrupt_id =
+                ElementId::from(SharedString::from("dec-interrupt-task-rollback"));
+            let _ = window
+                .try_find(fix_id.clone())
+                .expect("受阻行应渲染手动派生修复卡按钮");
+            let _ = window
+                .try_find(blocked_interrupt_id)
+                .expect("受阻行应渲染转中断按钮");
+            assert!(
+                window.try_find(rollback_fix_id).is_none(),
+                "回滚失败行不得渲染派生修复卡按钮"
+            );
+            let _ = window
+                .try_find(rollback_interrupt_id)
+                .expect("回滚失败行应渲染转中断按钮");
+            window.click(fix_id, cx);
+        })
+        .expect("首帧断言与点击失败");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ElementId::from(SharedString::from(
+                        "ov-dec-row-task-blocked"
+                    )))
+                    .is_none(),
+                "点击手动派生修复卡成功后应刷新移除受阻行"
+            );
+            window.click(
+                ElementId::from(SharedString::from("dec-interrupt-task-rollback")),
+                cx,
+            );
+        })
+        .expect("点击回滚失败行转中断失败");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ElementId::from(SharedString::from(
+                        "ov-dec-row-task-rollback"
+                    )))
+                    .is_none(),
+                "点击转中断成功后应刷新移除回滚失败行"
+            );
+        })
+        .expect("终态断言失败");
+
+        page.update(cx, |page, _| {
+            assert_eq!(page.decisions(), &[]);
+        });
+        assert_eq!(
+            *calls.lock().expect("calls 锁"),
+            vec![
+                "derive_fix proj:task-blocked".to_owned(),
+                "interrupt proj:task-rollback".to_owned(),
+            ]
         );
         let _ = window;
     }
