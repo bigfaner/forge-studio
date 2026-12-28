@@ -12,14 +12,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_infra::ports::Clock;
+use forge_spec::milestone::CreateMilestoneInput;
+use forge_spec::roadmap::CreateRoadmapInput;
+use forge_spec::service::SpecService;
 use forge_ui::Studio;
-use forge_ui::common::dialog_stack;
+use forge_ui::common::{dialog_stack, wire::TreeRowKey};
+
+#[path = "support/project_seed.rs"]
+mod project_seed;
 use forge_ui::pages::PageId;
-use forge_ui::shell::command_palette::keystroke_source as palette_keystroke_source;
+use forge_ui::shell::NavDirection;
 use forge_ui::shell::shortcuts::Action;
-use forge_ui::shell::{
-    EscapeExit, EscapeExits, EscapeLayer, NavDirection, secondary_keystroke_source,
-};
 use forge_ui::skills_page::SkillsPage;
 use forge_ui::studio_read::{
     StudioReaderHandle, list_projects, production_reader, stderr_diag_sink,
@@ -48,7 +51,7 @@ fn open_studio(home: &Path, cx: &mut TestAppContext) -> (WindowHandle<Root>, Ent
     });
     let reader = production_reader(home);
     let mut studio = None;
-    let window = cx.add_window(|window, cx| {
+    let window = cx.open_window(gpui_kit::size(px(1440.), px(1000.)), |window, cx| {
         let entity = cx.new(|cx| {
             Studio::with_loaders_at(
                 home,
@@ -106,7 +109,18 @@ fn press(window: WindowHandle<Root>, source: &str, cx: &mut TestAppContext) {
 }
 
 fn press_secondary(action: Action, window: WindowHandle<Root>, cx: &mut TestAppContext) {
-    press(window, &secondary_keystroke_source(action), cx);
+    let source = match action {
+        Action::CommandPalette => "secondary-k",
+        Action::ToggleLeftPanel => "secondary-b",
+        Action::ToggleRightPanel => "secondary-shift-b",
+        Action::Save => "secondary-s",
+        Action::Find => "secondary-f",
+        Action::Back if cfg!(target_os = "macos") => "secondary-[",
+        Action::Forward if cfg!(target_os = "macos") => "secondary-]",
+        Action::Back => "alt-left",
+        Action::Forward => "alt-right",
+    };
+    press(window, source, cx);
 }
 
 fn has_dialog(window: WindowHandle<Root>, cx: &mut TestAppContext) -> bool {
@@ -210,28 +224,40 @@ fn assert_shortcuts_blocked_by_modal(
         .expect("读焦点");
     let palette_open = studio.read_with(cx, |studio, _| studio.palette_open());
 
-    press_secondary(Action::ToggleLeftPanel, window, cx);
-    press_secondary(Action::ToggleRightPanel, window, cx);
-    press_secondary(Action::CommandPalette, window, cx);
-    press_secondary(Action::Find, window, cx);
-    press(window, &NavDirection::Back.keystroke_source(), cx);
-    press(window, &NavDirection::Forward.keystroke_source(), cx);
-
-    studio.read_with(cx, |studio, _| {
-        assert_eq!(studio.left_tree_collapsed(), left, "模态在场 ⌘B 不穿透");
+    let can_forward = studio.read_with(cx, |studio, _| studio.can_go(NavDirection::Forward));
+    let draft = skills_page(studio, cx).read_with(cx, |page, _| page.state().edit.clone());
+    let dirty = skills_dirty(studio, cx);
+    for action in [
+        Action::ToggleLeftPanel,
+        Action::ToggleRightPanel,
+        Action::CommandPalette,
+        Action::Find,
+        Action::Back,
+        Action::Forward,
+        Action::Save,
+    ] {
+        press_secondary(action, window, cx);
+        assert!(has_dialog(window, cx), "{action:?} 应保留模态");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.left_tree_collapsed(), left, "{action:?}");
+            assert_eq!(studio.right_drawer_collapsed(), right, "{action:?}");
+            assert_eq!(studio.palette_open(), palette_open, "{action:?}");
+            assert_eq!(studio.current_page(), page, "{action:?}");
+            assert_eq!(studio.can_go(NavDirection::Back), can_back, "{action:?}");
+            assert_eq!(
+                studio.can_go(NavDirection::Forward),
+                can_forward,
+                "{action:?}"
+            );
+        });
+        assert_focused(window, focused.as_ref(), "模态焦点不变", cx);
+        assert_eq!(skills_dirty(studio, cx), dirty, "{action:?}");
         assert_eq!(
-            studio.right_drawer_collapsed(),
-            right,
-            "模态在场 ⌘⇧B 不穿透"
+            skills_page(studio, cx).read_with(cx, |page, _| page.state().edit.clone()),
+            draft,
+            "{action:?}"
         );
-        assert_eq!(studio.palette_open(), palette_open, "模态在场 ⌘K 不穿透");
-        assert_eq!(studio.current_page(), page, "模态在场 ⌘[ / ⌘] 不穿透");
-        assert_eq!(studio.can_go(NavDirection::Back), can_back, "历史栈原样");
-    });
-    let after = cx
-        .update_window(window.into(), |_, window, cx| window.focused(cx))
-        .expect("读焦点");
-    assert_eq!(after, focused, "模态在场 ⌘F 不改焦点");
+    }
 }
 
 #[gpui_kit::test]
@@ -241,11 +267,17 @@ fn secondary_k_opens_palette_and_enter_jumps_to_the_highlighted_row(cx: &mut Tes
     let (window, studio) = open_studio(home.path(), cx);
     open_page(PageId::Skills, window, &studio, cx);
 
-    press(window, &palette_keystroke_source(), cx);
+    press_secondary(Action::CommandPalette, window, cx);
     assert!(has_dialog(window, cx), "⌘K 打开命令面板");
     assert_eq!(current_page(&studio, cx), PageId::Skills, "打开面板不导航");
+    let focus = studio
+        .read_with(cx, Studio::palette_focus_handle)
+        .expect("面板输入");
+    assert_focused(window, Some(&focus), "面板输入框持焦点", cx);
 
     press(window, "down", cx);
+    assert_eq!(current_page(&studio, cx), PageId::Skills);
+    assert!(has_dialog(window, cx));
     press(window, "enter", cx);
     assert_eq!(
         current_page(&studio, cx),
@@ -258,7 +290,7 @@ fn secondary_k_opens_palette_and_enter_jumps_to_the_highlighted_row(cx: &mut Tes
         assert!(studio.can_go(NavDirection::Back), "面板跳转经历史栈");
     });
 
-    press(window, &palette_keystroke_source(), cx);
+    press_secondary(Action::CommandPalette, window, cx);
     assert!(has_dialog(window, cx), "再次 ⌘K 打开");
     press(window, "escape", cx);
     assert!(!has_dialog(window, cx), "Esc 关闭面板");
@@ -281,9 +313,9 @@ fn secondary_brackets_walk_history_back_and_forward(cx: &mut TestAppContext) {
     open_page(PageId::Skills, window, &studio, cx);
     open_page(PageId::Experts, window, &studio, cx);
 
-    press(window, &NavDirection::Back.keystroke_source(), cx);
+    press_secondary(Action::Back, window, cx);
     assert_eq!(current_page(&studio, cx), PageId::Skills, "⌘[ 后退一页");
-    press(window, &NavDirection::Back.keystroke_source(), cx);
+    press_secondary(Action::Back, window, cx);
     assert_eq!(
         current_page(&studio, cx),
         PageId::Overview,
@@ -291,9 +323,9 @@ fn secondary_brackets_walk_history_back_and_forward(cx: &mut TestAppContext) {
     );
     studio.read_with(cx, |studio, _| assert!(!studio.can_go(NavDirection::Back)));
 
-    press(window, &NavDirection::Forward.keystroke_source(), cx);
+    press_secondary(Action::Forward, window, cx);
     assert_eq!(current_page(&studio, cx), PageId::Skills, "⌘] 前进一页");
-    press(window, &NavDirection::Forward.keystroke_source(), cx);
+    press_secondary(Action::Forward, window, cx);
     assert_eq!(
         current_page(&studio, cx),
         PageId::Experts,
@@ -304,38 +336,58 @@ fn secondary_brackets_walk_history_back_and_forward(cx: &mut TestAppContext) {
     });
 }
 
+fn assert_rail_collapsed(window: WindowHandle<Root>, collapsed: bool, cx: &mut TestAppContext) {
+    render(window, cx);
+    cx.update_window(window.into(), |_, window, _| {
+        assert_eq!(
+            window.find("tree-rail").bounds().size.width == px(0.),
+            collapsed
+        );
+    })
+    .expect("左树宽度");
+}
+
 #[gpui_kit::test]
 fn secondary_b_and_shift_b_collapse_and_expand_both_drawers(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().expect("forge 根");
+    project_seed::seed_project_row(home.path(), "panels", "panels", "抽屉项目");
     let (window, studio) = open_studio(home.path(), cx);
+    render(window, cx);
+    render(window, cx);
     studio.read_with(cx, |studio, _| {
         assert!(!studio.left_tree_collapsed());
         assert!(!studio.right_drawer_collapsed());
     });
 
+    assert_rail_collapsed(window, false, cx);
     press_secondary(Action::ToggleLeftPanel, window, cx);
+    assert_rail_collapsed(window, true, cx);
     studio.read_with(cx, |studio, _| {
         assert!(studio.left_tree_collapsed(), "⌘B 收起左树");
         assert!(!studio.right_drawer_collapsed());
     });
     press_secondary(Action::ToggleLeftPanel, window, cx);
+    assert_rail_collapsed(window, false, cx);
     studio.read_with(cx, |studio, _| {
         assert!(!studio.left_tree_collapsed(), "再按 ⌘B 展开");
     });
 
+    assert_visible(window, "ov-inspector", true, cx);
     press_secondary(Action::ToggleRightPanel, window, cx);
+    assert_visible(window, "ov-inspector", false, cx);
     studio.read_with(cx, |studio, _| {
         assert!(studio.right_drawer_collapsed(), "⌘⇧B 收起右抽屉");
         assert!(!studio.left_tree_collapsed());
     });
     press_secondary(Action::ToggleRightPanel, window, cx);
+    assert_visible(window, "ov-inspector", true, cx);
     studio.read_with(cx, |studio, _| {
         assert!(!studio.right_drawer_collapsed(), "再按 ⌘⇧B 展开");
     });
 }
 
 #[gpui_kit::test]
-fn arrow_keys_move_list_focus_and_enter_opens_the_focused_entry(cx: &mut TestAppContext) {
+fn arrow_keys_move_list_focus_and_scroll_into_view(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().expect("forge 根");
     let (window, studio) = open_studio(home.path(), cx);
     open_page(PageId::Skills, window, &studio, cx);
@@ -356,13 +408,73 @@ fn arrow_keys_move_list_focus_and_enter_opens_the_focused_entry(cx: &mut TestApp
         "顶端回绕到末项"
     );
 
-    press(window, "enter", cx);
-    assert_eq!(
-        skills_selected(&studio, cx),
-        Some(count - 1),
-        "Enter 打开当前焦点项"
-    );
     assert_card_inside_list(window, count - 1, cx);
+}
+
+#[gpui_kit::test]
+fn tree_enter_expands_and_opens_the_keyboard_selected_milestone(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().expect("forge 根");
+    project_seed::seed_project_row(home.path(), "keyboard", "keyboard", "键盘项目");
+    let conn = forge_compose::open_forge_db(home.path(), &WallClock).expect("建库");
+    let specs = SpecService::from_shared(conn);
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: "keyboard".to_owned(),
+                slug: "keyboard-roadmap".to_owned(),
+                title: "键盘路线图".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("路线图");
+    let milestone = specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id,
+                title: "键盘里程碑".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("里程碑");
+    let (window, studio) = open_studio(home.path(), cx);
+    render(window, cx);
+    render(window, cx);
+    click(window, "tree-rm-keyboard-roadmap", cx);
+    let rail = studio
+        .read_with(cx, |studio, _| studio.rail())
+        .expect("真实左树");
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(TreeRowKey::Roadmap("keyboard-roadmap".into()))
+    );
+    assert_visible(window, "tree-ms-keyboard-roadmap-1", false, cx);
+    press(window, "enter", cx);
+    assert_visible(window, "tree-ms-keyboard-roadmap-1", true, cx);
+    press(window, "down", cx);
+    let target = TreeRowKey::Milestone {
+        roadmap: "keyboard-roadmap".into(),
+        id: milestone.id.clone(),
+    };
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(target.clone())
+    );
+    press(window, "up", cx);
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(TreeRowKey::Roadmap("keyboard-roadmap".into()))
+    );
+    press(window, "down", cx);
+    assert_eq!(
+        rail.read_with(cx, |rail, _| rail.selected().cloned()),
+        Some(target)
+    );
+    press(window, "enter", cx);
+    assert!(studio.read_with(cx, |studio, _| matches!(studio.nav_stack().last(), Some(forge_ui::pages::NavTarget::Milestone { id, .. }) if id == &milestone.id)));
 }
 
 fn assert_card_inside_list(window: WindowHandle<Root>, ix: usize, cx: &mut TestAppContext) {
@@ -391,44 +503,70 @@ fn arrows_and_enter_inside_input_and_textarea_stay_with_the_field(cx: &mut TestA
     click(window, "entry-card-0", cx);
     assert_eq!(skills_selected(&studio, cx), Some(0));
 
-    focus_skills_search(window, &studio, cx);
-    press(window, "down", cx);
-    press(window, "up", cx);
-    press(window, "enter", cx);
-    assert_eq!(
-        skills_selected(&studio, cx),
-        Some(0),
-        "搜索 Input 内 ↑↓ 不移动列表焦点"
-    );
-    let expected = skills_page(&studio, cx).read_with(cx, SkillsPage::search_focus_handle);
-    assert_focused(window, Some(&expected), "搜索 Input 内 Enter 不改焦点", cx);
-
     begin_dirty_skill_edit(window, &studio, cx);
-    click(window, "skill-edit-source", cx);
-    let editor_focus = cx
-        .update_window(window.into(), |_, window, cx| window.focused(cx))
-        .expect("读焦点");
-    let search_focus = skills_page(&studio, cx).read_with(cx, SkillsPage::search_focus_handle);
-    assert_ne!(editor_focus, Some(search_focus), "编辑器 Textarea 持有焦点");
-    press(window, "down", cx);
-    press(window, "up", cx);
-    press(window, "enter", cx);
-    assert_eq!(
-        skills_selected(&studio, cx),
-        Some(0),
-        "编辑器 Textarea 内 ↑↓ 不移动列表焦点"
-    );
-    assert!(
-        skills_editing(&studio, cx),
-        "编辑器 Textarea 内 Enter 不离开编辑态"
-    );
-    assert_focused(window, editor_focus.as_ref(), "焦点仍在编辑器", cx);
+    focus_skills_search(window, &studio, cx);
+    let search = skills_page(&studio, cx).read_with(cx, SkillsPage::search_focus_handle);
+    let before = focused_field(window, cx);
+    assert!(!before.1, "搜索框为单行 Input");
+    for key in ["down", "up", "enter"] {
+        press(window, key, cx);
+        assert_eq!(skills_selected(&studio, cx), Some(0), "{key}");
+        assert_focused(window, Some(&search), key, cx);
+        assert_eq!(focused_field(window, cx), before, "{key}");
+        assert!(skills_editing(&studio, cx), "{key}");
+        assert!(skills_dirty(&studio, cx), "{key}");
+        assert!(!has_dialog(window, cx), "{key}");
+    }
+
+    assert_textarea_keeps_arrow_and_enter_keys(window, &studio, cx);
 
     press_secondary(Action::CommandPalette, window, cx);
     assert!(has_dialog(window, cx), "焦点在 Textarea 内 ⌘K 仍响应");
     press(window, "escape", cx);
     assert!(!has_dialog(window, cx), "焦点在 Textarea 内 Esc 仍关闭面板");
     assert!(skills_editing(&studio, cx), "关面板不退出编辑态");
+}
+
+fn assert_textarea_keeps_arrow_and_enter_keys(
+    window: WindowHandle<Root>,
+    studio: &Entity<Studio>,
+    cx: &mut TestAppContext,
+) {
+    click(window, "skill-edit-source", cx);
+    let before = focused_field(window, cx);
+    assert!(before.1, "Textarea 持有真实输入焦点");
+    for key in ["down", "up", "enter"] {
+        press(window, key, cx);
+        assert_eq!(skills_selected(studio, cx), Some(0), "{key}");
+        assert!(skills_editing(studio, cx), "{key}");
+        assert!(!has_dialog(window, cx), "{key}");
+        let after = focused_field(window, cx);
+        assert_eq!(after.0, before.0, "{key} 焦点保持");
+        assert!(after.1);
+        if key == "enter" {
+            assert_eq!(
+                after.2.matches('\n').count(),
+                before.2.matches('\n').count() + 1
+            );
+        } else {
+            assert_eq!(after.2, before.2, "{key}");
+        }
+    }
+}
+
+fn focused_field(
+    window: WindowHandle<Root>,
+    cx: &mut TestAppContext,
+) -> (FocusHandle, bool, SharedString) {
+    cx.update_window(window.into(), |_, window, cx| {
+        let field = window.focused_input(cx).expect("真实输入框持焦点");
+        (
+            field.focus_handle(cx),
+            field.as_textarea().is_some(),
+            field.value(cx),
+        )
+    })
+    .expect("读取输入框")
 }
 
 fn assert_focused(
@@ -443,37 +581,33 @@ fn assert_focused(
     assert_eq!(focused.as_ref(), expected, "{what}");
 }
 
+fn assert_visible(
+    window: WindowHandle<Root>,
+    id: &'static str,
+    expected: bool,
+    cx: &mut TestAppContext,
+) {
+    render(window, cx);
+    cx.update_window(window.into(), |_, window, _| {
+        assert_eq!(
+            window.try_find(id).is_some_and(|element| element.visible()),
+            expected,
+            "{id}"
+        );
+    })
+    .expect("检查可见控件");
+}
+
 #[gpui_kit::test]
-fn escape_peels_one_layer_per_press_in_spec_order(cx: &mut TestAppContext) {
+fn escape_unwinds_dialog_stack_then_input_and_dirty_edit_then_overview_drawer(
+    cx: &mut TestAppContext,
+) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let home = tempfile::tempdir().expect("forge 根");
     let (window, studio) = open_studio(home.path(), cx);
     open_page(PageId::Skills, window, &studio, cx);
 
-    let fired = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let filter_fired = Rc::clone(&fired);
-    let filter_armed = Rc::new(std::cell::Cell::new(true));
-    let armed = Rc::clone(&filter_armed);
-
-    let filter_exit = studio.update(cx, |_, cx| {
-        EscapeExits::register(
-            EscapeLayer::Filter,
-            cx,
-            EscapeExit::new(
-                move |_| armed.get(),
-                move |_, _| {
-                    filter_armed.set(false);
-                    filter_fired.borrow_mut().push("filter");
-                },
-            ),
-        )
-    });
-    let drawer_open = |studio: &Entity<Studio>, cx: &mut TestAppContext| {
-        studio.read_with(cx, |studio, _| !studio.right_drawer_collapsed())
-    };
-
     begin_dirty_skill_edit(window, &studio, cx);
-    assert!(drawer_open(&studio, cx));
 
     let reopened = Rc::new(std::cell::Cell::new(0_u32));
     let hit = Rc::clone(&reopened);
@@ -495,12 +629,12 @@ fn escape_peels_one_layer_per_press_in_spec_order(cx: &mut TestAppContext) {
     press(window, "escape", cx);
     assert_eq!(reopened.get(), 1, "Esc 先退弹窗返回栈：回到来源弹窗");
     assert!(has_dialog(window, cx), "来源弹窗在场");
-    assert!(fired.borrow().is_empty(), "弹窗层那一按不穿透");
+    assert!(skills_dirty(&studio, cx));
 
     press(window, "escape", cx);
     assert!(!has_dialog(window, cx), "无返回栈时 Esc 关闭顶层弹窗");
     assert!(skills_editing(&studio, cx));
-    assert!(fired.borrow().is_empty(), "关弹窗那一按不穿透");
+    assert!(skills_dirty(&studio, cx));
 
     focus_skills_search(window, &studio, cx);
     press(window, "escape", cx);
@@ -509,25 +643,47 @@ fn escape_peels_one_layer_per_press_in_spec_order(cx: &mut TestAppContext) {
         .update_window(window.into(), |_, window, cx| window.focused(cx))
         .expect("读焦点");
     assert_ne!(focused, Some(search_focus), "Esc 退输入框：搜索框失焦");
+    assert!(!has_dialog(window, cx));
     assert!(skills_editing(&studio, cx));
-    assert!(fired.borrow().is_empty(), "输入框那一按不穿透");
+    assert!(skills_dirty(&studio, cx));
 
     press(window, "escape", cx);
     assert!(has_dialog(window, cx), "脏编辑态 Esc 先弹放弃确认");
     assert!(skills_editing(&studio, cx), "确认前停留编辑态");
     click(window, "unsaved-guard-discard", cx);
     assert!(!skills_editing(&studio, cx), "确认后退出编辑态");
-    assert!(drawer_open(&studio, cx));
-    assert!(fired.borrow().is_empty(), "编辑层那一按不穿透");
-
+    assert!(!has_dialog(window, cx));
+    open_page(PageId::Overview, window, &studio, cx);
+    assert_visible(window, "ov-inspector", true, cx);
     press(window, "escape", cx);
-    assert_eq!(*fired.borrow(), ["filter"], "登记层退 Filter");
-    assert!(drawer_open(&studio, cx), "Filter 那一按不收抽屉");
+    assert_visible(window, "ov-inspector", false, cx);
+    assert!(studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
+}
 
+#[gpui_kit::test]
+fn escape_closes_real_agent_select_without_changing_page_state(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let home = tempfile::tempdir().expect("forge 根");
+    let (window, studio) = open_studio(home.path(), cx);
+    open_page(PageId::Skills, window, &studio, cx);
+    click(window, "entry-card-0", cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window
+            .within("skills-view-seg")
+            .click(gpui_kit::ElementId::Integer(2), cx);
+        window.render_frame(cx);
+    })
+    .expect("Agent 渲染视图");
+    let before = skills_page(&studio, cx).read_with(cx, |page, _| page.state().clone());
+    click(window, "skills-agent-select", cx);
+    let row = "list-item-IndexPath(section: 0, row: 0, column: 0)";
+    assert_visible(window, row, true, cx);
     press(window, "escape", cx);
-    assert!(drawer_open(&studio, cx), "技能页没有右栏");
-    assert_eq!(*fired.borrow(), ["filter"], "登记层已空不重复触发");
-    drop(filter_exit);
+    assert_visible(window, row, false, cx);
+    assert_eq!(
+        skills_page(&studio, cx).read_with(cx, |page, _| page.state().clone()),
+        before
+    );
 }
 
 #[gpui_kit::test]
@@ -536,8 +692,13 @@ fn modal_dialog_blocks_shell_shortcuts_except_escape(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().expect("forge 根");
     let (window, studio) = open_studio(home.path(), cx);
     open_page(PageId::Skills, window, &studio, cx);
-    studio.read_with(cx, |studio, _| assert!(studio.can_go(NavDirection::Back)));
-
+    open_page(PageId::Experts, window, &studio, cx);
+    press_secondary(Action::Back, window, cx);
+    assert_eq!(current_page(&studio, cx), PageId::Skills);
+    studio.read_with(cx, |studio, _| {
+        assert!(studio.can_go(NavDirection::Back));
+        assert!(studio.can_go(NavDirection::Forward));
+    });
     cx.update_window(window.into(), |_, window, cx| {
         dialog_stack::clear_in(cx);
         window.open_dialog(cx, |dialog, _, _| {
@@ -568,7 +729,7 @@ fn open_command_palette_is_modal_to_other_shortcuts(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().expect("forge 根");
     let (window, studio) = open_studio(home.path(), cx);
     open_page(PageId::Skills, window, &studio, cx);
-    press(window, &palette_keystroke_source(), cx);
+    press_secondary(Action::CommandPalette, window, cx);
     assert!(has_dialog(window, cx));
 
     assert_shortcuts_blocked_by_modal(window, &studio, cx);
@@ -633,15 +794,30 @@ fn secondary_s_saves_the_dirty_editor(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(skills_dirty(&studio, cx), "新技能键入后进入未保存态");
 
+    let path = home
+        .join("capabilities")
+        .join("skills")
+        .join("walksave")
+        .join("SKILL.md");
+    assert!(!path.exists());
+    let before = focused_field(window, cx).2;
+    cx.update_window(window.into(), |_, window, cx| {
+        window.open_dialog(cx, |dialog, _, _| {
+            dialog.title("保存拦截").overlay(true).child(div())
+        });
+        window.render_frame(cx);
+    })
+    .expect("打开模态");
+    assert_shortcuts_blocked_by_modal(window, &studio, cx);
+    assert!(!path.exists(), "模态中的保存键不能落盘");
+    assert!(skills_dirty(&studio, cx));
+    press(window, "escape", cx);
+    assert!(!has_dialog(window, cx));
+    assert!(skills_dirty(&studio, cx));
     press_secondary(Action::Save, window, cx);
-    assert!(
-        home.join("capabilities")
-            .join("skills")
-            .join("walksave")
-            .join("SKILL.md")
-            .is_file(),
-        "⌘S 把新技能正本落盘到 {}",
-        home.display()
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("保存正本"),
+        before.as_ref()
     );
     assert!(!skills_editing(&studio, cx), "保存后退出编辑态");
 }
@@ -674,7 +850,6 @@ fn escape_clean_editor_exits_without_confirmation(cx: &mut TestAppContext) {
     press(window, "escape", cx);
     assert!(!skills_editing(&studio, cx));
     assert!(!has_dialog(window, cx));
-    assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
 }
 
 #[gpui_kit::test]
@@ -728,7 +903,6 @@ fn escape_clears_only_current_ledger_filter(cx: &mut TestAppContext) {
             .as_deref(),
         Some("open")
     );
-    assert!(!studio.read_with(cx, |studio, _| studio.right_drawer_collapsed()));
     open_page(PageId::Ledger, window, &studio, cx);
     let current = studio
         .read_with(cx, |studio, _| studio.page_view(PageId::Ledger))
@@ -749,6 +923,21 @@ fn escape_clears_only_current_ledger_filter(cx: &mut TestAppContext) {
             .as_deref(),
         Some("fixed")
     );
+    press_secondary(Action::Find, window, cx);
+    let search = current.read_with(cx, LedgerPage::search_focus_handle);
+    assert_focused(window, Some(&search), "台账搜索聚焦", cx);
+    press(window, "escape", cx);
+    assert_eq!(
+        current
+            .read_with(cx, |page, _| page.filter().status.clone())
+            .as_deref(),
+        Some("fixed")
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(!search.is_focused(window));
+        assert!(!window.has_focused_input(cx));
+    })
+    .expect("输入层先退");
     press(window, "escape", cx);
     assert!(current.read_with(cx, |page, _| page.filter().status.is_none()));
     assert_eq!(
