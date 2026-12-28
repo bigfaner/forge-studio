@@ -150,7 +150,14 @@ impl Harness {
             .expect("append attempt.worker_started");
     }
 
-    fn open_ask_user(&self, project_key: &str, task_id: &str, local_id: &str) {
+    fn open_escalation_kind(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        local_id: &str,
+        kind: &str,
+        detail: &str,
+    ) {
         let guard = lock(&self.shared);
         open_escalation(
             &guard,
@@ -158,14 +165,52 @@ impl Harness {
             &EscalationOpenInput {
                 project_key,
                 slug: SLUG,
-                kind: "escalated",
+                kind,
                 task_id,
                 local_id,
-                detail: "工人提问：等需求裁决",
+                detail,
                 session_id: Some(SESSION),
             },
         )
-        .expect("open ask-user escalation");
+        .expect("open escalation");
+    }
+
+    fn open_ask_user(&self, project_key: &str, task_id: &str, local_id: &str) {
+        self.open_escalation_kind(
+            project_key,
+            task_id,
+            local_id,
+            "escalated",
+            "工人提问：等需求裁决",
+        );
+    }
+
+    fn complete_via_program(&self, project_key: &str, task_id: &str) {
+        let guard = lock(&self.shared);
+        transition_programmatic(
+            &guard,
+            &clock(),
+            &TransitionInput {
+                project_key,
+                task_id,
+                to_status: TaskStatus::InProgress,
+                reason: "夹具进入执行",
+            },
+            TaskAction::ClaimTask,
+        )
+        .expect("claim transition");
+        transition_programmatic(
+            &guard,
+            &clock(),
+            &TransitionInput {
+                project_key,
+                task_id,
+                to_status: TaskStatus::Completed,
+                reason: "夹具完成",
+            },
+            TaskAction::SubmitTask,
+        )
+        .expect("complete transition");
     }
 
     fn resolve_ask_user(&self, task_id: &str) {
@@ -417,14 +462,40 @@ fn four_rows_each_catch_their_items_with_complete_fields() {
 
     let awaiting = h.seed_awaiting_acceptance();
 
-    let blocked = h.add(KEY, "受阻任务", Some(TASK_SCOPE));
-    h.block_via_human(KEY, &blocked.task_id);
+    let bare_blocked = h.add(KEY, "普通受阻任务", Some(TASK_SCOPE));
+    h.block_via_human(KEY, &bare_blocked.task_id);
 
-    assert_eq!(h.decisions(KEY).len(), 10, "四行合计 2+1+3+4");
+    let replay_failed = h.add(KEY, "重放失败任务", Some(TASK_SCOPE));
+    h.block_via_human(KEY, &replay_failed.task_id);
+    h.open_escalation_kind(
+        KEY,
+        &replay_failed.task_id,
+        &replay_failed.local_id,
+        "triage_replay_failed",
+        "缓存重放失败",
+    );
+
+    let branch_failed = h.add(KEY, "分支回退失败任务", Some(TASK_SCOPE));
+    h.complete_via_program(KEY, &branch_failed.task_id);
+    h.open_escalation_kind(
+        KEY,
+        &branch_failed.task_id,
+        &branch_failed.local_id,
+        "branch_check_rollback_failed",
+        "提交分支校验回退失败",
+    );
+
+    assert_eq!(h.decisions(KEY).len(), 9, "四行合计 2+1+3+3");
     assert_input_row(&h, "输入未送达任务");
     assert_answer_row(&h, &asked);
     assert_acceptance_row(&h, &awaiting);
-    assert_blocked_row(&h, &blocked, &over_limit);
+    assert_blocked_row(
+        &h,
+        &bare_blocked,
+        &over_limit,
+        &replay_failed,
+        &branch_failed,
+    );
 }
 
 fn assert_input_row(h: &Harness, title: &str) {
@@ -491,23 +562,43 @@ fn assert_acceptance_row(h: &Harness, awaiting: &[AwaitingItem]) {
     );
 }
 
-fn assert_blocked_row(h: &Harness, blocked: &AddTaskResult, over_limit: &AddTaskResult) {
+fn assert_blocked_row(
+    h: &Harness,
+    bare_blocked: &AddTaskResult,
+    over_limit: &AddTaskResult,
+    replay_failed: &AddTaskResult,
+    branch_failed: &AddTaskResult,
+) {
     let row = h.row(KEY, PendingKind::BlockedFailed);
-    assert_eq!(
-        row.len(),
-        4,
-        "三条受阻任务（提问/受阻/超限）+ 一条效果失败超限"
+    assert_eq!(row.len(), 3, "仅三条异常 escalation 入受阻·失败行");
+    assert!(
+        row.iter().all(|d| d.key != bare_blocked.task_id),
+        "无 escalation 的普通受阻任务不入受阻·失败行"
     );
-    assert!(row.iter().any(|d| d.key == blocked.task_id
-        && d.title == "受阻任务"
-        && d.actions == ["重试", "转中断"]));
     let exhausted = row
         .iter()
-        .find(|d| d.key == format!("triage_over_limit:{}", over_limit.task_id))
-        .expect("效果失败三次重试用尽事项命中受阻·失败行");
+        .find(|d| d.key == over_limit.task_id)
+        .expect("效果失败三次重试用尽事项以真实 task_id 为 key");
     assert_eq!(exhausted.title, "效果失败超限任务");
     assert_eq!(exhausted.phase, "blocked");
+    assert_eq!(exhausted.actions, ["手动派生修复卡", "转中断"]);
     assert_eq!(exhausted.ref_paths.len(), 2);
+
+    let replay = row
+        .iter()
+        .find(|d| d.key == replay_failed.task_id)
+        .expect("重放失败事项以真实 task_id 为 key");
+    assert_eq!(replay.title, "重放失败任务");
+    assert_eq!(replay.phase, "blocked");
+    assert_eq!(replay.actions, ["手动派生修复卡", "转中断"]);
+
+    let branch = row
+        .iter()
+        .find(|d| d.key == branch_failed.task_id)
+        .expect("分支回退失败事项以真实 task_id 为 key");
+    assert_eq!(branch.title, "分支回退失败任务");
+    assert_eq!(branch.phase, "branch_check");
+    assert_eq!(branch.actions, ["转中断"]);
 }
 
 #[test]
@@ -537,9 +628,57 @@ fn advanced_attempts_and_resolved_escalations_do_not_appear() {
     assert!(
         h.row(KEY, PendingKind::BlockedFailed)
             .iter()
-            .any(|d| d.key == resolved_ask.task_id),
-        "任务现态受阻仍入受阻行（行判定互不顶替）"
+            .all(|d| d.key != resolved_ask.task_id),
+        "escalation.resolved 解除后不因任务仍受阻而残留受阻行"
     );
+}
+
+#[test]
+fn multiple_escalations_on_same_task_deduplicate_by_task_id_and_match_counts() {
+    let h = Harness::new();
+
+    let both_ask_and_limit = h.add(KEY, "提问兼超限任务", Some(TASK_SCOPE));
+    h.block_via_human(KEY, &both_ask_and_limit.task_id);
+    h.open_ask_user(
+        KEY,
+        &both_ask_and_limit.task_id,
+        &both_ask_and_limit.local_id,
+    );
+    h.open_escalation_kind(
+        KEY,
+        &both_ask_and_limit.task_id,
+        &both_ask_and_limit.local_id,
+        "triage_over_limit",
+        "超限明细",
+    );
+
+    let both_limit_and_replay = h.add(KEY, "超限兼重放失败任务", Some(TASK_SCOPE));
+    h.block_via_human(KEY, &both_limit_and_replay.task_id);
+    h.open_escalation_kind(
+        KEY,
+        &both_limit_and_replay.task_id,
+        &both_limit_and_replay.local_id,
+        "triage_replay_failed",
+        "重放明细",
+    );
+    h.open_escalation_kind(
+        KEY,
+        &both_limit_and_replay.task_id,
+        &both_limit_and_replay.local_id,
+        "triage_over_limit",
+        "超限明细优先",
+    );
+
+    let all = h.decisions(KEY);
+    assert_eq!(all.len(), 2, "两张任务各自按 task_id 去重后合计 2 行");
+    let answer = h.row(KEY, PendingKind::AwaitingAnswer);
+    assert_eq!(answer.len(), 1);
+    assert_eq!(answer[0].key, both_ask_and_limit.task_id);
+    let blocked = h.row(KEY, PendingKind::BlockedFailed);
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].key, both_limit_and_replay.task_id);
+    assert_eq!(blocked[0].reason.as_deref(), Some("超限明细优先"));
+    assert_eq!(h.counts(&[KEY]), [(KEY.to_owned(), 2)]);
 }
 
 #[test]
@@ -564,8 +703,8 @@ fn counts_match_pending_decisions_per_project_in_input_order() {
         ],
         "每项目计数等于其 pending_decisions 行数，返回顺序与输入对应"
     );
-    assert!(counts[0].1 >= 4, "本项目计数覆盖四行（含等待验收三条）");
-    assert!(counts[1].1 >= 2, "他项目计数覆盖提问与受阻两行");
+    assert!(counts[0].1 >= 4, "本项目计数覆盖待回答与等待验收三条");
+    assert_eq!(counts[1].1, 1, "他项目仅提问行计数，不与受阻行重复");
 }
 
 #[test]
@@ -592,7 +731,7 @@ fn empty_and_cross_project_scopes_stay_isolated() {
             .any(|d| d.kind == PendingKind::AwaitingAnswer && d.key == other_task.task_id)
     );
     assert!(
-        other_rows
+        !other_rows
             .iter()
             .any(|d| d.kind == PendingKind::BlockedFailed && d.key == other_task.task_id)
     );

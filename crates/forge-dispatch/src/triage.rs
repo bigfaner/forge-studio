@@ -251,7 +251,7 @@ struct TriageCandidate {
 
 /// 活后继判定（口径 = dsh `findLiveSuccessor`）：fix_of 后继为 pending / in_progress /
 /// interrupted / suspended 即活；blocked 后继沿其自有后继递归展开；其余终态断链。
-fn has_live_successor(conn: &Connection, task_id: &str) -> Result<bool, DispatchError> {
+pub fn has_live_successor(conn: &Connection, task_id: &str) -> Result<bool, DispatchError> {
     let mut visited = std::collections::HashSet::from([task_id.to_owned()]);
     let mut stack = fix_of_successors(conn, task_id)?;
     while let Some((id, status)) = stack.pop() {

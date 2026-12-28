@@ -13,7 +13,8 @@ use gpui_kit::{Image, SharedString};
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
 use forge_dispatch::escalations::{
-    StatusLeaveInput, kinds_for_left_status, resolve_for_restored, resolve_on_status_leave,
+    BLOCKED_KINDS, StatusLeaveInput, kinds_for_left_status, resolve_for_restored,
+    resolve_on_status_leave, resolve_open_kinds,
 };
 use forge_dispatch::pending::{PendingDecision, pending_decisions};
 use forge_dispatch::studio_read::{
@@ -21,6 +22,7 @@ use forge_dispatch::studio_read::{
     SqliteStudioReader, StudioReader, TaskDetailCard, TaskDetailCardInput,
 };
 use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_timeline};
+use forge_dispatch::triage::has_live_successor;
 use forge_infra::ports::{Clock, SystemClock, SystemRunner};
 use forge_project::{
     BugOutcome, BugRow, BugService, BugStatus, CloseKind, CommandRunner, CommitReadError,
@@ -958,7 +960,7 @@ pub fn decision_faces_at(
                 SpecService::from_shared(Arc::clone(&conn)),
                 dispatch.clone(),
             );
-            let transition_and_resolve = task_transition_write(dispatch);
+            let transition_and_resolve = task_transition_write(dispatch.clone());
             let accept = spec_accept_write(
                 root.clone(),
                 SpecService::from_shared(Arc::clone(&conn)),
@@ -969,39 +971,7 @@ pub fn decision_faces_at(
                 SpecService::from_shared(Arc::clone(&conn)),
                 Arc::clone(&clock),
             );
-            let derive_fix: FixWrite = {
-                let conn = Arc::clone(&conn);
-                let clock = Arc::clone(&clock);
-                Arc::new(move |project_key, task_id, title| {
-                    let guard = conn.lock().map_err(|_| conn_poisoned())?;
-                    let detail = task_detail(
-                        &guard,
-                        &TaskDetailInput {
-                            project_key,
-                            task_id,
-                        },
-                    )
-                    .map_err(|error| WriteFailure {
-                        code: error.code().to_owned(),
-                        detail: error.to_string(),
-                    })?;
-                    let fix = create_blocked_fix_card(
-                        &guard,
-                        clock.as_ref(),
-                        &BlockedFixCardInput {
-                            project_key,
-                            slug: &detail.card.slug,
-                            source_local_id: &detail.card.local_id,
-                            blocked_reason: &format!("待裁决批准派生修复卡：{title}"),
-                        },
-                    )
-                    .map_err(|error| WriteFailure {
-                        code: error.code().to_owned(),
-                        detail: error.to_string(),
-                    })?;
-                    Ok(fix.local_id)
-                })
-            };
+            let derive_fix = derive_fix_write(dispatch);
             let interrupt: TaskWrite = {
                 let write = Arc::clone(&transition_and_resolve);
                 Arc::new(move |project_key, task_id, note| {
@@ -1089,6 +1059,79 @@ pub fn decision_faces_at(
         }
         Err(error) => degraded_faces(&error.to_string()),
     }
+}
+
+fn derive_fix_write(dispatch: DispatchService) -> FixWrite {
+    Arc::new(move |project_key, task_id, title| {
+        dispatch
+            .with_event_log(|conn, clock| {
+                let detail = match task_detail(
+                    conn,
+                    &TaskDetailInput {
+                        project_key,
+                        task_id,
+                    },
+                ) {
+                    Ok(detail) => detail,
+                    Err(error) => {
+                        return Ok(Err(WriteFailure {
+                            code: error.code().to_owned(),
+                            detail: error.to_string(),
+                        }));
+                    }
+                };
+                if has_live_successor(conn, task_id)? {
+                    return Ok(Err(WriteFailure {
+                        code: "ERR_LIVE_FIX_CARD_EXISTS".to_owned(),
+                        detail: format!(
+                            "任务 {}/{} 已存在活跃修复卡，无需重复派生",
+                            detail.card.slug, detail.card.local_id
+                        ),
+                    }));
+                }
+                let fix = match create_blocked_fix_card(
+                    conn,
+                    clock,
+                    &BlockedFixCardInput {
+                        project_key,
+                        slug: &detail.card.slug,
+                        source_local_id: &detail.card.local_id,
+                        blocked_reason: &format!("待裁决手动派生修复卡：{title}"),
+                    },
+                ) {
+                    Ok(fix) => fix,
+                    Err(error) => {
+                        return Ok(Err(WriteFailure {
+                            code: error.code().to_owned(),
+                            detail: error.to_string(),
+                        }));
+                    }
+                };
+                let resolve_reason = format!("手动派生修复卡：{}", fix.local_id);
+                if let Err(error) = resolve_open_kinds(
+                    conn,
+                    clock,
+                    project_key,
+                    &detail.card.slug,
+                    task_id,
+                    &BLOCKED_KINDS,
+                    &resolve_reason,
+                ) {
+                    report_degraded(
+                        stderr_diag_sink(),
+                        "derive_fix_escalation",
+                        project_key,
+                        error.code(),
+                        &error.to_string(),
+                    );
+                }
+                Ok(Ok(fix.local_id))
+            })
+            .map_err(|error| WriteFailure {
+                code: error.code().to_owned(),
+                detail: error.to_string(),
+            })?
+    })
 }
 
 fn task_transition_write(dispatch: DispatchService) -> TaskStatusWrite {
@@ -2627,6 +2670,119 @@ mod tests {
             }
             _ => None,
         });
+        assert_eq!(open.len(), 0);
+    }
+
+    #[test]
+    fn decision_faces_derive_fix_rejects_live_successor_and_resolves_escalation_on_create() {
+        use forge_dispatch::escalations::{EscalationOpenInput, fold_open, open_escalation};
+        use forge_dispatch::events::{EventLog, Stream};
+
+        let root = tempfile::tempdir().expect("临时根");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        let specs = SpecService::from_shared(Arc::clone(&conn));
+        seed_projects(&specs, &["proj-a"]);
+        let clock = TestClock;
+        let source_id = "77777777-7777-4777-8777-777777777701";
+
+        {
+            let guard = conn.lock().expect("连接锁");
+            guard
+                .execute(
+                    "INSERT INTO task_tasks (id, project_key, slug, local_id, title, task_type, expert, task_status, brief, ac_json, priority, scope_json, context_json, tiers, complexity, created_at, updated_at)
+                     VALUES (?1, 'proj-a', 'fix-ui', '1.1', '受阻源卡', 'coding-feature', 'feature-dev', 'blocked', '', '[]', 'P1', '{}', '[]', '[\"internal-api\"]', 'medium', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                    [source_id],
+                )
+                .expect("预置受阻源卡");
+            open_escalation(
+                &guard,
+                &clock,
+                &EscalationOpenInput {
+                    project_key: "proj-a",
+                    slug: "fix-ui",
+                    kind: "triage_over_limit",
+                    task_id: source_id,
+                    local_id: "1.1",
+                    detail: "处置超限",
+                    session_id: None,
+                },
+            )
+            .expect("登记待裁决");
+        }
+
+        let faces = decision_faces_at(root.path(), stub_runner(), Arc::new(TestClock));
+        let first_fix_local_id = faces
+            .derive_fix_card("proj-a", source_id, "受阻源卡")
+            .expect("无活修复卡时应创建并解除待裁决");
+        assert_eq!(first_fix_local_id, "fix-1");
+
+        let first_fix_id: String = {
+            let guard = conn.lock().expect("连接锁");
+            let events = EventLog::new(&guard, &clock)
+                .list_by_scope("proj-a", Stream::Escalation, Some("fix-ui"))
+                .expect("读待裁决流");
+            let open = fold_open(&events, &|_| Some("blocked".to_owned()));
+            assert_eq!(open.len(), 0);
+            guard
+                .query_row(
+                    "SELECT id FROM task_tasks WHERE project_key = 'proj-a' AND slug = 'fix-ui' AND local_id = ?1",
+                    [&first_fix_local_id],
+                    |row| row.get(0),
+                )
+                .expect("查询首张修复卡")
+        };
+
+        let dup_pending = faces
+            .derive_fix_card("proj-a", source_id, "受阻源卡")
+            .expect_err("存在 pending 活修复卡时应拒绝重复派生");
+        assert_eq!(dup_pending.code, "ERR_LIVE_FIX_CARD_EXISTS");
+        assert!(dup_pending.detail.contains("已存在活跃修复卡"));
+
+        faces
+            .transition_task_status("proj-a", &first_fix_id, TaskStatus::Suspended, "挂起修复卡")
+            .expect("修复卡转 suspended");
+        let dup_suspended = faces
+            .derive_fix_card("proj-a", source_id, "受阻源卡")
+            .expect_err("存在 suspended 活修复卡时仍应拒绝重复派生");
+        assert_eq!(dup_suspended.code, "ERR_LIVE_FIX_CARD_EXISTS");
+
+        faces
+            .transition_task_status("proj-a", &first_fix_id, TaskStatus::Skipped, "跳过旧修复卡")
+            .expect("修复卡转 skipped");
+        {
+            let guard = conn.lock().expect("连接锁");
+            guard
+                .execute(
+                    "UPDATE task_tasks SET task_status = 'blocked' WHERE id = ?1",
+                    [source_id],
+                )
+                .expect("源卡回到受阻");
+            open_escalation(
+                &guard,
+                &clock,
+                &EscalationOpenInput {
+                    project_key: "proj-a",
+                    slug: "fix-ui",
+                    kind: "triage_replay_failed",
+                    task_id: source_id,
+                    local_id: "1.1",
+                    detail: "重放失败",
+                    session_id: None,
+                },
+            )
+            .expect("再次登记待裁决");
+        }
+
+        let second_fix_local_id = faces
+            .derive_fix_card("proj-a", source_id, "受阻源卡")
+            .expect("旧修复卡终态后可重新派生");
+        assert_eq!(second_fix_local_id, "fix-2");
+
+        let guard = conn.lock().expect("连接锁");
+        let events = EventLog::new(&guard, &clock)
+            .list_by_scope("proj-a", Stream::Escalation, Some("fix-ui"))
+            .expect("读待裁决流");
+        let open = fold_open(&events, &|_| Some("blocked".to_owned()));
         assert_eq!(open.len(), 0);
     }
 }

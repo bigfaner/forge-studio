@@ -32,18 +32,13 @@ pub struct PendingDecision {
     pub actions: Vec<&'static str>,
 }
 
-/// 工人提问族：triage Escalate 动作与 progress `blocked/ask-user` 同径开放的 kind。
 const ASK_USER_KIND: &str = "escalated";
-/// 效果失败三次重试用尽：triage 拒绝提交计次超限后开放的 kind。
 const OVER_LIMIT_KIND: &str = "triage_over_limit";
+const REPLAY_FAILED_KIND: &str = "triage_replay_failed";
 
 const SQL_PROJECT_STREAM: &str = "SELECT seq, id, project_key, slug, stream, event_type, entity_id, session_id, payload_json, created_at FROM dispatch_events WHERE project_key = ?1 AND stream = ?2 ORDER BY seq ASC";
 
-const SQL_PROJECT_TASKS: &str = "SELECT t.id, t.title, t.task_status, t.scope_json,
-       (SELECT s.evidence_json FROM task_settlements s
-        WHERE s.task_id = t.id AND s.result = 'blocked'
-        ORDER BY s.seq DESC LIMIT 1) AS blocked_evidence
-FROM task_tasks t WHERE t.project_key = ?1 ORDER BY t.created_at DESC, t.rowid DESC";
+const SQL_PROJECT_TASKS: &str = "SELECT id, title, task_status, scope_json FROM task_tasks WHERE project_key = ?1 ORDER BY created_at DESC, rowid DESC";
 
 const SQL_SPEC_SLUG_BY_ID: &str = "SELECT slug FROM spec_specs WHERE project_key = ?1 AND id = ?2";
 
@@ -58,13 +53,14 @@ pub fn pending_decisions(
     let escalation_events = read_stream(conn, project_key, Stream::Escalation)?;
     let tasks = TaskIndex::load(conn, project_key)?;
     let status_of = |task_id: &str| tasks.status_of(task_id);
+    let open_escalations = select_open_escalations(&escalation_events, &status_of);
 
     let mut rows = Vec::new();
     rows.extend(input_undelivered(&attempt_events, &tasks));
-    rows.extend(awaiting_answer(&escalation_events, &status_of, &tasks));
+    rows.extend(awaiting_answer(&open_escalations, &tasks));
     rows.extend(awaiting_approval(conn, project_key)?);
     rows.extend(awaiting_acceptance(conn, awaiting, project_key)?);
-    rows.extend(blocked_failed(&escalation_events, &status_of, &tasks));
+    rows.extend(blocked_failed(&open_escalations, &tasks));
     Ok(rows)
 }
 
@@ -90,11 +86,12 @@ pub fn pending_decision_counts(
         let escalation_events = &escalation_events[index];
         let tasks = &task_indexes[index];
         let status_of = |task_id: &str| tasks.status_of(task_id);
+        let open_escalations = select_open_escalations(escalation_events, &status_of);
         let count = input_undelivered(attempt_events, tasks).len()
-            + awaiting_answer(escalation_events, &status_of, tasks).len()
+            + awaiting_answer(&open_escalations, tasks).len()
             + approval_counts.get(*project_key).copied().unwrap_or(0)
             + awaiting_of(awaiting_by_project, project_key).len()
-            + blocked_failed(escalation_events, &status_of, tasks).len();
+            + blocked_failed(&open_escalations, tasks).len();
         counts.push(((*project_key).to_owned(), count as u64));
     }
     Ok(counts)
@@ -145,15 +142,47 @@ fn worker_signal_received(events: &[DispatchEvent], attempt_id: &str) -> bool {
     })
 }
 
-fn awaiting_answer(
+fn escalation_priority(kind: &str) -> Option<u8> {
+    match kind {
+        escalations::BRANCH_CHECK_KIND => Some(0),
+        ASK_USER_KIND => Some(1),
+        OVER_LIMIT_KIND => Some(2),
+        REPLAY_FAILED_KIND => Some(3),
+        _ => None,
+    }
+}
+
+fn select_open_escalations(
     events: &[DispatchEvent],
     status_of: &dyn Fn(&str) -> Option<String>,
+) -> Vec<escalations::EscalationOpenedPayload> {
+    let mut best: HashMap<String, (u8, i64, escalations::EscalationOpenedPayload)> = HashMap::new();
+    for (event, payload) in escalations::fold_open(events, status_of) {
+        let Some(priority) = escalation_priority(&payload.kind) else {
+            continue;
+        };
+        let replace = match best.get(&payload.task_id) {
+            Some((current_priority, current_seq, _)) => {
+                priority < *current_priority
+                    || (priority == *current_priority && event.seq > *current_seq)
+            }
+            None => true,
+        };
+        if replace {
+            best.insert(payload.task_id.clone(), (priority, event.seq, payload));
+        }
+    }
+    best.into_values().map(|(_, _, payload)| payload).collect()
+}
+
+fn awaiting_answer(
+    open_escalations: &[escalations::EscalationOpenedPayload],
     tasks: &TaskIndex,
 ) -> Vec<PendingDecision> {
-    let mut rows: Vec<_> = escalations::fold_open(events, status_of)
-        .into_iter()
-        .filter(|(_, payload)| payload.kind == ASK_USER_KIND)
-        .map(|(_, payload)| {
+    let mut rows: Vec<_> = open_escalations
+        .iter()
+        .filter(|payload| payload.kind == ASK_USER_KIND)
+        .map(|payload| {
             task_decision(
                 PendingKind::AwaitingAnswer,
                 &payload.task_id,
@@ -268,46 +297,41 @@ fn spec_doc_path(
 }
 
 fn blocked_failed(
-    events: &[DispatchEvent],
-    status_of: &dyn Fn(&str) -> Option<String>,
+    open_escalations: &[escalations::EscalationOpenedPayload],
     tasks: &TaskIndex,
 ) -> Vec<PendingDecision> {
-    let mut rows: Vec<_> = tasks
-        .blocked()
-        .map(|entry| PendingDecision {
-            kind: PendingKind::BlockedFailed,
-            key: entry.id.clone(),
-            title: entry.title.clone(),
-            phase: "blocked",
-            reason: entry
-                .blocked_reason
-                .clone()
-                .or_else(|| Some("任务处于受阻状态，等待人工处置".to_owned())),
-            ref_paths: entry.ref_paths.clone(),
-            actions: vec!["重试", "转中断"],
+    let mut rows: Vec<_> = open_escalations
+        .iter()
+        .filter(|payload| payload.kind != ASK_USER_KIND)
+        .map(|payload| {
+            let (phase, default_reason, actions) = match payload.kind.as_str() {
+                escalations::BRANCH_CHECK_KIND => (
+                    "branch_check",
+                    "提交分支校验回退失败，等待人工处置",
+                    vec!["转中断"],
+                ),
+                REPLAY_FAILED_KIND => (
+                    "blocked",
+                    "处置缓存重放失败，等待人工处置",
+                    vec!["手动派生修复卡", "转中断"],
+                ),
+                _ => (
+                    "blocked",
+                    "效果失败重试次数已达上限，等待人工处置",
+                    vec!["手动派生修复卡", "转中断"],
+                ),
+            };
+            task_decision(
+                PendingKind::BlockedFailed,
+                &payload.task_id,
+                &payload.local_id,
+                tasks,
+                phase,
+                non_empty(&payload.detail).or_else(|| Some(default_reason.to_owned())),
+                actions,
+            )
         })
         .collect();
-    rows.extend(
-        escalations::fold_open(events, status_of)
-            .into_iter()
-            .filter(|(_, payload)| payload.kind == OVER_LIMIT_KIND)
-            .map(|(event, payload)| PendingDecision {
-                kind: PendingKind::BlockedFailed,
-                key: event
-                    .entity_id
-                    .clone()
-                    .unwrap_or_else(|| payload.task_id.clone()),
-                title: tasks
-                    .title_of(&payload.task_id)
-                    .unwrap_or(&payload.local_id)
-                    .to_owned(),
-                phase: "blocked",
-                reason: non_empty(&payload.detail)
-                    .or_else(|| Some("效果失败重试次数已达上限，等待人工处置".to_owned())),
-                ref_paths: tasks.ref_paths_of(&payload.task_id),
-                actions: vec!["重试", "转中断"],
-            }),
-    );
     rows.sort_by(|a, b| a.key.cmp(&b.key));
     rows
 }
@@ -337,23 +361,11 @@ fn non_empty(text: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn blocked_reason_from_evidence(evidence_json: Option<&str>) -> Option<String> {
-    evidence_json
-        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-        .and_then(|value| {
-            value
-                .get("reason")
-                .and_then(serde_json::Value::as_str)
-                .and_then(non_empty)
-        })
-}
-
 struct TaskEntry {
     id: String,
     title: String,
     status: Option<String>,
     ref_paths: Vec<String>,
-    blocked_reason: Option<String>,
 }
 
 struct TaskIndex(Vec<TaskEntry>);
@@ -364,13 +376,11 @@ impl TaskIndex {
         let entries = statement
             .query_map(params![project_key], |row| {
                 let scope_json: Option<String> = row.get(3)?;
-                let blocked_evidence: Option<String> = row.get(4)?;
                 Ok(TaskEntry {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     status: row.get(2)?,
                     ref_paths: scope_json.as_deref().map_or_default(scope_ref_paths),
-                    blocked_reason: blocked_reason_from_evidence(blocked_evidence.as_deref()),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -390,14 +400,6 @@ impl TaskIndex {
             .map_or_default(|entry| entry.ref_paths.clone())
     }
 
-    fn blocked(&self) -> impl Iterator<Item = &TaskEntry> {
-        self.0
-            .iter()
-            .filter(|entry| entry.status.as_deref() == Some("blocked"))
-    }
-
-    /// 批量装载：一条 SQL 覆盖全部 project_key，项目内排序（created_at / id）不变，
-    /// 返回与输入键序一一对应的索引（库中无任务的项目得到空索引）。
     fn load_for_keys(conn: &Connection, project_keys: &[&str]) -> Result<Vec<Self>, DispatchError> {
         let sql = format!(
             "SELECT id, title, task_status, scope_json, project_key FROM task_tasks WHERE project_key IN ({}) ORDER BY project_key ASC, created_at DESC, rowid DESC",
@@ -413,7 +415,6 @@ impl TaskIndex {
                     title: row.get(1)?,
                     status: row.get(2)?,
                     ref_paths: scope_json.as_deref().map_or_default(scope_ref_paths),
-                    blocked_reason: None,
                 },
             ))
         })?;
@@ -537,6 +538,11 @@ mod tests {
             escalations::BLOCKED_KINDS.contains(&OVER_LIMIT_KIND),
             "效果超限 kind 必须落在 escalation 受阻词表内"
         );
+        assert!(
+            escalations::BLOCKED_KINDS.contains(&REPLAY_FAILED_KIND),
+            "重放失败 kind 必须落在 escalation 受阻词表内"
+        );
+        assert_eq!(escalation_priority(escalations::BRANCH_CHECK_KIND), Some(0));
     }
 
     #[test]
