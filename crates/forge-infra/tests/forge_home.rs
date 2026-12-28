@@ -139,7 +139,7 @@ fn forge_home_env_hit_takes_first_level() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn env_without_db_falls_to_global_pointer() -> Result<(), Box<dyn Error>> {
+fn env_without_db_creates_under_env_root_without_fallback() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
     let env_root = build_env_forge_home(&mut probe, tmp.path());
@@ -148,26 +148,48 @@ fn env_without_db_falls_to_global_pointer() -> Result<(), Box<dyn Error>> {
     probe.mark_db(&pointer_root);
     probe.mark_db(&user_default);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
-    assert_ne!(result.root, env_root, "库文件不在的前一级不得命中");
-    assert_eq!(result.root, pointer_root);
-    assert_eq!(result.level, FoundLevel::GlobalPointer);
-    assert!(!result.created);
+    assert_eq!(result.root, env_root);
+    assert_eq!(result.level, FoundLevel::EnvForgeHome);
+    assert!(result.created);
+    assert!(
+        fs::metadata(env_root.join("db").join("forge"))?.is_dir(),
+        "显式 FORGE_HOME 尚无库时应直接在其下创建 db/forge"
+    );
     Ok(())
 }
 
 #[test]
-fn global_pointer_without_db_falls_to_user_default() -> Result<(), Box<dyn Error>> {
+fn global_pointer_without_db_creates_under_pointer_without_fallback() -> Result<(), Box<dyn Error>>
+{
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let _env_root = build_env_forge_home(&mut probe, tmp.path());
-    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let pointer_root = build_pointer_root(&probe, tmp.path())?;
     let user_default = user_default_root(&probe);
     let appdata_root = build_appdata_root(&mut probe, tmp.path());
     probe.mark_db(&user_default);
     probe.mark_db(&appdata_root);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
-    assert_eq!(result.root, user_default);
-    assert_eq!(result.level, FoundLevel::UserDefault);
+    assert_eq!(result.root, pointer_root);
+    assert_eq!(result.level, FoundLevel::GlobalPointer);
+    assert!(result.created);
+    assert!(
+        fs::metadata(pointer_root.join("db").join("forge"))?.is_dir(),
+        "显式全局根指针指向新目录时应直接在其下创建 db/forge，不得回落旧库"
+    );
+    Ok(())
+}
+
+#[test]
+fn global_pointer_with_db_hits_without_recreating() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let pointer_root = build_pointer_root(&probe, tmp.path())?;
+    let user_default = user_default_root(&probe);
+    probe.mark_db(&pointer_root);
+    probe.mark_db(&user_default);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
+    assert_eq!(result.root, pointer_root);
+    assert_eq!(result.level, FoundLevel::GlobalPointer);
     assert!(!result.created);
     Ok(())
 }
@@ -191,8 +213,6 @@ fn user_default_beats_appdata_when_both_exist() -> Result<(), Box<dyn Error>> {
 fn user_default_without_db_falls_to_appdata_level() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let _env_root = build_env_forge_home(&mut probe, tmp.path());
-    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
     let appdata_root = build_appdata_root(&mut probe, tmp.path());
     probe.mark_db(&appdata_root);
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
@@ -206,8 +226,6 @@ fn user_default_without_db_falls_to_appdata_level() -> Result<(), Box<dyn Error>
 fn no_level_hits_falls_to_user_default_and_creates() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let _env_root = build_env_forge_home(&mut probe, tmp.path());
-    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
     let _appdata_root = build_appdata_root(&mut probe, tmp.path());
     let expected = tmp.path().join(".dsh").join("forge");
     let result = discover_forge_home(&probe).expect("forge 根发现应成功");
@@ -248,8 +266,6 @@ fn empty_env_var_is_treated_as_missing() -> Result<(), Box<dyn Error>> {
 fn create_dir_failure_returns_error_with_reason() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
-    let _env_root = build_env_forge_home(&mut probe, tmp.path());
-    let _pointer_root = build_pointer_root(&probe, tmp.path())?;
     let _appdata_root = build_appdata_root(&mut probe, tmp.path());
     fs::create_dir_all(tmp.path().join(".dsh").join("forge").join("db"))?;
     fs::write(

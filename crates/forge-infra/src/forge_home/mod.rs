@@ -183,8 +183,44 @@ pub fn detect_forge_db_candidates(probe: &impl EnvProbe) -> Vec<ForgeDbCandidate
     candidates
 }
 
+fn create_db_dir(root: &Path) -> io::Result<()> {
+    let db_dir = DB_SUBDIR
+        .iter()
+        .fold(root.to_path_buf(), |p, part| p.join(part));
+    fs::create_dir_all(&db_dir)
+}
+
+fn ensure_explicit_root(
+    probe: &impl EnvProbe,
+    root: PathBuf,
+    level: FoundLevel,
+) -> io::Result<ForgeHome> {
+    if probe.path_exists(&forge_db_path(&root)) {
+        return Ok(ForgeHome {
+            root,
+            level,
+            created: false,
+        });
+    }
+    create_db_dir(&root)?;
+    Ok(ForgeHome {
+        root,
+        level,
+        created: true,
+    })
+}
+
 pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error> {
-    for (level, root) in candidate_roots(probe) {
+    if let Some(root) = non_empty_env(probe, "FORGE_HOME").map(PathBuf::from) {
+        return ensure_explicit_root(probe, root, FoundLevel::EnvForgeHome);
+    }
+    if let Some(root) = read_global_pointer(probe).ok().flatten() {
+        return ensure_explicit_root(probe, root, FoundLevel::GlobalPointer);
+    }
+    for (level, root) in [
+        (FoundLevel::UserDefault, Some(user_default_root(probe))),
+        (FoundLevel::AppData, app_data_root(probe)),
+    ] {
         if let Some(root) = root
             && probe.path_exists(&forge_db_path(&root))
         {
@@ -197,11 +233,7 @@ pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error
     }
 
     let root = user_default_root(probe);
-    let mut db_dir = root.clone();
-    for part in DB_SUBDIR {
-        db_dir.push(part);
-    }
-    fs::create_dir_all(&db_dir)?;
+    create_db_dir(&root)?;
     Ok(ForgeHome {
         root,
         level: FoundLevel::UserDefault,
