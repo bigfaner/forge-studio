@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
@@ -782,6 +782,14 @@ impl ExpertsPage {
         cx.notify();
     }
 
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub fn search_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
+    }
+
     fn save_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.state.edit.clone() else {
             return;
@@ -1328,6 +1336,14 @@ impl ExpertsPage {
                 .into_any_element(),
         };
         v_flex()
+            .key_context(crate::shell::EDITOR_KEY_CONTEXT)
+            .on_action(
+                cx.listener(move |page, _: &crate::shell::Save, window, cx| {
+                    if !busy && name_valid {
+                        page.save_edit(window, cx);
+                    }
+                }),
+            )
             .flex_1()
             .min_h_0()
             .min_w_0()

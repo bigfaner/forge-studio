@@ -24,9 +24,10 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 
 use crate::Studio;
@@ -818,6 +819,14 @@ impl LedgerPage {
         self.filter.page = 1;
         cx.notify();
         self.reload(cx);
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub fn search_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
     }
 
     fn apply_filter(&mut self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut LedgerFilter)) {

@@ -71,9 +71,14 @@ gpui_kit::actions!(
         NavigateForward,
         ToggleCommandPalette,
         ToggleLeftPanel,
-        ToggleRightPanel
+        ToggleRightPanel,
+        FocusSearch,
+        Save
     ]
 );
+
+/// 技能 / 专家编辑器子树的键位上下文：`secondary-s` 只在此注册，编辑器不在场时按键无落点。
+pub const EDITOR_KEY_CONTEXT: &str = "CapabilityEditor";
 
 const KEY_CONTEXT: &str = "Studio";
 
@@ -87,8 +92,8 @@ const KEY_ACTIONS: [(NavDirection, ActionFactory); 2] = [
     (NavDirection::Forward, || Box::new(NavigateForward)),
 ];
 
-/// 1.1 `secondary` 系键位（⌘K / ⌘B / ⌘⇧B …）→ action，键位源取自 `shortcuts` 表。
-const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 3] = [
+/// 1.1 `secondary` 系键位（⌘K / ⌘B / ⌘⇧B / ⌘F …）→ action，键位源取自 `shortcuts` 表。
+const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 4] = [
     (shortcuts::Action::CommandPalette, || {
         Box::new(ToggleCommandPalette)
     }),
@@ -98,7 +103,14 @@ const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 3] = [
     (shortcuts::Action::ToggleRightPanel, || {
         Box::new(ToggleRightPanel)
     }),
+    (shortcuts::Action::Find, || Box::new(FocusSearch)),
 ];
+
+/// 挂在特定键位上下文上的 `secondary` 系键位：(上下文, 键位表行, action)。
+const CONTEXT_SECONDARY_KEY_ACTIONS: [(&str, shortcuts::Action, ActionFactory); 1] =
+    [(EDITOR_KEY_CONTEXT, shortcuts::Action::Save, || {
+        Box::new(Save)
+    })];
 
 /// 技能 / 专家列表（`widgets::CAPABILITY_LIST_CONTEXT` 上下文）的 ↑ / ↓ / Enter。
 const LIST_KEY_ACTIONS: [(&str, ActionFactory); 3] = [
@@ -204,7 +216,7 @@ fn secondary_binding(
         .unwrap_or_else(|| unreachable!("1.1 键位表含 {action:?} 行"))
 }
 
-fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
+pub(crate) fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
     let context = Rc::new(match KeyBindingContextPredicate::parse(KEY_CONTEXT) {
         Ok(predicate) => predicate,
         Err(_) => unreachable!("键位上下文是静态合法语法"),
@@ -237,38 +249,94 @@ fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
                 Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
             }
         }))
-        .chain(context_key_bindings(
-            widgets::CAPABILITY_LIST_CONTEXT,
-            &LIST_KEY_ACTIONS,
-            cx,
-        ))
-        .chain(context_key_bindings(
-            TREE_RAIL_KEY_CONTEXT,
-            &TREE_RAIL_KEY_ACTIONS,
-            cx,
-        ))
+        .chain(LIST_KEY_ACTIONS.iter().map(|(key, action)| {
+            context_key_binding(widgets::CAPABILITY_LIST_CONTEXT, key, action(), cx)
+        }))
+        .chain(
+            TREE_RAIL_KEY_ACTIONS
+                .iter()
+                .map(|(key, action)| context_key_binding(TREE_RAIL_KEY_CONTEXT, key, action(), cx)),
+        )
+        .chain(
+            CONTEXT_SECONDARY_KEY_ACTIONS
+                .iter()
+                .map(|(context, action, factory)| {
+                    context_key_binding(
+                        context,
+                        &secondary_keystroke_source(*action),
+                        factory(),
+                        cx,
+                    )
+                }),
+        )
         .collect()
 }
 
-fn context_key_bindings(
+fn context_key_binding(
     context_name: &str,
-    actions: &[(&str, ActionFactory)],
+    key: &str,
+    action: Box<dyn Action>,
     cx: &App,
-) -> Vec<KeyBinding> {
+) -> KeyBinding {
     let context = Rc::new(match KeyBindingContextPredicate::parse(context_name) {
         Ok(predicate) => predicate,
         Err(_) => unreachable!("键位上下文是静态合法语法"),
     });
-    actions
-        .iter()
-        .map(|(key, action)| {
-            match KeyBinding::load(key, action(), Some(Rc::clone(&context)), false, None, cx) {
-                Ok(binding) => binding,
-                Err(_) => unreachable!("列表键位只含合法键名"),
-            }
-        })
-        .collect()
+    match KeyBinding::load(key, action, Some(context), false, None, cx) {
+        Ok(binding) => binding,
+        Err(_) => unreachable!("键位表只含合法键名"),
+    }
 }
+
+/// 当前页视图是 `Page` 时执行其 `focus_search`。
+fn focus_search_in<Page: 'static>(
+    view: AnyView,
+    window: &mut Window,
+    cx: &mut App,
+    focus_search: fn(&mut Page, &mut Window, &mut Context<Page>),
+) {
+    if let Ok(page) = view.downcast::<Page>() {
+        page.update(cx, |page, cx| focus_search(page, window, cx));
+    }
+}
+
+fn focus_skills_search(view: AnyView, window: &mut Window, cx: &mut App) {
+    focus_search_in(
+        view,
+        window,
+        cx,
+        crate::skills_page::SkillsPage::focus_search,
+    );
+}
+
+fn focus_experts_search(view: AnyView, window: &mut Window, cx: &mut App) {
+    focus_search_in(
+        view,
+        window,
+        cx,
+        crate::experts_page::ExpertsPage::focus_search,
+    );
+}
+
+fn focus_integration_search(view: AnyView, window: &mut Window, cx: &mut App) {
+    focus_search_in(
+        view,
+        window,
+        cx,
+        crate::integration_page::IntegrationPage::focus_search,
+    );
+}
+
+fn focus_ledger_search(view: AnyView, window: &mut Window, cx: &mut App) {
+    focus_search_in(
+        view,
+        window,
+        cx,
+        crate::pages::project::ledger::LedgerPage::focus_search,
+    );
+}
+
+type FocusSearchFn = fn(AnyView, &mut Window, &mut App);
 
 /// 一条浏览历史 = 用户当时看到的整页：页面、面包屑归属链与页内选中。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,6 +457,7 @@ pub struct Studio {
     palette: Option<PaletteSession>,
     palette_dialog: Option<DialogId>,
     focus_handle: OnceCell<FocusHandle>,
+    focus_restore: OnceCell<Subscription>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -523,6 +592,7 @@ impl Studio {
             palette: None,
             palette_dialog: None,
             focus_handle: OnceCell::new(),
+            focus_restore: OnceCell::new(),
         };
         let key_bindings = studio_key_bindings(cx);
         cx.bind_keys(key_bindings);
@@ -1017,6 +1087,31 @@ impl Studio {
         self.palette
             .as_ref()
             .map(|session| session.state.read(cx).focus_handle(cx))
+    }
+
+    fn focus_page_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let focus_search: FocusSearchFn = match self.current_page() {
+            PageId::Skills => focus_skills_search,
+            PageId::Experts => focus_experts_search,
+            PageId::Integration => focus_integration_search,
+            PageId::Ledger => focus_ledger_search,
+            _ => return,
+        };
+        let view = self.page_view(self.current_page());
+        if let Some(view) = view {
+            focus_search(view, window, cx);
+        }
+    }
+
+    /// 持焦元素随页面切换或编辑器退出被卸载后，焦点落到最近的存活祖先，
+    /// 否则按键分发只剩窗口根节点，壳级键位全部失效。
+    fn restore_focus_after_focus_lost(window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = window.focus_lost_restore_target(cx) {
+            window.focus(&target, cx);
+        }
     }
 
     pub fn can_go(&self, direction: NavDirection) -> bool {
@@ -2719,6 +2814,11 @@ impl Render for Studio {
         }
         let theme = cx.theme().clone();
         let focus_handle = self.focus_handle.get_or_init(|| cx.focus_handle()).clone();
+        self.focus_restore.get_or_init(|| {
+            cx.on_focus_lost(window, |_, window, cx| {
+                Self::restore_focus_after_focus_lost(window, cx);
+            })
+        });
         if window.focused(cx).is_none() {
             window.focus(&focus_handle, cx);
         }
@@ -2759,6 +2859,9 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|studio, _: &ToggleRightPanel, _, cx| {
                 studio.toggle_right_drawer(cx);
+            }))
+            .on_action(cx.listener(|studio, _: &FocusSearch, window, cx| {
+                studio.focus_page_search(window, cx);
             }))
             .size_full()
             .bg(theme.background)
@@ -2852,6 +2955,7 @@ mod tests {
             palette: None,
             palette_dialog: None,
             focus_handle: OnceCell::new(),
+            focus_restore: OnceCell::new(),
         }
     }
 
@@ -4858,6 +4962,76 @@ mod tests {
             !cx.update_window(window.into(), |_, window, cx| window.has_active_dialog(cx))
                 .expect("读对话框态"),
             "确认后面板关闭"
+        );
+    }
+
+    fn assert_secondary_f_focuses_search<Page: 'static>(
+        page: PageId,
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        studio: &Entity<Studio>,
+        cx: &mut gpui_kit::TestAppContext,
+        focus_handle: fn(&Page, &App) -> FocusHandle,
+    ) {
+        studio.update(cx, |studio, cx| {
+            studio.open_page(page);
+            cx.notify();
+        });
+        let find_key = secondary_keystroke_source(shortcuts::Action::Find);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let key = Keystroke::parse_with_os(&find_key, cx.platform_info().os)
+                .unwrap_or_else(|_| panic!("按键 {find_key} 应是合法 keystroke"));
+            window.dispatch_keystroke(key, cx);
+            window.render_frame(cx);
+        })
+        .expect("⌘F 分发");
+        let expected = cx.update(|cx| {
+            let view = studio
+                .read(cx)
+                .page_view(page)
+                .unwrap_or_else(|| panic!("页面 {page:?} 视图应已创建"));
+            let entity = view
+                .downcast::<Page>()
+                .unwrap_or_else(|_| panic!("页面 {page:?} 视图类型不符"));
+            entity.read_with(cx, focus_handle)
+        });
+        let focused = cx
+            .update_window(window.into(), |_, window, cx| window.focused(cx))
+            .expect("读焦点");
+        assert_eq!(focused, Some(expected), "{page:?} 页 ⌘F 后搜索框持有焦点");
+    }
+
+    #[gpui_kit::test]
+    fn secondary_f_focuses_current_page_search(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, studio) = open_studio_with_history(cx);
+        assert_secondary_f_focuses_search(
+            PageId::Skills,
+            window,
+            &studio,
+            cx,
+            crate::skills_page::SkillsPage::search_focus_handle,
+        );
+        assert_secondary_f_focuses_search(
+            PageId::Experts,
+            window,
+            &studio,
+            cx,
+            crate::experts_page::ExpertsPage::search_focus_handle,
+        );
+        assert_secondary_f_focuses_search(
+            PageId::Integration,
+            window,
+            &studio,
+            cx,
+            crate::integration_page::IntegrationPage::search_focus_handle,
+        );
+        assert_secondary_f_focuses_search(
+            PageId::Ledger,
+            window,
+            &studio,
+            cx,
+            crate::pages::project::ledger::LedgerPage::search_focus_handle,
         );
     }
 

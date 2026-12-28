@@ -2,7 +2,8 @@
 //! 快捷键沿历史前进/后退，脏编辑态回退先弹离开确认；⌘K 快速跳转面板在
 //! 任意页打开并聚焦输入、键入过滤、回车直达；⌘B / ⌘⇧B 切换左树与右栏零竖条收起/展开；
 //! 技能 / 专家列表持焦点时 ↑ / ↓ 移动焦点并滚入视口、Enter 打开，搜索框内的方向键归输入框；
-//! 项目导航左树 ↑ / ↓ 高亮跟随并滚入视口、Enter 展开分支或打开叶子、↑ 回到上一项。
+//! 项目导航左树 ↑ / ↓ 高亮跟随并滚入视口、Enter 展开分支或打开叶子、↑ 回到上一项；
+//! 技能 / 专家编辑器内 ⌘S 落盘并弹保存 toast，含搜索框的各页 ⌘F 聚焦本页搜索框。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,14 +23,18 @@ use forge_ui::shell::NavDirection;
 use forge_ui::shell::shortcuts::Action;
 use forge_ui::shell::secondary_keystroke_source;
 use forge_ui::shell::command_palette::keystroke_source;
-use forge_ui::skills_page::SkillView;
+use forge_ui::skills_page::{SkillView, SkillsPage};
 use gpui_kit::component::IndexPath;
 use gpui_kit::test::TestWindowExt as _;
 use forge_ui::Studio;
 use gpui_kit::{App, ElementId, Point, SharedString, Size, Window, px};
 
+use forge_ui::experts_page::ExpertsPage;
+use forge_ui::integration_page::IntegrationPage;
+use forge_ui::pages::project::ledger::LedgerPage;
+
 use super::support::{
-    capability_home, click, click_sidebar, experts_state, fixture_act, scenario,
+    capability_home, click, click_sidebar, experts_state, fixture_act, page_of, scenario,
     scenario_at, settle_projects_loaded, skills_state,
 };
 use crate::harness::{Expect, Scenario, Step, frame, id, probe_point, settle_when};
@@ -735,6 +740,142 @@ fn tree_navigation_scenario() -> Scenario {
     )
 }
 
+fn expect_search_focused(page: PageId) -> Expect {
+    Box::new(move |studio: &Studio, window: &Window, cx: &App| {
+        let expected = match page {
+            PageId::Skills => page_of(studio, page)
+                .downcast::<SkillsPage>()
+                .expect("技能页视图类型")
+                .read(cx)
+                .search_focus_handle(cx),
+            PageId::Experts => page_of(studio, page)
+                .downcast::<ExpertsPage>()
+                .expect("专家页视图类型")
+                .read(cx)
+                .search_focus_handle(cx),
+            PageId::Integration => page_of(studio, page)
+                .downcast::<IntegrationPage>()
+                .expect("集成页视图类型")
+                .read(cx)
+                .search_focus_handle(cx),
+            PageId::Ledger => page_of(studio, page)
+                .downcast::<LedgerPage>()
+                .expect("台账页视图类型")
+                .read(cx)
+                .search_focus_handle(cx),
+            other => panic!("{other:?} 不在 ⌘F 用例内"),
+        };
+        assert_eq!(
+            window.focused(cx),
+            Some(expected),
+            "{page:?} 页 ⌘F 后搜索框应持有焦点"
+        );
+    })
+}
+
+fn settle_edit_name(page: PageId, name: &'static str) -> Step {
+    settle_when(
+        "草稿名称已键入",
+        move |studio, _, cx| {
+            let editing = match page {
+                PageId::Skills => skills_state(studio, cx).edit.as_ref().map(|draft| draft.name.clone()),
+                PageId::Experts => experts_state(studio, cx).edit.as_ref().map(|draft| draft.name.clone()),
+                other => panic!("{other:?} 不在 ⌘S 用例内"),
+            };
+            editing.as_deref() == Some(name)
+        },
+    )
+}
+
+fn settle_saved(
+    page: PageId,
+    name: &'static str,
+    relative: &'static str,
+    snapshot: &'static str,
+) -> Vec<Step> {
+    let saved_path = capability_home().join("capabilities").join(relative);
+    vec![
+        press_secondary(Action::Save),
+        settle_when(
+            "⌘S 保存后退出编辑态",
+            move |studio, _, cx| match page {
+                PageId::Skills => skills_state(studio, cx).edit.is_none() && !skills_state(studio, cx).busy,
+                PageId::Experts => experts_state(studio, cx).edit.is_none() && !experts_state(studio, cx).busy,
+                other => panic!("{other:?} 不在 ⌘S 用例内"),
+            },
+        ),
+        Step::ExpectState(Box::new(move |_, _, _| {
+            assert!(
+                saved_path.is_file(),
+                "⌘S 应把 {name} 正本落盘：{}",
+                saved_path.display()
+            );
+        })),
+        settle_when(
+            "保存 toast 出现",
+            |_, window, _| !window.find_all(ElementId::from("notification")).is_empty(),
+        ),
+        Step::Snapshot(snapshot),
+    ]
+}
+
+fn save_and_find_scenario() -> Scenario {
+    let mut steps = vec![preset_list_skills(), settle_projects_loaded()];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend([
+        click("点击首个技能卡使页面持焦点", id("entry-card-0")),
+        press_secondary(Action::Find),
+        Step::ExpectState(expect_search_focused(PageId::Skills)),
+        Step::Snapshot("find-focuses-skills-search"),
+        click("新建技能", id("skill-new")),
+        click("技能标识输入框", id("skill-edit-name")),
+        Step::Keystrokes {
+            text: "walksaveskill",
+        },
+        settle_edit_name(PageId::Skills, "walksaveskill"),
+    ]);
+    steps.extend(settle_saved(
+        PageId::Skills,
+        "walksaveskill",
+        "skills/walksaveskill/SKILL.md",
+        "secondary-s-saves-skill",
+    ));
+    steps.extend(click_sidebar(PageId::Experts));
+    steps.extend([
+        click("新建专家", id("expert-new")),
+        click("专家标识输入框", id("expert-edit-name")),
+        Step::Keystrokes {
+            text: "walksaveexpert",
+        },
+        settle_edit_name(PageId::Experts, "walksaveexpert"),
+    ]);
+    steps.extend(settle_saved(
+        PageId::Experts,
+        "walksaveexpert",
+        "experts/walksaveexpert.md",
+        "secondary-s-saves-expert",
+    ));
+    steps.extend([
+        click("点击首个专家卡使页面持焦点", id("entry-card-0")),
+        press_secondary(Action::Find),
+        Step::ExpectState(expect_search_focused(PageId::Experts)),
+        Step::Snapshot("find-focuses-experts-search"),
+    ]);
+    steps.extend(click_sidebar(PageId::Integration));
+    steps.extend([
+        press_secondary(Action::Find),
+        Step::ExpectState(expect_search_focused(PageId::Integration)),
+        Step::Snapshot("find-focuses-integration-search"),
+    ]);
+    steps.extend(super::ledger::nav_to_ledger());
+    steps.extend([
+        press_secondary(Action::Find),
+        Step::ExpectState(expect_search_focused(PageId::Ledger)),
+        Step::Snapshot("find-focuses-ledger-search"),
+    ]);
+    scenario("keyboard-save-and-find", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         nav_history_scenario(),
@@ -743,5 +884,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         list_navigation_scenario(),
         experts_list_scenario(),
         tree_navigation_scenario(),
+        save_and_find_scenario(),
     ]
 }

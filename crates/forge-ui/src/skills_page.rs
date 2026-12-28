@@ -15,9 +15,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    Styled, Subscription, TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
@@ -1059,6 +1059,14 @@ impl SkillsPage {
         cx.notify();
     }
 
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub fn search_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
+    }
+
     fn save_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.state.edit.clone() else {
             return;
@@ -1766,6 +1774,14 @@ impl SkillsPage {
                 .child(tree),
         );
         v_flex()
+            .key_context(crate::shell::EDITOR_KEY_CONTEXT)
+            .on_action(
+                cx.listener(move |page, _: &crate::shell::Save, window, cx| {
+                    if !busy && name_valid {
+                        page.save_edit(window, cx);
+                    }
+                }),
+            )
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -2631,7 +2647,7 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 8] = [
+    const ROUTING_TESTS: [&str; 9] = [
         "skills_page::tests::detail_head_edit_callback_routes_to_page_edit",
         "skills_page::tests::detail_head_has_no_install_button_or_enable_hint",
         "skills_page::tests::scan_failed_banner_renders_with_builtin_entries_on_custom_error",
@@ -2640,6 +2656,7 @@ mod tests {
         "skills_page::tests::toolbar_target_dir_hint_appears_only_in_agent_render",
         "skills_page::tests::loading_skeleton_renders_when_scan_is_loading",
         "skills_page::tests::empty_state_renders_when_query_matches_nothing",
+        "skills_page::tests::secondary_s_in_edit_saves_to_disk",
     ];
 
     #[test]
@@ -3050,6 +3067,64 @@ mod tests {
             assert!(window.find("skills-list-empty").visible());
         })
         .expect("窗口内查询失败");
+    }
+
+    fn press_secondary_s(
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let key = gpui_kit::Keystroke::parse_with_os(
+                &crate::shell::secondary_keystroke_source(crate::shell::shortcuts::Action::Save),
+                cx.platform_info().os,
+            )
+            .expect("键位表映射为合法 keystroke");
+            window.dispatch_keystroke(key, cx);
+        })
+        .expect("⌘S 分发");
+        cx.run_until_parked();
+    }
+
+    fn is_editing(page: &Entity<SkillsPage>, cx: &gpui_kit::TestAppContext) -> bool {
+        page.read_with(cx, |page, _| page.is_editing())
+    }
+
+    #[gpui_kit::test]
+    fn secondary_s_in_edit_saves_to_disk(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = catalog::forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| FullPageProbe {
+            page: page.clone(),
+        });
+        cx.update(|cx| cx.bind_keys(crate::shell::studio_key_bindings(cx)));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| page.begin_new(window, cx));
+        })
+        .expect("进入新建编辑态");
+        click_in_window(window, "skill-edit-name", cx);
+        cx.update_window(window.into(), |_, window, cx| window.input("walksave", cx))
+            .expect("键入技能名");
+        assert!(is_editing(&page, cx), "新建后进入编辑态");
+        press_secondary_s(window, cx);
+        assert!(
+            home.join("capabilities")
+                .join("skills")
+                .join("walksave")
+                .join("SKILL.md")
+                .is_file(),
+            "⌘S 应把新技能正本落盘"
+        );
+        assert!(!is_editing(&page, cx), "保存成功后退出编辑态");
+
+        press_secondary_s(window, cx);
+        assert!(
+            !is_editing(&page, cx) && !page.read_with(cx, |page, _| page.state().busy),
+            "非编辑态 ⌘S 无副作用"
+        );
     }
 
     #[gpui_kit::test]
