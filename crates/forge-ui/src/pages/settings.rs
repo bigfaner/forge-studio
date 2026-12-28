@@ -1,8 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use forge_infra::forge_home::settings::{self, StudioSettings};
-use forge_infra::ports::{EnvProbe as _, SystemProbe};
-#[cfg(target_os = "macos")]
+use forge_infra::forge_home::{
+    ForgeDbCandidate, FoundLevel, clear_global_pointer, detect_forge_db_candidates, forge_db_path,
+    global_pointer_path, read_global_pointer, write_global_pointer,
+};
+use forge_infra::ports::{EnvProbe, SystemProbe};
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -26,7 +30,7 @@ use gpui_kit::Task;
 use crate::DEFAULT_WINDOW_SIZE;
 use crate::Studio;
 use crate::catalog;
-use crate::common::widgets::{copy_button, kv_row_w, section_block};
+use crate::common::widgets::{copy_button, kv_row_w, section_block, warning_alert};
 use crate::pages::{NavEvent, PageSeed};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::studio_forge_root;
@@ -37,6 +41,120 @@ const PATH_LINE_ID: &str = "settings-path-line";
 const PATH_ERROR_ID: &str = "settings-forge-cli-path-error";
 const PATH_ERROR_NOT_FOUND: &str = "路径不存在";
 const PATH_ERROR_NOT_ABSOLUTE: &str = "请填绝对路径";
+const FORGE_HOME_PLACEHOLDER: &str = "输入绝对路径切换，留空恢复默认定位";
+const FORGE_HOME_ACTIVE_ID: &str = "settings-forge-home-active";
+const FORGE_HOME_INPUT_ID: &str = "settings-forge-home-input";
+const FORGE_HOME_SAVE_ID: &str = "settings-forge-home-save";
+const FORGE_HOME_ERROR_ID: &str = "settings-forge-home-error";
+const FORGE_HOME_STATUS_ID: &str = "settings-forge-home-status";
+const FORGE_HOME_CONFLICT_ID: &str = "settings-forge-home-conflict";
+const FORGE_DB_PATH_ID: &str = "settings-forge-db-path";
+
+#[derive(Clone)]
+struct SharedEnvProbe(Arc<dyn EnvProbe>);
+
+impl std::fmt::Debug for SharedEnvProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedEnvProbe")
+    }
+}
+
+impl EnvProbe for SharedEnvProbe {
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.0.env_var(name)
+    }
+
+    fn path_exists(&self, path: &Path) -> bool {
+        self.0.path_exists(path)
+    }
+
+    fn path_is_executable(&self, path: &Path) -> bool {
+        self.0.path_is_executable(path)
+    }
+
+    fn cwd(&self) -> PathBuf {
+        self.0.cwd()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ForgeHomeSnapshot {
+    pointer_file: PathBuf,
+    pointer_target: Option<PathBuf>,
+    pointer_read_error: Option<String>,
+    db_candidates: Vec<ForgeDbCandidate>,
+}
+
+fn found_level_label(level: FoundLevel) -> &'static str {
+    match level {
+        FoundLevel::EnvForgeHome => "FORGE_HOME 环境变量",
+        FoundLevel::GlobalPointer => "全局根指针",
+        FoundLevel::UserDefault => "用户默认目录",
+        FoundLevel::AppData => "AppData 兼容目录",
+    }
+}
+
+fn conflict_warning_text(active_db: &Path, candidates: &[ForgeDbCandidate]) -> Option<String> {
+    if candidates.len() <= 1 {
+        return None;
+    }
+    let list = candidates
+        .iter()
+        .map(|candidate| {
+            format!(
+                "{}（{}）",
+                candidate.db_path.display(),
+                found_level_label(candidate.level)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("；");
+    Some(format!(
+        "检测到本机存在 {} 个 forge.db 候选，当前正在读取：{}。全部候选：{}。可在下方切换并保存全局根指针后重启应用。",
+        candidates.len(),
+        active_db.display(),
+        list
+    ))
+}
+
+fn validate_forge_home_input(raw: &str) -> Option<PathError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || Path::new(trimmed).is_absolute() {
+        None
+    } else {
+        Some(PathError::NotAbsolute)
+    }
+}
+
+fn load_forge_home_snapshot(probe: &impl EnvProbe) -> ForgeHomeSnapshot {
+    let pointer_file = global_pointer_path(probe);
+    let (pointer_target, pointer_read_error) = match read_global_pointer(probe) {
+        Ok(target) => (target, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let db_candidates = detect_forge_db_candidates(probe);
+    ForgeHomeSnapshot {
+        pointer_file,
+        pointer_target,
+        pointer_read_error,
+        db_candidates,
+    }
+}
+
+fn save_forge_home_pointer(probe: &impl EnvProbe, target: Option<&Path>) -> std::io::Result<()> {
+    match target {
+        Some(path) => write_global_pointer(probe, path),
+        None => clear_global_pointer(probe),
+    }
+}
+
+fn forge_home_save_toast(clearing: bool) -> &'static str {
+    if clearing {
+        "已清除 forge_home 全局根指针，重启应用后恢复默认定位"
+    } else {
+        "已切换 forge_home 全局根指针，重启应用后生效"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PathError {
@@ -260,17 +378,17 @@ fn path_line_value(cx: &App, command: &str) -> AnyElement {
 }
 
 #[must_use]
-pub fn windows_path_command(forge_root: &std::path::Path) -> String {
+pub fn windows_path_command(forge_root: &Path) -> String {
     format!("setx PATH \"%PATH%;{}\\bin\"", forge_root.display())
 }
 
 #[must_use]
-pub fn linux_path_command(forge_root: &std::path::Path) -> String {
+pub fn linux_path_command(forge_root: &Path) -> String {
     format!("export PATH=\"{}/bin:$PATH\"", forge_root.display())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn path_line_text(forge_root: &std::path::Path) -> String {
+fn path_line_text(forge_root: &Path) -> String {
     #[cfg(windows)]
     {
         windows_path_command(forge_root)
@@ -299,11 +417,17 @@ struct ForgeCliSnapshot {
 #[derive(Debug)]
 pub struct SettingsPage {
     forge_root: PathBuf,
+    env_probe: SharedEnvProbe,
     path_input: Entity<InputState>,
     snapshot: Option<ForgeCliSnapshot>,
     saving: bool,
     path_check: PathCheck,
     _path_events: Subscription,
+    forge_home_input: Entity<InputState>,
+    forge_home_snapshot: Option<ForgeHomeSnapshot>,
+    forge_home_saving: bool,
+    forge_home_error: Option<PathError>,
+    _forge_home_events: Subscription,
     #[cfg(target_os = "macos")]
     path_enabled: Option<bool>,
     #[cfg(target_os = "macos")]
@@ -322,37 +446,309 @@ pub fn build(
     _seed: &PageSeed,
 ) -> Entity<SettingsPage> {
     let forge_root = studio_forge_root(cx);
-    let path_input = cx.new(|cx| InputState::new(window, cx).placeholder(PATH_PLACEHOLDER));
-    cx.new(|cx| {
-        let path_events = cx.subscribe(
-            &path_input,
-            |page: &mut SettingsPage, _, event: &InputEvent, cx| {
-                if !matches!(event, InputEvent::Change | InputEvent::Blur) {
-                    return;
-                }
-                page.validate_path(cx);
-            },
-        );
-        let page = SettingsPage {
-            forge_root,
-            path_input,
-            snapshot: None,
-            saving: false,
-            path_check: PathCheck::default(),
-            _path_events: path_events,
-            #[cfg(target_os = "macos")]
-            path_enabled: None,
-            #[cfg(target_os = "macos")]
-            path_read_error: None,
-            #[cfg(target_os = "macos")]
-            path_writing: false,
-        };
-        page.load_forge_cli(cx);
-        page
-    })
+    SettingsPage::with_probe(forge_root, Arc::new(SystemProbe), window, cx)
 }
 
 impl SettingsPage {
+    fn with_probe(
+        forge_root: PathBuf,
+        probe: Arc<dyn EnvProbe>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let path_input = cx.new(|cx| InputState::new(window, cx).placeholder(PATH_PLACEHOLDER));
+        let forge_home_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(FORGE_HOME_PLACEHOLDER));
+        cx.new(|cx| {
+            let path_events = cx.subscribe(
+                &path_input,
+                |page: &mut SettingsPage, _, event: &InputEvent, cx| {
+                    if !matches!(event, InputEvent::Change | InputEvent::Blur) {
+                        return;
+                    }
+                    page.validate_path(cx);
+                },
+            );
+            let forge_home_events = cx.subscribe(
+                &forge_home_input,
+                |page: &mut SettingsPage, _, event: &InputEvent, cx| {
+                    if !matches!(event, InputEvent::Change | InputEvent::Blur) {
+                        return;
+                    }
+                    page.validate_forge_home(cx);
+                },
+            );
+            let page = SettingsPage {
+                forge_root,
+                env_probe: SharedEnvProbe(probe),
+                path_input,
+                snapshot: None,
+                saving: false,
+                path_check: PathCheck::default(),
+                _path_events: path_events,
+                forge_home_input,
+                forge_home_snapshot: None,
+                forge_home_saving: false,
+                forge_home_error: None,
+                _forge_home_events: forge_home_events,
+                #[cfg(target_os = "macos")]
+                path_enabled: None,
+                #[cfg(target_os = "macos")]
+                path_read_error: None,
+                #[cfg(target_os = "macos")]
+                path_writing: false,
+            };
+            page.load_forge_cli(cx);
+            page.load_forge_home(cx);
+            page
+        })
+    }
+
+    #[must_use]
+    pub fn forge_home_ready(&self) -> bool {
+        self.forge_home_snapshot.is_some()
+    }
+
+    #[must_use]
+    pub fn active_forge_home(&self) -> &Path {
+        &self.forge_root
+    }
+
+    #[must_use]
+    pub fn active_db_path(&self) -> PathBuf {
+        forge_db_path(&self.forge_root)
+    }
+
+    #[must_use]
+    pub fn forge_home_input_value(&self, cx: &App) -> String {
+        self.forge_home_input.read(cx).value().to_string()
+    }
+
+    pub fn set_forge_home_input(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forge_home_input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.validate_forge_home(cx);
+        window.refresh();
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn forge_home_error(&self) -> Option<&'static str> {
+        self.forge_home_error.map(PathError::text)
+    }
+
+    #[must_use]
+    pub fn forge_home_save_enabled(&self) -> bool {
+        self.forge_home_snapshot.is_some()
+            && !self.forge_home_saving
+            && self.forge_home_error.is_none()
+    }
+
+    #[must_use]
+    pub fn forge_home_conflict_warning(&self) -> Option<String> {
+        let snapshot = self.forge_home_snapshot.as_ref()?;
+        conflict_warning_text(&self.active_db_path(), &snapshot.db_candidates)
+    }
+
+    #[must_use]
+    pub fn forge_db_candidates(&self) -> &[ForgeDbCandidate] {
+        self.forge_home_snapshot
+            .as_ref()
+            .map_or(&[], |snapshot| snapshot.db_candidates.as_slice())
+    }
+
+    fn validate_forge_home(&mut self, cx: &mut Context<Self>) {
+        let raw = self.forge_home_input.read(cx).value().to_string();
+        self.forge_home_error = validate_forge_home_input(&raw);
+        cx.notify();
+    }
+
+    fn load_forge_home(&self, cx: &mut Context<Self>) {
+        let probe = self.env_probe.clone();
+        cx.spawn(async move |page, cx| {
+            let snapshot = cx
+                .background_spawn(async move { load_forge_home_snapshot(&probe) })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.forge_home_snapshot = Some(snapshot);
+                page.sync_forge_home_input(window, cx);
+                page.validate_forge_home(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sync_forge_home_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self
+            .forge_home_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.pointer_target.as_deref())
+            .map_or_else(String::new, |path| path.display().to_string());
+        self.forge_home_input.update(cx, |input, cx| {
+            input.set_value(text.as_str(), window, cx);
+        });
+        window.refresh();
+        cx.notify();
+    }
+
+    fn save_forge_home(&mut self, cx: &mut Context<Self>) {
+        if !self.forge_home_save_enabled() {
+            return;
+        }
+        let raw = self.forge_home_input.read(cx).value().to_string();
+        if let Some(error) = validate_forge_home_input(&raw) {
+            self.forge_home_error = Some(error);
+            cx.notify();
+            return;
+        }
+        let trimmed = raw.trim();
+        let next_target = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
+        let clearing = next_target.is_none();
+        self.forge_home_saving = true;
+        cx.notify();
+        let probe = self.env_probe.clone();
+        cx.spawn(async move |page, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    save_forge_home_pointer(&probe, next_target.as_deref())
+                        .map(|()| load_forge_home_snapshot(&probe))
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.forge_home_saving = false;
+                match outcome {
+                    Ok(snapshot) => {
+                        page.forge_home_snapshot = Some(snapshot);
+                        page.sync_forge_home_input(window, cx);
+                        page.validate_forge_home(cx);
+                        window.push_notification(
+                            Notification::success(forge_home_save_toast(clearing)),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        window.push_notification(
+                            Notification::error(format!("保存 forge_home 全局根指针失败：{error}"))
+                                .autohide(false),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn forge_home_status_value(&self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        if let Some(error) = self.forge_home_error {
+            return h_flex()
+                .id(FORGE_HOME_ERROR_ID)
+                .test_support()
+                .min_w_0()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.danger_foreground)
+                .child(Icon::new(IconName::CircleX).xsmall())
+                .child(div().min_w_0().child(error.text()))
+                .into_any_element();
+        }
+        let text = match &self.forge_home_snapshot {
+            None => "正在探测全局根指针与本地数据库…".to_owned(),
+            Some(snapshot) => {
+                if let Some(error) = &snapshot.pointer_read_error {
+                    format!("读取全局根指针失败：{error}")
+                } else if let Some(target) = &snapshot.pointer_target {
+                    format!(
+                        "已设置全局根指针：{}（{}）",
+                        target.display(),
+                        snapshot.pointer_file.display()
+                    )
+                } else {
+                    format!(
+                        "未设置全局根指针（指针文件：{}）",
+                        snapshot.pointer_file.display()
+                    )
+                }
+            }
+        };
+        div()
+            .id(FORGE_HOME_STATUS_ID)
+            .test_support()
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    fn storage_env_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let active_root = self.forge_root.display().to_string();
+        let db_path = self.active_db_path().display().to_string();
+        let theme_name = theme_label(theme.mode);
+        let window_size = default_window_size_label();
+        let ready = self.forge_home_snapshot.is_some();
+
+        let mut switch_row = h_flex()
+            .w_full()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .items_center()
+            .child(
+                Input::new(&self.forge_home_input)
+                    .id(FORGE_HOME_INPUT_ID)
+                    .small()
+                    .w_full()
+                    .disabled(!ready || self.forge_home_saving),
+            );
+        if ready {
+            switch_row = switch_row.child(
+                Button::new(FORGE_HOME_SAVE_ID)
+                    .small()
+                    .primary()
+                    .disabled(!self.forge_home_save_enabled())
+                    .label("保存")
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.save_forge_home(cx);
+                    })),
+            );
+        }
+
+        let mut body = v_flex().gap(px(4.));
+        if let Some(warning) = self.forge_home_conflict_warning() {
+            body = body.child(warning_alert(FORGE_HOME_CONFLICT_ID, warning));
+        }
+        body.child(kv_row_w(
+            cx,
+            108.,
+            "当前数据目录",
+            mono_value_with_id(cx, FORGE_HOME_ACTIVE_ID, active_root),
+        ))
+        .child(kv_row_w(cx, 108., "切换数据目录", switch_row))
+        .child(kv_row_w(cx, 108., "", self.forge_home_status_value(cx)))
+        .child(kv_row_w(
+            cx,
+            108.,
+            "共享库路径",
+            mono_value_with_id(cx, FORGE_DB_PATH_ID, db_path),
+        ))
+        .child(kv_row_w(cx, 108., "主题", plain_value(cx, theme_name)))
+        .child(kv_row_w(
+            cx,
+            108.,
+            "默认窗口尺寸",
+            mono_value(cx, window_size),
+        ))
+        .into_any_element()
+    }
     #[must_use]
     pub fn path_input_value(&self, cx: &App) -> String {
         self.path_input.read(cx).value().to_string()
@@ -409,7 +805,7 @@ impl SettingsPage {
         self.snapshot.is_some()
     }
 
-    fn effective_path(&self) -> Option<&std::path::Path> {
+    fn effective_path(&self) -> Option<&Path> {
         self.snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.effective.as_deref())
@@ -807,6 +1203,19 @@ fn mono_value(cx: &App, value: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+fn mono_value_with_id(cx: &App, id: &'static str, value: impl Into<SharedString>) -> AnyElement {
+    let text = value.into();
+    div()
+        .id(id)
+        .aria_label(text.clone())
+        .test_support()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(12.5))
+        .text_color(cx.theme().foreground)
+        .child(text)
+        .into_any_element()
+}
+
 fn plain_value(cx: &App, value: impl Into<SharedString>) -> AnyElement {
     div()
         .text_size(px(12.5))
@@ -818,25 +1227,7 @@ fn plain_value(cx: &App, value: impl Into<SharedString>) -> AnyElement {
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let db_path = studio_forge_root(cx)
-            .join("db")
-            .join("forge")
-            .join("forge.db")
-            .display()
-            .to_string();
-        let theme_name = theme_label(theme.mode);
-        let window_size = default_window_size_label();
-
-        let env_body = v_flex()
-            .gap(px(4.))
-            .child(kv_row_w(cx, 108., "共享库路径", mono_value(cx, db_path)))
-            .child(kv_row_w(cx, 108., "主题", plain_value(cx, theme_name)))
-            .child(kv_row_w(
-                cx,
-                108.,
-                "默认窗口尺寸",
-                mono_value(cx, window_size),
-            ));
+        let env_body = self.storage_env_body(cx);
 
         let mut shortcut_body = v_flex().gap(px(4.));
         for (keys, desc) in SHORTCUTS {
@@ -868,7 +1259,7 @@ impl Render for SettingsPage {
                         .child(forge_cli_card)
                         .child(section_block(
                             cx,
-                            "存储与运行环境（只读）",
+                            "存储与运行环境",
                             div().into_any_element(),
                             env_body,
                         ))
@@ -880,5 +1271,310 @@ impl Render for SettingsPage {
                         )),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use forge_infra::forge_home::{
+        ForgeDbCandidate, FoundLevel, forge_db_path, global_pointer_path, read_global_pointer,
+    };
+    use forge_infra::ports::EnvProbe;
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Entity, TestAppContext, WindowHandle};
+
+    use super::*;
+
+    struct FakeEnvProbe {
+        vars: HashMap<String, String>,
+        cwd: PathBuf,
+    }
+
+    impl FakeEnvProbe {
+        fn with_home(home: &Path, appdata: Option<&Path>) -> Self {
+            let mut vars = HashMap::new();
+            vars.insert("HOME".to_owned(), home.display().to_string());
+            vars.insert("USERPROFILE".to_owned(), home.display().to_string());
+            if let Some(appdata) = appdata {
+                vars.insert("APPDATA".to_owned(), appdata.display().to_string());
+            }
+            Self {
+                vars,
+                cwd: home.to_path_buf(),
+            }
+        }
+    }
+
+    impl EnvProbe for FakeEnvProbe {
+        fn env_var(&self, name: &str) -> Option<String> {
+            self.vars.get(name).cloned()
+        }
+
+        fn path_exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.cwd.clone()
+        }
+    }
+
+    fn touch_db(root: &Path) -> PathBuf {
+        let db = forge_db_path(root);
+        fs::create_dir_all(db.parent().expect("db 父目录")).expect("创建 db 目录");
+        fs::write(&db, b"stub").expect("写入占位 db");
+        db
+    }
+
+    fn mount_settings(
+        forge_root: &Path,
+        probe: Arc<dyn EnvProbe>,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Root>, Entity<SettingsPage>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut page_holder = None;
+        let root_path = forge_root.to_path_buf();
+        let window = cx.add_window(|window, cx| {
+            let page = SettingsPage::with_probe(root_path, probe, window, cx);
+            page_holder = Some(page.clone());
+            Root::new(page, window, cx)
+        });
+        let page = page_holder.expect("SettingsPage 已挂载");
+        cx.run_until_parked();
+        for _ in 0..20 {
+            if page.read_with(cx, |page, _| page.forge_home_ready()) {
+                break;
+            }
+            cx.run_until_parked();
+        }
+        assert!(
+            page.read_with(cx, |page, _| page.forge_home_ready()),
+            "forge_home 快照未就绪"
+        );
+        render_frame(window, cx);
+        (window, page)
+    }
+
+    fn render_frame(window: WindowHandle<Root>, cx: &mut TestAppContext) {
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("渲染帧");
+        cx.run_until_parked();
+    }
+
+    fn element_label(
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+        id: &'static str,
+    ) -> Option<String> {
+        cx.update_window(window.into(), |_, window, _| {
+            window
+                .try_find(id)
+                .and_then(|el| el.label().map(str::to_owned))
+        })
+        .expect("读取元素标签")
+    }
+
+    fn element_visible(
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+        id: &'static str,
+    ) -> bool {
+        cx.update_window(window.into(), |_, window, _| {
+            window.try_find(id).is_some_and(|el| el.visible())
+        })
+        .expect("查询元素")
+    }
+
+    #[test]
+    fn conflict_warning_only_triggers_when_multiple_candidates_exist() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let active_root = dir.path().join("active");
+        let active_db = forge_db_path(&active_root);
+        assert_eq!(conflict_warning_text(&active_db, &[]), None);
+        let single = vec![ForgeDbCandidate {
+            root: active_root,
+            db_path: active_db.clone(),
+            level: FoundLevel::UserDefault,
+        }];
+        assert_eq!(conflict_warning_text(&active_db, &single), None);
+
+        let alt_root = dir.path().join("alt-appdata");
+        let alt_db = forge_db_path(&alt_root);
+        let multiple = vec![
+            single[0].clone(),
+            ForgeDbCandidate {
+                root: alt_root,
+                db_path: alt_db.clone(),
+                level: FoundLevel::AppData,
+            },
+        ];
+        let warning = conflict_warning_text(&active_db, &multiple).expect("多库应产生告警");
+        assert!(warning.contains("2 个 forge.db 候选"));
+        assert!(warning.contains(&active_db.display().to_string()));
+        assert!(warning.contains(&alt_db.display().to_string()));
+    }
+
+    #[test]
+    fn save_forge_home_pointer_writes_rejects_relative_and_clears() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let probe = FakeEnvProbe::with_home(dir.path(), None);
+        let target = dir.path().join("custom-forge");
+
+        let err = save_forge_home_pointer(&probe, Some(Path::new("relative/forge")))
+            .expect_err("相对路径应拒绝");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(read_global_pointer(&probe).expect("读指针"), None);
+
+        save_forge_home_pointer(&probe, Some(&target)).expect("写入全局根指针");
+        assert_eq!(
+            read_global_pointer(&probe).expect("回读指针"),
+            Some(target.clone())
+        );
+        assert!(global_pointer_path(&probe).exists());
+
+        save_forge_home_pointer(&probe, None).expect("清除全局根指针");
+        assert_eq!(read_global_pointer(&probe).expect("清除后读指针"), None);
+    }
+
+    #[gpui_kit::test]
+    fn settings_page_displays_active_forge_home_and_switches_global_pointer(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let active_root = dir.path().join(".dsh").join("forge");
+        let active_db = touch_db(&active_root);
+        let next_root = dir.path().join("switched-forge");
+        let probe = Arc::new(FakeEnvProbe::with_home(dir.path(), None));
+
+        let (window, page) =
+            mount_settings(&active_root, Arc::clone(&probe) as Arc<dyn EnvProbe>, cx);
+        assert!(
+            element_visible(window, cx, FORGE_HOME_ACTIVE_ID),
+            "应渲染当前活跃 forge_home 控件"
+        );
+        assert_eq!(
+            element_label(window, cx, FORGE_HOME_ACTIVE_ID),
+            Some(active_root.display().to_string()),
+            "应展示当前活跃 forge_home 路径"
+        );
+        assert_eq!(
+            element_label(window, cx, FORGE_DB_PATH_ID),
+            Some(active_db.display().to_string()),
+            "应展示当前所读共享库路径"
+        );
+        assert!(
+            !element_visible(window, cx, FORGE_HOME_CONFLICT_ID),
+            "单库不应渲染冲突告警"
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| {
+                page.set_forge_home_input("relative/bad", window, cx);
+            });
+        })
+        .expect("填入相对路径");
+        render_frame(window, cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.forge_home_error()),
+            Some(PATH_ERROR_NOT_ABSOLUTE)
+        );
+        assert!(!page.read_with(cx, |page, _| page.forge_home_save_enabled()));
+        assert!(element_visible(window, cx, FORGE_HOME_ERROR_ID));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| {
+                page.set_forge_home_input(&next_root.display().to_string(), window, cx);
+            });
+        })
+        .expect("填入绝对路径");
+        render_frame(window, cx);
+        assert!(page.read_with(cx, |page, _| page.forge_home_save_enabled()));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(FORGE_HOME_SAVE_ID, cx);
+        })
+        .expect("点击保存切换");
+        cx.run_until_parked();
+        render_frame(window, cx);
+
+        assert_eq!(
+            read_global_pointer(probe.as_ref()).expect("读全局根指针"),
+            Some(next_root.clone()),
+            "点击保存后应原子写入全局根指针"
+        );
+        assert_eq!(
+            page.read_with(cx, SettingsPage::forge_home_input_value),
+            next_root.display().to_string()
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| page.set_forge_home_input("", window, cx));
+        })
+        .expect("清空输入");
+        render_frame(window, cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(FORGE_HOME_SAVE_ID, cx);
+        })
+        .expect("点击保存清除指针");
+        cx.run_until_parked();
+        render_frame(window, cx);
+
+        assert_eq!(
+            read_global_pointer(probe.as_ref()).expect("清除后读全局根指针"),
+            None
+        );
+    }
+
+    #[gpui_kit::test]
+    fn settings_page_renders_conflict_alert_when_multiple_forge_dbs_exist(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let user_default = dir.path().join(".dsh").join("forge");
+        let appdata_base = dir.path().join("appdata");
+        let appdata_root = appdata_base
+            .join("dsh-desktop")
+            .join("harness")
+            .join("forge");
+        let active_db = touch_db(&user_default);
+        let appdata_db = touch_db(&appdata_root);
+        let probe = Arc::new(FakeEnvProbe::with_home(dir.path(), Some(&appdata_base)));
+
+        let (window, page) = mount_settings(&user_default, probe, cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.forge_db_candidates().len()),
+            2,
+            "应探测到两个 forge.db 候选"
+        );
+        let warning = page
+            .read_with(cx, |page, _| page.forge_home_conflict_warning())
+            .expect("多库应生成冲突告警");
+        assert!(warning.contains(&active_db.display().to_string()));
+        assert!(warning.contains(&appdata_db.display().to_string()));
+        assert!(
+            element_visible(window, cx, FORGE_HOME_CONFLICT_ID),
+            "多库冲突告警控件应显式渲染在页面上"
+        );
+        let rendered_alert =
+            element_label(window, cx, FORGE_HOME_CONFLICT_ID).expect("冲突告警应带可见文案");
+        assert!(
+            rendered_alert.contains("检测到本机存在 2 个 forge.db 候选"),
+            "冲突告警应包含候选数量：{rendered_alert}"
+        );
+        assert!(
+            rendered_alert.contains(&active_db.display().to_string()),
+            "冲突告警应包含当前所读库路径：{rendered_alert}"
+        );
+        assert!(
+            rendered_alert.contains(&appdata_db.display().to_string()),
+            "冲突告警应包含冲突候选库路径：{rendered_alert}"
+        );
     }
 }
