@@ -156,15 +156,6 @@ async fn handle_transition_task(
     ))
 }
 
-/// Studio 无在飞占用登记：占用谓词恒为否（事务内复验按此放行）。
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "内核 OccupancyPredicate 的返回形是 Result，恒否谓词只能按同形给 Ok"
-)]
-fn no_in_flight_occupancy<C, E>(_conn: &C) -> Result<bool, E> {
-    Ok(false)
-}
-
 async fn handle_requeue_task(
     ctx: &ServerCtx,
     args: RequeueTaskArgs,
@@ -194,7 +185,24 @@ async fn handle_requeue_task(
                 brief: &brief,
                 reason: &reason,
             },
-            &no_in_flight_occupancy,
+            &|tx_conn| {
+                forge_dispatch::attempts::has_in_flight_attempt(
+                    tx_conn,
+                    clock.as_ref(),
+                    &project_key,
+                    &slug,
+                    &task_id,
+                )
+                .map_err(|err| match err {
+                    forge_dispatch::errors::DispatchError::Sqlite(sql_err) => {
+                        forge_task::errors::TaskError::Sqlite(sql_err)
+                    }
+                    forge_dispatch::errors::DispatchError::Task(task_err) => task_err,
+                    other => forge_task::errors::TaskError::ToolArgsInvalid {
+                        detail: other.to_string(),
+                    },
+                })
+            },
         )
         .map_err(|err| ForgeMcpError::from_task(&err))?;
         Ok((outcome.from_status, task_id))
@@ -254,4 +262,189 @@ pub struct RequeueTaskArgs {
     #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{DateTime, Utc};
+    use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
+    use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
+    use forge_infra::ports::{Canonicalize, Clock, CommandRunner, EnvProbe, RunError, RunOutput};
+    use forge_task::add::AddTaskInput;
+    use std::path::{Path, PathBuf};
+
+    struct FixedClock(DateTime<Utc>);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> DateTime<Utc> {
+            self.0
+        }
+    }
+
+    struct TestEnv(PathBuf);
+
+    impl EnvProbe for TestEnv {
+        fn env_var(&self, _name: &str) -> Option<String> {
+            None
+        }
+
+        fn path_exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.0.clone()
+        }
+    }
+
+    struct PassCanonicalize;
+
+    impl Canonicalize for PassCanonicalize {
+        fn canonical(&self, path: &Path) -> std::io::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
+    }
+
+    struct NoopRunner;
+
+    impl CommandRunner for NoopRunner {
+        fn run(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _cwd: Option<&Path>,
+        ) -> Result<RunOutput, RunError> {
+            Ok(RunOutput {
+                code: 1,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    struct AlwaysExpert;
+
+    impl crate::tools::claim_tools::ExpertProbe for AlwaysExpert {
+        fn is_installed(
+            &self,
+            _expert: &str,
+            _ctx: &crate::tools::claim_tools::ProbeContext<'_>,
+        ) -> bool {
+            true
+        }
+    }
+
+    fn test_ctx(root: &Path) -> (ServerCtx, String) {
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(
+            DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+                .expect("timestamp")
+                .with_timezone(&Utc),
+        ));
+        let shared = forge_compose::open_forge_db(root, clock.as_ref()).expect("open db");
+        let service = forge_spec::service::SpecService::from_shared(shared);
+        let deps = crate::server::ServerDeps {
+            expert_probe: Arc::new(AlwaysExpert),
+            probe: Arc::new(TestEnv(root.to_path_buf())),
+            canonicalize: Arc::new(PassCanonicalize),
+            runner: Arc::new(NoopRunner),
+            clock,
+        };
+        let ctx = ServerCtx::new(deps, crate::db::BlockingDb::new(service));
+        let address = ctx
+            .resolver
+            .resolve(Some(root.to_str().expect("utf8 path")))
+            .expect("resolve");
+        (ctx, address.project_key)
+    }
+
+    #[tokio::test]
+    async fn requeue_task_rejects_in_flight_and_allows_after_worker_stopped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ctx, project_key) = test_ctx(dir.path());
+        let project_path = dir.path().to_str().expect("utf8 path").to_owned();
+
+        let (task_id, local_id, attempt_id) = {
+            let mut conn = ctx.task_conn.lock().expect("lock");
+            let added = forge_task::add::add_task(
+                &conn,
+                ctx.clock.as_ref(),
+                &AddTaskInput {
+                    project_key: &project_key,
+                    slug: "requeue-guard",
+                    title: "在飞重排护栏测试",
+                    brief: Some("原始简报"),
+                    acceptance_criteria_json: Some(r#"["AC1"]"#),
+                    priority: None,
+                    tiers_json: None,
+                    scope_json: None,
+                    context_json: None,
+                    depends_on: &[],
+                    source_task: None,
+                    block_source: false,
+                },
+            )
+            .expect("add task");
+            let receipt = claim_step(
+                &mut conn,
+                ctx.clock.as_ref(),
+                &ClaimStepInput {
+                    project_key: &project_key,
+                    slug: "requeue-guard",
+                    session_id: "claude-code:s1",
+                },
+            )
+            .expect("claim step");
+            let ClaimReceipt::Claimed(claimed) = receipt else {
+                panic!("expected Claimed, got {receipt:?}");
+            };
+            (added.task_id, added.local_id, claimed.attempt_id)
+        };
+
+        let rejected = handle_requeue_task(
+            &ctx,
+            RequeueTaskArgs {
+                slug: "requeue-guard".to_owned(),
+                local_id: local_id.clone(),
+                brief: "不应生效的新简报".to_owned(),
+                reason: "尝试重排在飞任务".to_owned(),
+                project_path: Some(project_path.clone()),
+            },
+        )
+        .await
+        .expect_err("active in-flight attempt must be rejected");
+        assert_eq!(rejected.code, "ERR_TASK_IN_FLIGHT");
+
+        {
+            let conn = ctx.task_conn.lock().expect("lock");
+            EventLog::new(&conn, ctx.clock.as_ref())
+                .append(&DispatchAppend {
+                    project_key: project_key.clone(),
+                    slug: Some("requeue-guard".to_owned()),
+                    event_type: EventType::AttemptWorkerStopped,
+                    entity_id: Some(attempt_id),
+                    session_id: Some("claude-code:s1".to_owned()),
+                    payload: json!({
+                        "task_id": task_id,
+                        "settled": false,
+                        "exited_without_submit": true,
+                    }),
+                })
+                .expect("append worker stopped");
+        }
+
+        let receipt = handle_requeue_task(
+            &ctx,
+            RequeueTaskArgs {
+                slug: "requeue-guard".to_owned(),
+                local_id,
+                brief: "异常退出后修订的简报".to_owned(),
+                reason: "worker 已异常退出".to_owned(),
+                project_path: Some(project_path),
+            },
+        )
+        .await
+        .expect("requeue after AttemptWorkerStopped must succeed");
+        assert!(receipt.contains("in_progress → pending"), "{receipt}");
+    }
 }

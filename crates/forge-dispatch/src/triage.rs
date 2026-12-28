@@ -7,6 +7,7 @@
 //! 重放（`triage.cache_replayed`），再败升级待裁决。确定性拒绝（链深超限、外部容器缺席）
 //! 计次但不缓存。超限与升级保持受阻态，只记 `escalation.opened`（裁决 44）。
 
+use chrono::DateTime;
 use forge_infra::ports::Clock;
 use forge_task::add::{AddTaskInput, FIX_CHAIN_DEPTH_LIMIT, add_task_in_tx, fix_chain_depth};
 use forge_task::errors::TaskError;
@@ -23,6 +24,7 @@ use crate::runs::RunLog;
 
 /// 处置提交上限（口径 = dsh `LOOP_TRIAGE_MAX_ATTEMPTS` = 3，自最近一次成功结算起算）。
 pub const TRIAGE_ATTEMPTS_LIMIT: u32 = 3;
+pub const TRIAGE_TIMEOUT_SECS: i64 = 1800;
 const KIND_OVER_LIMIT: &str = "triage_over_limit";
 const KIND_ESCALATED: &str = "escalated";
 const KIND_REPLAY_FAILED: &str = "triage_replay_failed";
@@ -106,6 +108,7 @@ enum Outcome {
     ReportInvalid,
     ExecFailed,
     OverLimit,
+    Timeout,
 }
 
 impl Outcome {
@@ -115,6 +118,7 @@ impl Outcome {
             Self::ReportInvalid => "report_invalid",
             Self::ExecFailed => "exec_failed",
             Self::OverLimit => "over_limit",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -188,7 +192,7 @@ pub fn triage_branch(
         Stream::Triage,
         &candidate.task_id,
     )?;
-    match classify(&events, conn, input.project_key, &candidate.task_id)? {
+    match classify(&events, conn, clock, input.project_key, &candidate.task_id)? {
         TriagePhase::Pending { requested_seq } => {
             // 解绑重连例外（裁决 53）：已解绑容器命中处置待提交时，任意会话可重绑活跃驱动。
             RunLog::new(conn, clock).reattach_if_detached(
@@ -205,6 +209,7 @@ pub fn triage_branch(
                 }),
             }))
         }
+        TriagePhase::TimedOut => handle_triage_timeout(conn, clock, input, &candidate).map(Some),
         TriagePhase::Cached(decision) => {
             replay_cached_decision(conn, clock, input, &candidate, &decision)
         }
@@ -245,7 +250,7 @@ struct TriageCandidate {
 }
 
 /// 活后继判定（口径 = dsh `findLiveSuccessor`）：fix_of 后继为 pending / in_progress /
-/// interrupted 即活；blocked 后继沿其自有后继递归展开；其余终态断链。
+/// interrupted / suspended 即活；blocked 后继沿其自有后继递归展开；其余终态断链。
 fn has_live_successor(conn: &Connection, task_id: &str) -> Result<bool, DispatchError> {
     let mut visited = std::collections::HashSet::from([task_id.to_owned()]);
     let mut stack = fix_of_successors(conn, task_id)?;
@@ -254,7 +259,7 @@ fn has_live_successor(conn: &Connection, task_id: &str) -> Result<bool, Dispatch
             continue;
         }
         match status.as_str() {
-            "pending" | "in_progress" | "interrupted" => return Ok(true),
+            "pending" | "in_progress" | "interrupted" | "suspended" => return Ok(true),
             "blocked" => stack.extend(fix_of_successors(conn, &id)?),
             _ => {}
         }
@@ -279,8 +284,15 @@ fn fix_of_successors(
 
 enum TriagePhase {
     Pending { requested_seq: i64 },
+    TimedOut,
     Cached(RawTriageDecision),
     Fresh,
+}
+
+fn is_triage_timed_out(clock: &dyn Clock, requested_at: &str) -> bool {
+    DateTime::parse_from_rfc3339(requested_at).is_ok_and(|requested| {
+        (clock.now() - requested.with_timezone(&chrono::Utc)).num_seconds() > TRIAGE_TIMEOUT_SECS
+    })
 }
 
 /// 相位判定只看调度相位事件；`triage.analyst_dispatched` 恒随有效的
@@ -295,6 +307,7 @@ fn latest_phase_event(events: &[DispatchEvent]) -> Option<&DispatchEvent> {
 fn classify(
     events: &[DispatchEvent],
     conn: &Connection,
+    clock: &dyn Clock,
     project_key: &str,
     task_id: &str,
 ) -> Result<TriagePhase, DispatchError> {
@@ -304,12 +317,15 @@ fn classify(
     match latest.event_type {
         EventType::TriageRequested => {
             let payload = serde_json::from_str::<TriageRequestedPayload>(&latest.payload_json)?;
-            if pending_anchor_holds(conn, project_key, task_id, payload.blocked_at.as_deref())? {
+            if !pending_anchor_holds(conn, project_key, task_id, payload.blocked_at.as_deref())? {
+                return Ok(TriagePhase::Fresh);
+            }
+            if is_triage_timed_out(clock, &latest.created_at) {
+                Ok(TriagePhase::TimedOut)
+            } else {
                 Ok(TriagePhase::Pending {
                     requested_seq: latest.seq,
                 })
-            } else {
-                Ok(TriagePhase::Fresh)
             }
         }
         EventType::TriageSubmitted => {
@@ -397,6 +413,88 @@ fn request_triage_in_open_transaction(
         })?,
     })?;
     triage_receipt(conn, clock, input, candidate)
+}
+
+fn handle_triage_timeout(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    input: &ClaimStepInput<'_>,
+    candidate: &TriageCandidate,
+) -> Result<ClaimReceipt, DispatchError> {
+    let blocked_at = last_blocked_entry_at(conn, input.project_key, &candidate.task_id)?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let outcome =
+        handle_triage_timeout_in_open_transaction(conn, clock, input, candidate, blocked_at);
+    match outcome {
+        Ok(receipt) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(receipt)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn handle_triage_timeout_in_open_transaction(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &ClaimStepInput<'_>,
+    candidate: &TriageCandidate,
+    blocked_at: Option<String>,
+) -> Result<ClaimReceipt, DispatchError> {
+    let since = latest_success_settlement_id(conn, input.project_key, &candidate.task_id)?;
+    EventLog::new(conn, clock).append_in_open_transaction(&DispatchAppend {
+        project_key: input.project_key.to_owned(),
+        slug: Some(input.slug.to_owned()),
+        event_type: EventType::TriageSubmitted,
+        entity_id: Some(candidate.task_id.clone()),
+        session_id: Some(input.session_id.to_owned()),
+        payload: serde_json::to_value(TriageSubmittedPayload {
+            local_id: candidate.local_id.clone(),
+            action: None,
+            decision: None,
+            report_digest: None,
+            outcome: Outcome::Timeout.as_str().to_owned(),
+            counted: true,
+            cached: false,
+            since_settlement_id: since,
+            error_code: None,
+            escalation_note: None,
+        })?,
+    })?;
+    let used = attempts_used(conn, clock, input.project_key, &candidate.task_id)?;
+    if used >= TRIAGE_ATTEMPTS_LIMIT {
+        let detail = format!(
+            "处置超时且累计提交已达 {TRIAGE_ATTEMPTS_LIMIT} 次上限（自最近一次成功结算起算）"
+        );
+        open_escalation_in_open_transaction(
+            conn,
+            clock,
+            &EscalationOpenInput {
+                project_key: input.project_key,
+                slug: input.slug,
+                kind: KIND_OVER_LIMIT,
+                task_id: &candidate.task_id,
+                local_id: &candidate.local_id,
+                detail: &detail,
+                session_id: Some(input.session_id),
+            },
+        )?;
+        return Ok(ClaimReceipt::AwaitingHuman {
+            items: vec![EscalationItem {
+                kind: KIND_OVER_LIMIT.to_owned(),
+                task_key: format!("{}/{}", input.slug, candidate.local_id),
+                detail,
+                opened_at: clock
+                    .now()
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            }],
+        });
+    }
+    let receipt = request_triage_in_open_transaction(conn, clock, input, candidate, blocked_at)?;
+    Ok(ClaimReceipt::TriageRequired(receipt))
 }
 
 fn triage_receipt(
@@ -514,7 +612,9 @@ pub(crate) fn pending_of(
         return Ok(None);
     }
     let payload = serde_json::from_str::<TriageRequestedPayload>(&latest.payload_json)?;
-    if pending_anchor_holds(conn, project_key, task_id, payload.blocked_at.as_deref())? {
+    if pending_anchor_holds(conn, project_key, task_id, payload.blocked_at.as_deref())?
+        && !is_triage_timed_out(clock, &latest.created_at)
+    {
         Ok(Some(PendingTriage {
             requested_session: latest.session_id.clone(),
         }))
@@ -1311,5 +1411,273 @@ mod tests {
             prompt.contains("fix 链深: 1（上限 6，剩余余量 5）"),
             "{prompt}"
         );
+    }
+
+    use super::*;
+    use chrono::{Duration, Utc};
+    use forge_task::machines::{TaskAction, TaskStatus};
+    use forge_task::transition::{TransitionInput, transition_programmatic, transition_via_tool};
+
+    struct TestClock(DateTime<Utc>);
+
+    impl Clock for TestClock {
+        fn now(&self) -> DateTime<Utc> {
+            self.0
+        }
+    }
+
+    fn open_test_db(path: &std::path::Path) -> forge_db::SharedConn {
+        let spec_m = forge_spec::migrations::spec_migrations();
+        let task_m = forge_task::migrations::task_migrations();
+        let dispatch_m = crate::migrations::dispatch_migrations();
+        forge_db::open_shared(
+            path,
+            &[
+                (forge_spec::migrations::SPEC_DOMAIN, spec_m.as_slice()),
+                (forge_task::migrations::TASK_DOMAIN, task_m.as_slice()),
+                (crate::migrations::STUDIO_DOMAIN, dispatch_m.as_slice()),
+            ],
+            "2026-06-01",
+        )
+        .expect("open test db")
+    }
+
+    fn add_test_task(
+        conn: &Connection,
+        clock: &dyn Clock,
+        slug: &str,
+        title: &str,
+        source_task: Option<&str>,
+        block_source: bool,
+    ) -> forge_task::add::AddTaskResult {
+        forge_task::add::add_task(
+            conn,
+            clock,
+            &AddTaskInput {
+                project_key: "proj",
+                slug,
+                title,
+                brief: Some("brief"),
+                acceptance_criteria_json: Some(r#"["AC1"]"#),
+                priority: None,
+                tiers_json: None,
+                scope_json: None,
+                context_json: None,
+                depends_on: &[],
+                source_task,
+                block_source,
+            },
+        )
+        .expect("add task")
+    }
+
+    fn escalate_decision() -> RawTriageDecision {
+        RawTriageDecision {
+            action: Some("escalate".to_owned()),
+            escalation_note: Some("late submit".to_owned()),
+            ..RawTriageDecision::default()
+        }
+    }
+
+    fn setup_blocked_triage_task(
+        shared: &forge_db::SharedConn,
+        clock: &TestClock,
+        slug: &str,
+        session: &str,
+    ) -> forge_task::add::AddTaskResult {
+        let mut conn = shared.lock().expect("lock");
+        let task = add_test_task(&conn, clock, slug, "超时测试卡", None, false);
+        let input = ClaimStepInput {
+            project_key: "proj",
+            slug,
+            session_id: session,
+        };
+        let _ = crate::claim::claim_step(&mut conn, clock, &input).expect("claim");
+        transition_programmatic(
+            &conn,
+            clock,
+            &TransitionInput {
+                project_key: "proj",
+                task_id: &task.task_id,
+                to_status: TaskStatus::Blocked,
+                reason: "blocked",
+            },
+            TaskAction::SubmitTask,
+        )
+        .expect("block");
+        let receipt = crate::claim::claim_step(&mut conn, clock, &input).expect("initial triage");
+        let ClaimReceipt::TriageRequired(req) = receipt else {
+            panic!("expected TriageRequired, got {receipt:?}");
+        };
+        assert_eq!(req.attempts_used, 0);
+        task
+    }
+
+    #[test]
+    fn triage_timeout_boundary_retry_and_late_submit_rejected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = open_test_db(&dir.path().join("forge.db"));
+        let t0 = DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+            .expect("t0")
+            .with_timezone(&Utc);
+        let slug = "triage-timeout-retry";
+        let session = "claude-code:s1";
+        let task = setup_blocked_triage_task(&shared, &TestClock(t0), slug, session);
+
+        let at_boundary = TestClock(t0 + Duration::seconds(TRIAGE_TIMEOUT_SECS));
+        let mut conn = shared.lock().expect("lock");
+        let input = ClaimStepInput {
+            project_key: "proj",
+            slug,
+            session_id: session,
+        };
+        assert!(
+            pending_of(&conn, &at_boundary, "proj", &task.task_id)
+                .expect("pending_of")
+                .is_some()
+        );
+        let receipt = crate::claim::claim_step(&mut conn, &at_boundary, &input).expect("boundary");
+        assert!(matches!(receipt, ClaimReceipt::TriageInProgress { .. }));
+
+        let after_timeout = TestClock(t0 + Duration::seconds(TRIAGE_TIMEOUT_SECS + 1));
+        assert!(
+            pending_of(&conn, &after_timeout, "proj", &task.task_id)
+                .expect("pending_of")
+                .is_none()
+        );
+        let late_err = submit_decision(
+            &mut conn,
+            &after_timeout,
+            &SubmitTriageInput {
+                project_key: "proj",
+                slug,
+                local_id: &task.local_id,
+                session_id: session,
+                decision: &escalate_decision(),
+                report: "late report",
+            },
+        )
+        .expect_err("late submit must be rejected");
+        assert!(matches!(late_err, DispatchError::TriageNotPending));
+
+        let receipt =
+            crate::claim::claim_step(&mut conn, &after_timeout, &input).expect("timeout #1");
+        let ClaimReceipt::TriageRequired(req) = receipt else {
+            panic!("expected TriageRequired on timeout #1, got {receipt:?}");
+        };
+        assert_eq!(req.attempts_used, 1);
+    }
+
+    #[test]
+    fn triage_timeout_over_limit_opens_escalation_and_returns_awaiting_human() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = open_test_db(&dir.path().join("forge.db"));
+        let t0 = DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+            .expect("t0")
+            .with_timezone(&Utc);
+        let slug = "triage-timeout-limit";
+        let session = "claude-code:s1";
+        let task = setup_blocked_triage_task(&shared, &TestClock(t0), slug, session);
+
+        let mut conn = shared.lock().expect("lock");
+        let input = ClaimStepInput {
+            project_key: "proj",
+            slug,
+            session_id: session,
+        };
+        let step = Duration::seconds(TRIAGE_TIMEOUT_SECS + 1);
+        let t1 = TestClock(t0 + step);
+        let t2 = TestClock(t1.0 + step);
+        let t3 = TestClock(t2.0 + step);
+
+        let r1 = crate::claim::claim_step(&mut conn, &t1, &input).expect("timeout #1");
+        assert!(matches!(r1, ClaimReceipt::TriageRequired(r) if r.attempts_used == 1));
+        let r2 = crate::claim::claim_step(&mut conn, &t2, &input).expect("timeout #2");
+        assert!(matches!(r2, ClaimReceipt::TriageRequired(r) if r.attempts_used == 2));
+        let r3 = crate::claim::claim_step(&mut conn, &t3, &input).expect("timeout #3");
+        let ClaimReceipt::AwaitingHuman { items } = r3 else {
+            panic!("expected AwaitingHuman on timeout #3, got {r3:?}");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, KIND_OVER_LIMIT);
+
+        let triage_events = EventLog::new(&conn, &t3)
+            .list_by_entity("proj", Stream::Triage, &task.task_id)
+            .expect("triage events");
+        let timeouts: Vec<TriageSubmittedPayload> = triage_events
+            .iter()
+            .filter(|e| e.event_type == EventType::TriageSubmitted)
+            .map(|e| serde_json::from_str(&e.payload_json).expect("payload"))
+            .collect();
+        assert_eq!(timeouts.len(), 3);
+        assert!(
+            timeouts
+                .iter()
+                .all(|p| p.outcome == "timeout" && p.counted && !p.cached)
+        );
+
+        let esc_events = EventLog::new(&conn, &t3)
+            .list_by_scope("proj", Stream::Escalation, Some(slug))
+            .expect("escalation events");
+        assert!(esc_events.iter().any(|e| {
+            e.event_type == EventType::EscalationOpened && e.payload_json.contains(KIND_OVER_LIMIT)
+        }));
+
+        let late_err = submit_decision(
+            &mut conn,
+            &t3,
+            &SubmitTriageInput {
+                project_key: "proj",
+                slug,
+                local_id: &task.local_id,
+                session_id: session,
+                decision: &escalate_decision(),
+                report: "late after over limit",
+            },
+        )
+        .expect_err("late submit after over-limit must be rejected");
+        assert!(matches!(late_err, DispatchError::TriageNotPending));
+
+        let next = crate::claim::claim_step(&mut conn, &t3, &input).expect("subsequent claim");
+        assert!(matches!(next, ClaimReceipt::AwaitingHuman { .. }));
+    }
+
+    #[test]
+    fn has_live_successor_treats_suspended_fix_card_as_live() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = open_test_db(&dir.path().join("forge.db"));
+        let clock = TestClock(
+            DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+                .expect("t0")
+                .with_timezone(&Utc),
+        );
+        let slug = "suspended-fix";
+        let mut conn = shared.lock().expect("lock");
+        let source = add_test_task(&conn, &clock, slug, "源卡", None, false);
+        let fix = add_test_task(&conn, &clock, slug, "修复卡", Some(&source.local_id), true);
+        transition_via_tool(
+            &conn,
+            &clock,
+            &TransitionInput {
+                project_key: "proj",
+                task_id: &fix.task_id,
+                to_status: TaskStatus::Suspended,
+                reason: "暂停修复卡",
+            },
+        )
+        .expect("suspend fix card");
+
+        assert!(has_live_successor(&conn, &source.task_id).expect("has_live_successor"));
+        let branch = triage_branch(
+            &mut conn,
+            &clock,
+            &ClaimStepInput {
+                project_key: "proj",
+                slug,
+                session_id: "claude-code:s1",
+            },
+        )
+        .expect("triage_branch");
+        assert!(branch.is_none());
     }
 }

@@ -49,6 +49,7 @@ pub struct AttemptRecord {
     pub claim: AttemptClaimedPayload,
     pub terminal_status: Option<String>,
     pub released: bool,
+    pub worker_stopped: bool,
 }
 
 /// 纯折叠：重放容器 `attempt` 流，得按领取顺序排列的尝试记录；坏载荷行跳过不致命。
@@ -80,6 +81,7 @@ fn apply_event(records: &mut Vec<AttemptRecord>, event: &DispatchEvent) {
                 claim,
                 terminal_status: None,
                 released: false,
+                worker_stopped: false,
             });
         }
         EventType::AttemptSettled => {
@@ -99,6 +101,11 @@ fn apply_event(records: &mut Vec<AttemptRecord>, event: &DispatchEvent) {
             let _ = payload;
             if let Some(record) = record_by_id(records, attempt_id) {
                 record.released = true;
+            }
+        }
+        EventType::AttemptWorkerStopped => {
+            if let Some(record) = record_by_id(records, attempt_id) {
+                record.worker_stopped = true;
             }
         }
         _ => {}
@@ -143,6 +150,35 @@ pub fn executing(
             status_of(&record.claim.task_id).is_some_and(|status| status == "in_progress")
         })
         .collect()
+}
+
+pub fn is_task_in_flight(
+    records: &[AttemptRecord],
+    task_id: &str,
+    status_of: impl Fn(&str) -> Option<String>,
+) -> bool {
+    executing(records, status_of)
+        .into_iter()
+        .any(|record| record.claim.task_id == task_id && !record.worker_stopped)
+}
+
+pub fn has_in_flight_attempt(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    task_id: &str,
+) -> Result<bool, DispatchError> {
+    let status = task_status(conn, project_key, task_id)?;
+    if status.as_deref() != Some("in_progress") {
+        return Ok(false);
+    }
+    let events =
+        EventLog::new(conn, clock).list_by_scope(project_key, Stream::Attempt, Some(slug))?;
+    let records = fold(&events);
+    Ok(is_task_in_flight(&records, task_id, |id| {
+        (id == task_id).then(|| "in_progress".to_owned())
+    }))
 }
 
 /// 领取后无匹配 worker 启动信号的告警阈值（秒），与 `claim.rs` 的认领退回阈值同值：
@@ -391,5 +427,68 @@ mod tests {
 
         assert_eq!(executing.len(), 1);
         assert_eq!(executing[0].claim.task_id, "t1");
+    }
+
+    #[test]
+    fn is_task_in_flight_excludes_worker_stopped_and_settled_and_released() {
+        let events = [
+            claimed(1, "a-active", "t-active", "t"),
+            claimed(2, "a-stopped", "t-stopped", "t"),
+            event(
+                3,
+                EventType::AttemptWorkerStopped,
+                "a-stopped",
+                r#"{"task_id":"t-stopped","settled":false,"exited_without_submit":true}"#,
+                "t",
+            ),
+            claimed(4, "a-released", "t-released", "t"),
+            event(
+                5,
+                EventType::AttemptReleased,
+                "a-released",
+                r#"{"task_id":"t-released","local_id":"01","reason":"dispatch_timeout"}"#,
+                "t",
+            ),
+            claimed(6, "a-settled", "t-settled", "t"),
+            event(
+                7,
+                EventType::AttemptSettled,
+                "a-settled",
+                r#"{"task_id":"t-settled","local_id":"01","terminal_status":"completed"}"#,
+                "t",
+            ),
+            claimed(8, "a-interrupted", "t-interrupted", "t"),
+        ];
+        let records = fold(&events);
+        let status_of = |task_id: &str| match task_id {
+            "t-interrupted" => Some("interrupted".to_owned()),
+            _ => Some("in_progress".to_owned()),
+        };
+
+        assert!(is_task_in_flight(&records, "t-active", status_of));
+        assert!(!is_task_in_flight(&records, "t-stopped", status_of));
+        assert!(!is_task_in_flight(&records, "t-released", status_of));
+        assert!(!is_task_in_flight(&records, "t-settled", status_of));
+        assert!(!is_task_in_flight(&records, "t-interrupted", status_of));
+        assert!(!is_task_in_flight(&records, "t-unknown", status_of));
+    }
+
+    #[test]
+    fn is_task_in_flight_remains_true_when_newer_attempt_is_active_after_stopped_one() {
+        let events = [
+            claimed(1, "a1", "t1", "t"),
+            event(
+                2,
+                EventType::AttemptWorkerStopped,
+                "a1",
+                r#"{"task_id":"t1","settled":false,"exited_without_submit":true}"#,
+                "t",
+            ),
+            claimed(3, "a2", "t1", "t"),
+        ];
+        let records = fold(&events);
+        assert!(is_task_in_flight(&records, "t1", |_| {
+            Some("in_progress".to_owned())
+        }));
     }
 }
