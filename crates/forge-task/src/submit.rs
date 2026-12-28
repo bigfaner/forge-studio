@@ -172,11 +172,66 @@ pub struct ChangedFiles<'a> {
     pub removed: &'a [&'a str],
 }
 
-/// 旅程规格路径约定照 dsh `isE2eJourneySpecPath`：trim、反斜杠归一后以 `.spec.ts` 结尾。
 #[must_use]
 pub fn is_e2e_journey_spec_path(spec: &str) -> bool {
-    let normalized = spec.trim().replace('\\', "/");
-    normalized.ends_with(".spec.ts")
+    normalize_debt_spec_path(spec).ends_with(".spec.ts")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DebtCarrierKind {
+    E2eJourneySpec,
+    VisualWalkthroughScenario,
+    SpecUiUsageDesign,
+}
+
+fn normalize_debt_spec_path(spec: &str) -> String {
+    spec.trim().replace('\\', "/")
+}
+
+fn is_visual_walkthrough_scenario_path(normalized: &str) -> bool {
+    let segments: Vec<&str> = normalized.split('/').collect();
+    if segments.len() < 4 || segments.iter().any(|s| s.is_empty() || *s == "..") {
+        return false;
+    }
+    let Some((file_name, dirs)) = segments.split_last() else {
+        return false;
+    };
+    let has_valid_file = file_name
+        .strip_suffix(".rs")
+        .is_some_and(|stem| !stem.is_empty());
+    has_valid_file && dirs.ends_with(&["tests", "visual", "scenarios"])
+}
+
+fn spec_ui_usage_design_slug(normalized: &str) -> Option<&str> {
+    let segments: Vec<&str> = normalized.split('/').collect();
+    match segments.as_slice() {
+        [".forge", "specs", spec_slug, "design", "ui-usage.md"]
+            if !spec_slug.is_empty() && *spec_slug != "." && *spec_slug != ".." =>
+        {
+            Some(spec_slug)
+        }
+        _ => None,
+    }
+}
+
+fn classify_debt_carrier(normalized: &str) -> Option<DebtCarrierKind> {
+    if normalized.ends_with(".spec.ts") {
+        Some(DebtCarrierKind::E2eJourneySpec)
+    } else if is_visual_walkthrough_scenario_path(normalized) {
+        Some(DebtCarrierKind::VisualWalkthroughScenario)
+    } else if spec_ui_usage_design_slug(normalized).is_some() {
+        Some(DebtCarrierKind::SpecUiUsageDesign)
+    } else {
+        None
+    }
+}
+
+fn debt_carrier_matches_slug(kind: DebtCarrierKind, normalized: &str, slug: &str) -> bool {
+    match kind {
+        DebtCarrierKind::VisualWalkthroughScenario => true,
+        DebtCarrierKind::E2eJourneySpec => normalized.split('/').any(|segment| segment == slug),
+        DebtCarrierKind::SpecUiUsageDesign => spec_ui_usage_design_slug(normalized) == Some(slug),
+    }
 }
 
 fn debt_spec_violations(
@@ -187,12 +242,14 @@ fn debt_spec_violations(
     specs
         .iter()
         .filter_map(|spec| {
-            let normalized = spec.replace('\\', "/");
+            let normalized = normalize_debt_spec_path(spec);
             let mut reasons = Vec::new();
             if !root.join(&normalized).exists() {
                 reasons.push("missing");
             }
-            if !normalized.split('/').any(|segment| segment == slug) {
+            let slug_ok = classify_debt_carrier(&normalized)
+                .is_some_and(|kind| debt_carrier_matches_slug(kind, &normalized, slug));
+            if !slug_ok {
                 reasons.push("slug-segment-miss");
             }
             if reasons.is_empty() {
@@ -231,7 +288,7 @@ fn enforce_debt_gate(
     let not_e2e: Vec<String> = debt
         .specs
         .iter()
-        .filter(|spec| !is_e2e_journey_spec_path(spec))
+        .filter(|spec| classify_debt_carrier(&normalize_debt_spec_path(spec)).is_none())
         .map(|spec| (*spec).to_owned())
         .collect();
     if !not_e2e.is_empty() {
@@ -1180,6 +1237,40 @@ mod tests {
         assert_eq!(align_settled_criterion("", &["甲"], 0, true), None);
         assert_eq!(
             align_settled_criterion("共同前缀甲", &["共同前缀甲之补充"], 0, false),
+            None
+        );
+    }
+
+    #[test]
+    fn debt_carrier_classification_handles_windows_separators_and_boundaries() {
+        use super::{DebtCarrierKind, classify_debt_carrier, normalize_debt_spec_path};
+
+        assert_eq!(
+            classify_debt_carrier(&normalize_debt_spec_path(
+                r"crates\forge-ui\tests\visual\scenarios\settings.rs"
+            )),
+            Some(DebtCarrierKind::VisualWalkthroughScenario)
+        );
+        assert_eq!(
+            classify_debt_carrier(&normalize_debt_spec_path(
+                r" .forge\specs\demo\design\ui-usage.md "
+            )),
+            Some(DebtCarrierKind::SpecUiUsageDesign)
+        );
+        assert_eq!(
+            classify_debt_carrier("crates/forge-ui/tests/visual/scenarios/.rs"),
+            None
+        );
+        assert_eq!(
+            classify_debt_carrier("../tests/visual/scenarios/settings.rs"),
+            None
+        );
+        assert_eq!(
+            classify_debt_carrier(".forge/specs//design/ui-usage.md"),
+            None
+        );
+        assert_eq!(
+            classify_debt_carrier(".forge/specs/../design/ui-usage.md"),
             None
         );
     }

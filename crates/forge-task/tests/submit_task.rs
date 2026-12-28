@@ -1227,3 +1227,212 @@ fn post_settlement_hook_failure_does_not_touch_settlement_or_status() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["result"], "success");
 }
+
+#[test]
+fn evidence_debt_accepts_visual_walkthrough_scenario_without_slug_segment() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let scenarios = [
+        "crates/forge-ui/tests/visual/scenarios/settings.rs",
+        "tests/visual/scenarios/overview.rs",
+    ];
+    let checkout = checkout_with(&scenarios);
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&scenarios)),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "走查场景欠账申报")
+        },
+    )
+    .expect("visual walkthrough scenarios satisfy e2e debt without slug segment");
+
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+    let evidence: Value = serde_json::from_str(
+        settlement_rows(&conn, &outcome.task_id)[0]["evidence_json"]
+            .as_str()
+            .expect("evidence json"),
+    )
+    .expect("evidence parses");
+    assert_eq!(
+        evidence["fields"]["evidenceDebt"]["specs"],
+        serde_json::json!(scenarios)
+    );
+}
+
+#[test]
+fn evidence_debt_visual_walkthrough_scenario_checks_disk_and_tiers() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let checkout = tempfile::tempdir().expect("tempdir");
+    let scenario = "crates/forge-ui/tests/visual/scenarios/missing.rs";
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let ui_task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    let missing_err = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[scenario])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&ui_task.local_id, "走查场景盘面缺失")
+        },
+    )
+    .expect_err("missing visual walkthrough scenario must be rejected");
+    assert_eq!(missing_err.code(), "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID");
+    match missing_err {
+        forge_task::errors::TaskError::EvidenceDebtSpecFileInvalid { violations } => {
+            assert_eq!(violations.len(), 1);
+            assert_eq!(violations[0].reasons, vec!["missing"]);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(settlement_count(&conn, &ui_task.task_id), 0);
+
+    let existing = checkout_with(&[scenario]);
+    let non_e2e_task = claimed_with_tiers(&mut conn, r#"["internal-api"]"#);
+    let tier_err = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[scenario])),
+            checkout_root: Some(existing.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&non_e2e_task.local_id, "非 e2e 档申报走查场景欠账")
+        },
+    )
+    .expect_err("non-e2e tier must reject visual walkthrough scenario debt");
+    assert_eq!(tier_err.code(), "ERR_EVIDENCE_DEBT_NOT_E2E_OBSERVABLE");
+    assert_eq!(settlement_count(&conn, &non_e2e_task.task_id), 0);
+}
+
+#[test]
+fn evidence_debt_accepts_spec_ui_usage_design_and_enforces_slug_disk_tiers() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let valid_path = ".forge/specs/submit-spec/design/ui-usage.md";
+    let wrong_slug_path = ".forge/specs/other-spec/design/ui-usage.md";
+    let checkout = checkout_with(&[valid_path, wrong_slug_path]);
+    let mut conn = open_task_db(&root.path().join("t.db"));
+
+    let ui_task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[valid_path])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&ui_task.local_id, "ui-usage 欠账申报")
+        },
+    )
+    .expect("spec ui-usage.md satisfies e2e debt");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+
+    let slug_miss_task = claimed_with_tiers(&mut conn, r#"["public-api"]"#);
+    let slug_err = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[wrong_slug_path])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&slug_miss_task.local_id, "ui-usage slug 不匹配")
+        },
+    )
+    .expect_err("ui-usage.md with mismatched slug must be rejected");
+    assert_eq!(slug_err.code(), "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID");
+    match slug_err {
+        forge_task::errors::TaskError::EvidenceDebtSpecFileInvalid { violations } => {
+            assert_eq!(violations.len(), 1);
+            assert_eq!(violations[0].reasons, vec!["slug-segment-miss"]);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+
+    let empty_checkout = tempfile::tempdir().expect("tempdir");
+    let missing_err = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[valid_path])),
+            checkout_root: Some(empty_checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&slug_miss_task.local_id, "ui-usage 盘面缺失")
+        },
+    )
+    .expect_err("missing ui-usage.md must be rejected");
+    assert_eq!(missing_err.code(), "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID");
+
+    let non_e2e_task = claimed_with_tiers(&mut conn, r#"["function"]"#);
+    let tier_err = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[valid_path])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&non_e2e_task.local_id, "非 e2e 档申报 ui-usage 欠账")
+        },
+    )
+    .expect_err("non-e2e tier must reject ui-usage.md debt");
+    assert_eq!(tier_err.code(), "ERR_EVIDENCE_DEBT_NOT_E2E_OBSERVABLE");
+}
+
+#[test]
+fn evidence_debt_rejects_paths_outside_closed_carrier_set() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let invalid_paths = [
+        ".forge/specs/submit-spec/design/ui-design.md",
+        ".forge/specs/submit-spec/ui-usage.md",
+        "prefix/.forge/specs/submit-spec/design/ui-usage.md",
+        "crates/forge-ui/tests/visual/scenarios/nested/settings.rs",
+        "crates/forge-ui/tests/visual/other/settings.rs",
+        "crates/forge-ui/tests/visual/scenarios/settings.txt",
+        "crates/forge-task/tests/submit_task.rs",
+    ];
+    let checkout = checkout_with(&invalid_paths);
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    for path in invalid_paths {
+        let error = submit(
+            &mut conn,
+            &fixed_clock(),
+            &SubmitInput {
+                evidence_debt: Some(debt(&[path])),
+                checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+                ..success_input(&task.local_id, "集合外欠账路径")
+            },
+        )
+        .expect_err("path outside closed carrier set must be rejected");
+        assert_eq!(
+            error.code(),
+            "ERR_EVIDENCE_DEBT_SPEC_NOT_E2E",
+            "rejected path = {path}"
+        );
+    }
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn evidence_debt_accepts_mixed_closed_carriers_in_one_submission() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let specs = [
+        ".forge/specs/submit-spec/journey.spec.ts",
+        "crates/forge-ui/tests/visual/scenarios/settings.rs",
+        ".forge/specs/submit-spec/design/ui-usage.md",
+    ];
+    let checkout = checkout_with(&specs);
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&specs)),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "混合三类合法欠账载体")
+        },
+    )
+    .expect("mixed closed carriers must be accepted");
+
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+}
