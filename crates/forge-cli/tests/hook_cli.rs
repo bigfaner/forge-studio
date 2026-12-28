@@ -353,3 +353,592 @@ fn stop_with_empty_chain_head_allows_and_writes_diagnostic_to_stderr() {
         "stderr 应包含空链头诊断：{stderr}"
     );
 }
+
+fn write_custom_expert(home: &HookHome, name: &str, tools: &str) {
+    let dir = home.forge_root().join("capabilities").join("experts");
+    std::fs::create_dir_all(&dir).expect("创建自定义专家目录失败");
+    let content = format!(
+        "---\nname: {name}\ndescription: 黑盒契约测试自定义专家\ntools: {tools}\n---\n正文。\n"
+    );
+    std::fs::write(dir.join(format!("{name}.md")), content).expect("写入自定义专家失败");
+}
+
+fn assert_hook_specific_allow(stdout: &str, stderr: &str, code: i32) -> Value {
+    assert_eq!(code, 0, "退出码应恒为 0（stderr：{stderr}）");
+    let value = parse_stdout(stdout);
+    let envelope = &value["hookSpecificOutput"];
+    assert_eq!(envelope["hookEventName"], "PreToolUse");
+    assert_eq!(envelope["permissionDecision"], "allow", "{value}");
+    envelope["updatedInput"].clone()
+}
+
+fn assert_hook_specific_deny(stdout: &str, stderr: &str, code: i32) -> String {
+    assert_eq!(code, 0, "退出码应恒为 0（stderr：{stderr}）");
+    assert!(stderr.contains("deny:"), "stderr 应含拒绝诊断：{stderr}");
+    let value = parse_stdout(stdout);
+    let envelope = &value["hookSpecificOutput"];
+    assert_eq!(envelope["hookEventName"], "PreToolUse");
+    assert_eq!(envelope["permissionDecision"], "deny", "{value}");
+    envelope["permissionDecisionReason"]
+        .as_str()
+        .expect("拒绝原因应为字符串")
+        .to_owned()
+}
+
+fn assert_agy_allow(stdout: &str, stderr: &str, code: i32) -> Value {
+    assert_eq!(code, 0, "退出码应恒为 0（stderr：{stderr}）");
+    let value = parse_stdout(stdout);
+    assert_eq!(value["decision"], "allow", "{value}");
+    value["overwrite"].clone()
+}
+
+fn assert_agy_deny(stdout: &str, stderr: &str, code: i32) -> String {
+    assert_eq!(code, 0, "退出码应恒为 0（stderr：{stderr}）");
+    assert!(stderr.contains("deny:"), "stderr 应含拒绝诊断：{stderr}");
+    let value = parse_stdout(stdout);
+    assert_eq!(value["decision"], "deny", "{value}");
+    value["reason"]
+        .as_str()
+        .expect("拒绝原因应为字符串")
+        .to_owned()
+}
+
+#[test]
+fn pre_tool_use_main_session_is_unrestricted_across_three_hosts() {
+    let home = make_home();
+    let cwd = home.project().to_string_lossy().replace('\\', "/");
+
+    let claude_in = json!({
+        "session_id": "main-claude",
+        "cwd": cwd,
+        "tool_name": "mcp__forge__create_spec",
+        "tool_input": { "slug": "demo" },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "claude", &claude_in);
+    let updated = assert_hook_specific_allow(&stdout, &stderr, code);
+    assert_eq!(updated["session_id"], "claude-code:main-claude");
+    assert_eq!(updated["slug"], "demo");
+
+    let agy_eager_in = json!({
+        "conversationId": "main-agy",
+        "rootConversationId": "main-agy",
+        "cwd": cwd,
+        "toolCall": {
+            "name": "mcp_forge_create_spec",
+            "args": { "slug": "demo" },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_eager_in);
+    let overwrite = assert_agy_allow(&stdout, &stderr, code);
+    assert_eq!(overwrite["session_id"], "agy:main-agy");
+
+    let agy_bare_in = json!({
+        "conversationId": "main-agy",
+        "rootConversationId": "main-agy",
+        "cwd": cwd,
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "forge",
+                "ToolName": "create_spec",
+                "Arguments": { "slug": "demo" },
+            },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_bare_in);
+    let overwrite = assert_agy_allow(&stdout, &stderr, code);
+    assert_eq!(overwrite["session_id"], "agy:main-agy");
+
+    let codex_in = json!({
+        "session_id": "main-codex",
+        "cwd": cwd,
+        "tool_name": "mcp__forge__create_spec",
+        "tool_input": { "slug": "demo" },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "codex", &codex_in);
+    let updated = assert_hook_specific_allow(&stdout, &stderr, code);
+    assert_eq!(updated["session_id"], "codex:main-codex");
+    assert_eq!(updated["slug"], "demo");
+}
+
+#[test]
+fn pre_tool_use_enforces_builtin_expert_allowlist_on_claude_and_codex() {
+    let home = make_home();
+    let cwd = home.project().to_string_lossy().replace('\\', "/");
+
+    let claude_allow = json!({
+        "session_id": "sess-1",
+        "cwd": cwd,
+        "agent_id": "agent-1",
+        "agent_type": "ac-auditor",
+        "tool_name": "mcp__forge__query_spec",
+        "tool_input": { "slug": "demo" },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "claude", &claude_allow);
+    let updated = assert_hook_specific_allow(&stdout, &stderr, code);
+    assert_eq!(updated["agent_type"], "ac-auditor");
+
+    let claude_deny = json!({
+        "session_id": "sess-1",
+        "cwd": cwd,
+        "agent_id": "agent-1",
+        "agent_type": "ac-auditor",
+        "tool_name": "mcp__forge__create_spec",
+        "tool_input": { "slug": "demo" },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "claude", &claude_deny);
+    let reason = assert_hook_specific_deny(&stdout, &stderr, code);
+    assert!(
+        reason.contains("ac-auditor") && reason.contains("create_spec"),
+        "{reason}"
+    );
+
+    let codex_allow = json!({
+        "session_id": "thread-1",
+        "cwd": cwd,
+        "agent_id": "sub-1",
+        "agent_type": "feature-builder",
+        "tool_name": "mcp__forge__submit_task",
+        "tool_input": { "slug": "demo", "local_id": "1.1" },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "codex", &codex_allow);
+    let updated = assert_hook_specific_allow(&stdout, &stderr, code);
+    assert_eq!(updated["agent_id"], "sub-1");
+    assert_eq!(updated["agent_type"], "feature-builder");
+
+    let codex_deny = json!({
+        "session_id": "thread-1",
+        "cwd": cwd,
+        "agent_id": "sub-1",
+        "agent_type": "feature-builder",
+        "tool_name": "mcp__forge__add_tasks",
+        "tool_input": { "slug": "demo" },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "codex", &codex_deny);
+    let reason = assert_hook_specific_deny(&stdout, &stderr, code);
+    assert!(
+        reason.contains("feature-builder") && reason.contains("add_tasks"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn pre_tool_use_enforces_builtin_expert_allowlist_on_agy_eager_and_bare() {
+    let home = make_home();
+    let cwd = home.project().to_string_lossy().replace('\\', "/");
+
+    let agy_eager_allow = json!({
+        "conversationId": "conv-child",
+        "rootConversationId": "conv-root",
+        "cwd": cwd,
+        "TypeName": "ac-auditor",
+        "toolCall": {
+            "name": "mcp_forge_forge_resolve_path",
+            "args": { "dest": "spec.dir", "slug": "demo" },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_eager_allow);
+    let overwrite = assert_agy_allow(&stdout, &stderr, code);
+    assert_eq!(overwrite["session_id"], "agy:conv-child");
+
+    let agy_eager_deny = json!({
+        "conversationId": "conv-child",
+        "rootConversationId": "conv-root",
+        "cwd": cwd,
+        "TypeName": "ac-auditor",
+        "toolCall": {
+            "name": "mcp_forge_create_spec",
+            "args": { "slug": "demo" },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_eager_deny);
+    let reason = assert_agy_deny(&stdout, &stderr, code);
+    assert!(
+        reason.contains("ac-auditor") && reason.contains("create_spec"),
+        "{reason}"
+    );
+
+    let agy_bare_allow = json!({
+        "conversationId": "conv-child",
+        "rootConversationId": "conv-root",
+        "cwd": cwd,
+        "TypeName": "triage-analyst",
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "forge",
+                "ToolName": "submit_triage",
+                "Arguments": { "slug": "demo", "local_id": "1.1" },
+            },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_bare_allow);
+    let overwrite = assert_agy_allow(&stdout, &stderr, code);
+    assert_eq!(overwrite["agent_type"], "triage-analyst");
+
+    let agy_bare_deny = json!({
+        "conversationId": "conv-child",
+        "rootConversationId": "conv-root",
+        "cwd": cwd,
+        "TypeName": "triage-analyst",
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "forge",
+                "ToolName": "record_bug",
+                "Arguments": { "summary": "x" },
+            },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_bare_deny);
+    let reason = assert_agy_deny(&stdout, &stderr, code);
+    assert!(
+        reason.contains("triage-analyst") && reason.contains("record_bug"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn pre_tool_use_enforces_custom_expert_allowlist_from_isolated_forge_home() {
+    let home = make_home();
+    write_custom_expert(&home, "custom-checker", "read, query_task, list_specs");
+    let cwd = home.project().to_string_lossy().replace('\\', "/");
+
+    for agent in ["claude", "codex"] {
+        let allow_in = json!({
+            "session_id": "sess-custom",
+            "cwd": cwd,
+            "agent_id": "sub-custom",
+            "agent_type": "custom-checker",
+            "tool_name": "mcp__forge__list_specs",
+            "tool_input": {},
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &allow_in);
+        let updated = assert_hook_specific_allow(&stdout, &stderr, code);
+        assert_eq!(updated["agent_type"], "custom-checker");
+
+        let deny_in = json!({
+            "session_id": "sess-custom",
+            "cwd": cwd,
+            "agent_id": "sub-custom",
+            "agent_type": "custom-checker",
+            "tool_name": "mcp__forge__submit_task",
+            "tool_input": { "slug": "demo", "local_id": "1.1" },
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &deny_in);
+        let reason = assert_hook_specific_deny(&stdout, &stderr, code);
+        assert!(
+            reason.contains("custom-checker") && reason.contains("submit_task"),
+            "{agent}: {reason}"
+        );
+    }
+
+    let agy_allow = json!({
+        "conversationId": "conv-custom-child",
+        "rootConversationId": "conv-custom-root",
+        "cwd": cwd,
+        "TypeName": "custom-checker",
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "forge",
+                "ToolName": "query_task",
+                "Arguments": { "slug": "demo", "local_id": "1.1" },
+            },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_allow);
+    let overwrite = assert_agy_allow(&stdout, &stderr, code);
+    assert_eq!(overwrite["agent_type"], "custom-checker");
+
+    let agy_deny = json!({
+        "conversationId": "conv-custom-child",
+        "rootConversationId": "conv-custom-root",
+        "cwd": cwd,
+        "TypeName": "custom-checker",
+        "toolCall": {
+            "name": "mcp_forge_submit_task",
+            "args": { "slug": "demo", "local_id": "1.1" },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_deny);
+    let reason = assert_agy_deny(&stdout, &stderr, code);
+    assert!(
+        reason.contains("custom-checker") && reason.contains("submit_task"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn pre_tool_use_looks_up_missing_agent_type_from_worker_start_across_three_hosts() {
+    let home = make_home();
+    let cwd = home.project().to_string_lossy().replace('\\', "/");
+
+    for agent in ["claude", "codex"] {
+        let start_in = json!({
+            "session_id": format!("sess-lookup-{agent}"),
+            "cwd": cwd,
+            "agent_id": format!("agent-lookup-{agent}"),
+            "agent_type": "task-reviewer",
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "worker-start", agent, &start_in);
+        assert_eq!(
+            code, 0,
+            "{agent} worker-start 退出码应为 0（stderr：{stderr}）"
+        );
+        assert!(
+            stdout.trim().is_empty(),
+            "{agent} worker-start 输出应为空：{stdout:?}"
+        );
+
+        let pre_allow = json!({
+            "session_id": format!("sess-lookup-{agent}"),
+            "cwd": cwd,
+            "agent_id": format!("agent-lookup-{agent}"),
+            "tool_name": "mcp__forge__query_spec",
+            "tool_input": { "slug": "demo" },
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &pre_allow);
+        let _ = assert_hook_specific_allow(&stdout, &stderr, code);
+
+        let pre_deny = json!({
+            "session_id": format!("sess-lookup-{agent}"),
+            "cwd": cwd,
+            "agent_id": format!("agent-lookup-{agent}"),
+            "tool_name": "mcp__forge__add_tasks",
+            "tool_input": { "slug": "demo" },
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &pre_deny);
+        let reason = assert_hook_specific_deny(&stdout, &stderr, code);
+        assert!(
+            reason.contains("task-reviewer") && reason.contains("add_tasks"),
+            "{agent}: {reason}"
+        );
+    }
+
+    let agy_start = json!({
+        "conversationId": "conv-lookup-child",
+        "rootConversationId": "conv-lookup-root",
+        "cwd": cwd,
+        "TypeName": "triage-analyst",
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "worker-start", "agy", &agy_start);
+    assert_eq!(code, 0, "agy worker-start 退出码应为 0（stderr：{stderr}）");
+    assert!(
+        stdout.trim().is_empty(),
+        "agy worker-start 输出应为空：{stdout:?}"
+    );
+
+    let agy_allow = json!({
+        "conversationId": "conv-lookup-child",
+        "rootConversationId": "conv-lookup-root",
+        "cwd": cwd,
+        "toolCall": {
+            "name": "mcp_forge_submit_triage",
+            "args": { "slug": "demo", "local_id": "1.1" },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_allow);
+    let _ = assert_agy_allow(&stdout, &stderr, code);
+
+    let agy_deny = json!({
+        "conversationId": "conv-lookup-child",
+        "rootConversationId": "conv-lookup-root",
+        "cwd": cwd,
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {
+                "ServerName": "forge",
+                "ToolName": "submit_task",
+                "Arguments": { "slug": "demo", "local_id": "1.1" },
+            },
+        },
+    })
+    .to_string();
+    let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_deny);
+    let reason = assert_agy_deny(&stdout, &stderr, code);
+    assert!(
+        reason.contains("triage-analyst") && reason.contains("submit_task"),
+        "{reason}"
+    );
+}
+
+const READONLY_FALLBACK_TOOLS: &[&str] = &[
+    "list_tasks",
+    "query_spec",
+    "get_bug",
+    "task_stats",
+    "forge_dirs",
+    "forge_resolve_path",
+    "restore_context",
+];
+
+const WRITE_TOOLS: &[&str] = &[
+    "submit_task",
+    "claim_task",
+    "add_tasks",
+    "record_bug",
+    "transition_task",
+    "create_spec",
+];
+
+#[test]
+fn pre_tool_use_fail_closed_on_claude_and_codex_for_unknown_and_unregistered_workers() {
+    let home = make_home();
+    let cwd = home.project().to_string_lossy().replace('\\', "/");
+
+    for agent in ["claude", "codex"] {
+        for tool in READONLY_FALLBACK_TOOLS {
+            let unregistered = json!({
+                "session_id": "sess-fc",
+                "cwd": cwd,
+                "agent_id": "agent-unregistered",
+                "tool_name": format!("mcp__forge__{tool}"),
+                "tool_input": {},
+            })
+            .to_string();
+            let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &unregistered);
+            let _ = assert_hook_specific_allow(&stdout, &stderr, code);
+
+            let unknown = json!({
+                "session_id": "sess-fc",
+                "cwd": cwd,
+                "agent_id": "agent-unknown",
+                "agent_type": "mystery-expert",
+                "tool_name": format!("mcp__forge__{tool}"),
+                "tool_input": {},
+            })
+            .to_string();
+            let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &unknown);
+            let _ = assert_hook_specific_allow(&stdout, &stderr, code);
+        }
+
+        for tool in WRITE_TOOLS {
+            let unregistered = json!({
+                "session_id": "sess-fc",
+                "cwd": cwd,
+                "agent_id": "agent-unregistered",
+                "tool_name": format!("mcp__forge__{tool}"),
+                "tool_input": {},
+            })
+            .to_string();
+            let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &unregistered);
+            let reason = assert_hook_specific_deny(&stdout, &stderr, code);
+            assert!(reason.contains(tool), "{agent}/{tool}: {reason}");
+
+            let unknown = json!({
+                "session_id": "sess-fc",
+                "cwd": cwd,
+                "agent_id": "agent-unknown",
+                "agent_type": "mystery-expert",
+                "tool_name": format!("mcp__forge__{tool}"),
+                "tool_input": {},
+            })
+            .to_string();
+            let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", agent, &unknown);
+            let reason = assert_hook_specific_deny(&stdout, &stderr, code);
+            assert!(
+                reason.contains("mystery-expert") && reason.contains(tool),
+                "{agent}/{tool}: {reason}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pre_tool_use_fail_closed_on_agy_for_unknown_and_unregistered_workers() {
+    let home = make_home();
+    let cwd = home.project().to_string_lossy().replace('\\', "/");
+
+    for tool in READONLY_FALLBACK_TOOLS {
+        let agy_unregistered = json!({
+            "conversationId": "conv-fc-unregistered",
+            "rootConversationId": "conv-fc-root",
+            "cwd": cwd,
+            "toolCall": {
+                "name": format!("mcp_forge_{tool}"),
+                "args": {},
+            },
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_unregistered);
+        let _ = assert_agy_allow(&stdout, &stderr, code);
+
+        let agy_unknown = json!({
+            "conversationId": "conv-fc-unknown",
+            "rootConversationId": "conv-fc-root",
+            "cwd": cwd,
+            "TypeName": "mystery-expert",
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "forge",
+                    "ToolName": tool,
+                    "Arguments": {},
+                },
+            },
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_unknown);
+        let _ = assert_agy_allow(&stdout, &stderr, code);
+    }
+
+    for tool in WRITE_TOOLS {
+        let agy_unregistered = json!({
+            "conversationId": "conv-fc-unregistered",
+            "rootConversationId": "conv-fc-root",
+            "cwd": cwd,
+            "toolCall": {
+                "name": format!("mcp_forge_{tool}"),
+                "args": {},
+            },
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_unregistered);
+        let reason = assert_agy_deny(&stdout, &stderr, code);
+        assert!(reason.contains(tool), "agy/{tool}: {reason}");
+
+        let agy_unknown = json!({
+            "conversationId": "conv-fc-unknown",
+            "rootConversationId": "conv-fc-root",
+            "cwd": cwd,
+            "TypeName": "mystery-expert",
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "forge",
+                    "ToolName": tool,
+                    "Arguments": {},
+                },
+            },
+        })
+        .to_string();
+        let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &agy_unknown);
+        let reason = assert_agy_deny(&stdout, &stderr, code);
+        assert!(
+            reason.contains("mystery-expert") && reason.contains(tool),
+            "agy/{tool}: {reason}"
+        );
+    }
+}
