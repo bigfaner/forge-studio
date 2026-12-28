@@ -38,7 +38,8 @@ use crate::common::crumbs::{self, CrumbNode};
 use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
 use crate::common::widgets::{self, PillVariant, crumbs_bar, pill_preset, segmented};
 use crate::common::wire::{
-    RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey,
+    RailRetryHandler, RowClickHandler, TREE_RAIL_KEY_CONTEXT, TreeRailModel, TreeRailState,
+    TreeRowKey,
 };
 use crate::icons::NavIcon;
 use crate::pages::{
@@ -105,6 +106,11 @@ const LIST_KEY_ACTIONS: [(&str, ActionFactory); 3] = [
     ("down", || Box::new(widgets::ListDown)),
     ("enter", || Box::new(widgets::ListConfirm)),
 ];
+
+/// 项目导航左树（`wire::TREE_RAIL_KEY_CONTEXT` 上下文）的 Enter；↑ / ↓ 走 gpui-kit Tree 原生绑定。
+const TREE_RAIL_KEY_ACTIONS: [(&str, ActionFactory); 1] = [("enter", || {
+    Box::new(gpui_kit::base::actions::Confirm { secondary: false })
+})];
 
 /// 1.1 键位表的修饰位 → gpui keystroke 语法片段。
 const KEYSTROKE_MODIFIERS: [(shortcuts::Modifiers, &str); 4] = [
@@ -231,18 +237,29 @@ fn studio_key_bindings(cx: &App) -> Vec<KeyBinding> {
                 Err(_) => unreachable!("1.1 键位表只含合法修饰位与键名"),
             }
         }))
-        .chain(capability_list_key_bindings(cx))
+        .chain(context_key_bindings(
+            widgets::CAPABILITY_LIST_CONTEXT,
+            &LIST_KEY_ACTIONS,
+            cx,
+        ))
+        .chain(context_key_bindings(
+            TREE_RAIL_KEY_CONTEXT,
+            &TREE_RAIL_KEY_ACTIONS,
+            cx,
+        ))
         .collect()
 }
 
-fn capability_list_key_bindings(cx: &App) -> Vec<KeyBinding> {
-    let context = Rc::new(
-        match KeyBindingContextPredicate::parse(widgets::CAPABILITY_LIST_CONTEXT) {
-            Ok(predicate) => predicate,
-            Err(_) => unreachable!("键位上下文是静态合法语法"),
-        },
-    );
-    LIST_KEY_ACTIONS
+fn context_key_bindings(
+    context_name: &str,
+    actions: &[(&str, ActionFactory)],
+    cx: &App,
+) -> Vec<KeyBinding> {
+    let context = Rc::new(match KeyBindingContextPredicate::parse(context_name) {
+        Ok(predicate) => predicate,
+        Err(_) => unreachable!("键位上下文是静态合法语法"),
+    });
+    actions
         .iter()
         .map(|(key, action)| {
             match KeyBinding::load(key, action(), Some(Rc::clone(&context)), false, None, cx) {

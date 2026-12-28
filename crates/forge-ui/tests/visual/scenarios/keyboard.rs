@@ -1,12 +1,22 @@
 //! 键盘走查：顶栏后退/前进按钮无历史时禁用、切页后启用并点击回退，
 //! 快捷键沿历史前进/后退，脏编辑态回退先弹离开确认；⌘K 快速跳转面板在
 //! 任意页打开并聚焦输入、键入过滤、回车直达；⌘B / ⌘⇧B 切换左树与右栏零竖条收起/展开；
-//! 技能 / 专家列表持焦点时 ↑ / ↓ 移动焦点并滚入视口、Enter 打开，搜索框内的方向键归输入框。
+//! 技能 / 专家列表持焦点时 ↑ / ↓ 移动焦点并滚入视口、Enter 打开，搜索框内的方向键归输入框；
+//! 项目导航左树 ↑ / ↓ 高亮跟随并滚入视口、Enter 展开分支或打开叶子、↑ 回到上一项。
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use chrono::Utc;
+use forge_spec::doc_writer::FsDocWriter;
+use forge_spec::milestone::CreateMilestoneInput;
+use forge_spec::roadmap::CreateRoadmapInput;
+use forge_spec::service::SpecService;
+use forge_spec::specs::{CreateSpecInput, GoalInput};
+use forge_infra::ports::Clock;
 use forge_ui::catalog;
+use forge_ui::common::wire::TreeRowKey;
 use forge_ui::pages::PageId;
 use forge_ui::shell::NavDirection;
 use forge_ui::shell::shortcuts::Action;
@@ -16,11 +26,11 @@ use forge_ui::skills_page::SkillView;
 use gpui_kit::component::IndexPath;
 use gpui_kit::test::TestWindowExt as _;
 use forge_ui::Studio;
-use gpui_kit::{App, ElementId, Point, SharedString, Window, px};
+use gpui_kit::{App, ElementId, Point, SharedString, Size, Window, px};
 
 use super::support::{
-    capability_home, click, click_sidebar, experts_state, scenario, settle_projects_loaded,
-    skills_state,
+    capability_home, click, click_sidebar, experts_state, fixture_act, scenario,
+    scenario_at, settle_projects_loaded, skills_state,
 };
 use crate::harness::{Expect, Scenario, Step, frame, id, probe_point, settle_when};
 
@@ -518,6 +528,213 @@ fn experts_list_scenario() -> Scenario {
     scenario("keyboard-experts-list-navigation", steps)
 }
 
+const TREE_KEY_COUNT: usize = 14;
+
+struct SeedClock;
+impl Clock for SeedClock {
+    fn now(&self) -> chrono::DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// 左树键盘夹具：一条 roadmap 下 14 个里程碑，首里程碑挂一条 spec，撑出滚动区。
+fn build_tree_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-kb-tree", "", "键盘左树项目");
+    let conn = forge_compose::open_forge_db(&home, &SeedClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: String::new(),
+                slug: "kb-rm".to_owned(),
+                title: "键盘路线图".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            SeedClock.now(),
+        )
+        .expect("建键盘 roadmap");
+    let mut first = None;
+    for ix in 0..TREE_KEY_COUNT {
+        let milestone = specs
+            .create_milestone(
+                &CreateMilestoneInput {
+                    roadmap_id: roadmap.id.clone(),
+                    title: format!("键盘里程碑 {ix}"),
+                    brief: None,
+                    ac_entries: None,
+                },
+                SeedClock.now(),
+            )
+            .expect("建键盘里程碑")
+            .id;
+        if ix == 0 {
+            first = Some(milestone);
+        }
+    }
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: String::new(),
+                slug: "kb-spec".to_owned(),
+                title: "键盘 spec".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G".to_owned(),
+                    brief: None,
+                    acs: vec!["AC 一".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: first,
+            },
+            &writer,
+            SeedClock.now(),
+        )
+        .expect("建键盘 spec");
+}
+
+/// 高亮行元素在场且完全落在左树视口内；返回其 id 供断言复用。
+fn highlighted_row_in_view(
+    studio: &Studio,
+    window: &Window,
+    cx: &App,
+) -> Option<(SharedString, bool)> {
+    let rail = studio.rail().expect("左树在场");
+    let row_id = rail.read(cx).selected_row_id(cx)?;
+    let row = window.try_find(ElementId::Name(row_id.clone()))?;
+    let rail_bounds = window.find(ElementId::from("tree-rail")).bounds();
+    let bounds = row.bounds();
+    let in_view = bounds.origin.y >= rail_bounds.origin.y
+        && bounds.origin.y + bounds.size.height <= rail_bounds.origin.y + rail_bounds.size.height;
+    Some((row_id, in_view))
+}
+
+fn settle_highlight_in_view() -> Step {
+    settle_when("左树高亮行滚入视口", |studio, window, cx| {
+        highlighted_row_in_view(studio, window, cx).is_some_and(|(_, in_view)| in_view)
+    })
+}
+
+fn expect_highlight(expected: &'static str, key: TreeRowKey) -> Expect {
+    Box::new(move |studio: &Studio, window: &Window, cx: &App| {
+        let (row_id, in_view) = highlighted_row_in_view(studio, window, cx)
+            .expect("左树应有高亮行");
+        assert_eq!(row_id.as_ref(), expected, "高亮行应为 {expected}");
+        assert!(in_view, "高亮行 {expected} 应在左树视口内");
+        assert_eq!(
+            studio.rail().expect("左树在场").read(cx).selected(),
+            Some(&key),
+            "左树 selected 跟随树高亮"
+        );
+    })
+}
+
+fn expect_spec_opened() -> Expect {
+    Box::new(|studio: &Studio, _: &Window, _: &App| {
+        match studio.nav_stack().last() {
+            Some(forge_ui::pages::NavTarget::SpecDetail { slug, .. }) if slug == "kb-spec" => {}
+            other => panic!("Enter 应打开焦点 spec，导航栈末项为 {other:?}"),
+        }
+    })
+}
+
+/// 全展开后逐次 ↓ 到末项：每次等到高亮行滚入视口再按下一键。
+fn scroll_down_steps() -> Vec<Step> {
+    (0..TREE_KEY_COUNT + 2)
+        .flat_map(|_| [Step::Keystrokes { text: "down" }, settle_highlight_in_view()])
+        .collect()
+}
+
+fn tree_navigation_scenario() -> Scenario {
+    let mut steps = vec![
+        fixture_act("左树键盘夹具", &[], build_tree_fixture),
+        Step::Act {
+            describe: "壳层左树重读内核",
+            action: Box::new(|studio, _, cx| studio.update(cx, Studio::reload_tree)),
+        },
+        settle_when("左树 roadmap 行出现", |_, window, _| {
+            window.try_find(ElementId::from("tree-rm-kb-rm")).is_some()
+        }),
+        click("点击 roadmap 行使左树持焦点", id("tree-rm-kb-rm")),
+        Step::ExpectState(expect_highlight("tree-rm-kb-rm", TreeRowKey::Roadmap("kb-rm".to_owned()))),
+        Step::Keystrokes { text: "enter" },
+        settle_when("Enter 展开 roadmap 分支", |_, window, _| {
+            window.try_find(ElementId::from("tree-ms-kb-rm-1")).is_some()
+        }),
+        Step::Snapshot("tree-enter-expand"),
+        Step::Keystrokes { text: "down" },
+        settle_highlight_in_view(),
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let (row_id, in_view) = highlighted_row_in_view(studio, window, cx).expect("高亮行");
+            assert_eq!(row_id.as_ref(), "tree-ms-kb-rm-1", "↓ 高亮落到首个里程碑");
+            assert!(in_view, "↓ 后高亮行应在视口内");
+            assert!(matches!(
+                studio.rail().expect("左树").read(cx).selected(),
+                Some(TreeRowKey::Milestone { roadmap, .. }) if roadmap == "kb-rm"
+            ));
+        })),
+        Step::Snapshot("tree-focus-down"),
+        Step::Keystrokes { text: "enter" },
+        settle_when("Enter 展开里程碑分支", |_, window, _| {
+            window.try_find(ElementId::from("tree-spec-kb-spec")).is_some()
+        }),
+        Step::Keystrokes { text: "down" },
+        settle_highlight_in_view(),
+        Step::ExpectState(expect_highlight(
+            "tree-spec-kb-spec",
+            TreeRowKey::Spec {
+                slug: "kb-spec".to_owned(),
+                standalone: false,
+            },
+        )),
+        Step::Snapshot("tree-focus-spec"),
+        Step::Keystrokes { text: "enter" },
+        Step::ExpectState(expect_spec_opened()),
+        Step::Snapshot("tree-enter-open"),
+        Step::Keystrokes { text: "up" },
+        settle_highlight_in_view(),
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let (row_id, _) = highlighted_row_in_view(studio, window, cx).expect("高亮行");
+            assert_eq!(row_id.as_ref(), "tree-ms-kb-rm-1", "↑ 回到上一项");
+        })),
+        Step::Snapshot("tree-focus-up"),
+        Step::Keystrokes { text: "down down down down down down" },
+        settle_highlight_in_view(),
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let (row_id, _) = highlighted_row_in_view(studio, window, cx).expect("高亮行");
+            assert_eq!(row_id.as_ref(), "tree-more-rm-kb-rm", "↓ 落到展开更多行");
+        })),
+        Step::Snapshot("tree-focus-more"),
+        Step::Keystrokes { text: "enter" },
+        settle_when("Enter 在展开更多行收起该行", |_, window, _| {
+            window.try_find(ElementId::from("tree-more-rm-kb-rm")).is_none()
+        }),
+        Step::Snapshot("tree-more-expanded"),
+    ];
+    steps.extend(scroll_down_steps());
+    let tail = vec![
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let (row_id, in_view) = highlighted_row_in_view(studio, window, cx).expect("高亮行");
+            assert_eq!(row_id.as_ref(), "tree-ms-kb-rm-14", "连续 ↓ 落到末项里程碑");
+            assert!(in_view, "末项里程碑应滚入视口");
+        })),
+        Step::Snapshot("tree-focus-scrolled"),
+    ];
+    scenario_at(
+        Size {
+            width: px(1180.),
+            height: px(620.),
+        },
+        "keyboard-tree-navigation",
+        steps.into_iter().chain(tail).collect(),
+    )
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         nav_history_scenario(),
@@ -525,5 +742,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         panel_toggle_scenario(),
         list_navigation_scenario(),
         experts_list_scenario(),
+        tree_navigation_scenario(),
     ]
 }

@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,7 +18,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::tree::{TreeEntry, TreeItem, TreeState, tree};
+use gpui_kit::component::tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -61,6 +62,9 @@ impl Render for RailResizeGhost {
 
 /// 独立 Spec 分区在展开集合里的合成键。
 const STANDALONE_KEY: &str = "standalone";
+
+/// 左树容器键位上下文：↑ / ↓ 走 gpui-kit Tree 原生绑定，Enter 由壳在此上下文注册。
+pub const TREE_RAIL_KEY_CONTEXT: &str = "ProjectTreeRail";
 /// Roadmap 根列表在展开集合里的合成键。
 const ROADMAPS_KEY: &str = "roadmaps";
 
@@ -170,6 +174,7 @@ pub fn child_window(total: usize, show_all: bool) -> (usize, Option<usize>) {
 }
 
 /// 一条树行的展示快照（键、文案、点、箭头 id、悬停提示）。
+#[derive(Clone)]
 struct RowView {
     row_id: SharedString,
     key: Option<TreeRowKey>,
@@ -496,7 +501,7 @@ pub struct TreeRailState {
     items: Vec<TreeItem>,
     filter_query: String,
     search_input: Option<Entity<InputState>>,
-    search_sub: Option<Subscription>,
+    subscriptions: Vec<Subscription>,
     rail_width: f32,
     manual_width: bool,
     collapsed: bool,
@@ -519,6 +524,14 @@ impl TreeRailState {
         cx: &mut Context<Self>,
     ) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
+        let tree_sub = cx.subscribe(&tree, |state, _, event: &TreeEvent, _| match event {
+            TreeEvent::Expanded(id) => {
+                state.expanded.insert(id.to_string());
+            }
+            TreeEvent::Collapsed(id) => {
+                state.expanded.remove(id.as_ref());
+            }
+        });
         let mut state = Self {
             model: Rc::new(model),
             rows: Rc::default(),
@@ -531,7 +544,7 @@ impl TreeRailState {
             items: Vec::new(),
             filter_query: String::new(),
             search_input: None,
-            search_sub: None,
+            subscriptions: vec![tree_sub],
             rail_width: TREE_RAIL_WIDTH,
             manual_width: false,
             collapsed: false,
@@ -568,8 +581,19 @@ impl TreeRailState {
     pub fn set_selected(&mut self, key: Option<TreeRowKey>, cx: &mut Context<Self>) {
         if self.selected != key {
             self.selected = key;
+            self.sync_tree_selection(cx);
             cx.notify();
         }
+    }
+
+    /// 树当前选中行（键盘 ↑ / ↓ 落点）的元素 id；无选中或选中行不可点为 None。
+    #[must_use]
+    pub fn selected_row_id(&self, cx: &App) -> Option<SharedString> {
+        self.tree
+            .read(cx)
+            .selected_entry()
+            .and_then(|entry| self.rows.get(&entry.item().id))
+            .map(|view| view.row_id.clone())
     }
 
     /// 响应式收窄（概览页主区 <1120 左树收至 200）：宽度不变时不触发重绘。
@@ -628,7 +652,23 @@ impl TreeRailState {
             .update(cx, |state, cx| state.set_items(items.clone(), cx));
         self.items = items;
         self.rows = Rc::new(rows);
+        self.sync_tree_selection(cx);
         cx.notify();
+    }
+
+    /// 树选中以 `TreeState` 为准：行点击、程序化回填与重建后都把当前键落到树选中索引。
+    fn sync_tree_selection(&mut self, cx: &mut Context<Self>) {
+        let row_id = self.selected.as_ref().and_then(|key| self.row_id_for(key));
+        self.tree.update(cx, |state, cx| {
+            state.set_selected_index(row_id.as_ref().and_then(|id| state.index_of(id)), cx);
+        });
+    }
+
+    fn row_id_for(&self, key: &TreeRowKey) -> Option<SharedString> {
+        self.rows
+            .iter()
+            .find(|(_, view)| view.key.as_ref() == Some(key))
+            .map(|(id, _)| id.clone())
     }
 
     fn toggle_expand(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -654,6 +694,35 @@ impl TreeRailState {
     fn handle_click(&mut self, key: &TreeRowKey, window: &mut Window, cx: &mut Context<Self>) {
         self.select(key, cx);
         (self.on_row_click)(key, window, cx);
+    }
+
+    /// Enter 落在树当前选中行：叶子等同行点击；「展开更多」行全展开；
+    /// 分支返回 false 交给树原生 Confirm 展开 / 折叠。
+    fn confirm_tree_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self
+            .tree
+            .read(cx)
+            .selected_entry()
+            .map(|entry| (entry.item().id.clone(), entry.is_folder()))
+        else {
+            return false;
+        };
+        let (id, is_folder) = entry;
+        if is_folder {
+            return false;
+        }
+        let view = self.rows.get(&id).cloned();
+        match view.and_then(|view| view.key) {
+            Some(key) => {
+                self.handle_click(&key, window, cx);
+                true
+            }
+            None if id.starts_with("more-") => {
+                self.expand_more(id.trim_start_matches("more-"), cx);
+                true
+            }
+            None => false,
+        }
     }
 
     fn zone_overview_row(
@@ -701,10 +770,17 @@ impl TreeRailState {
     /// 紧跟最后一个 Roadmap 节点）。折叠由本 state 管理并在会话内保持；
     /// 点击行上抛导航，点击箭头只折叠（行点击 stop_propagation，
     /// TreeState 的点击展开路径不会被触达）。
-    fn zone_roadmap(&self, theme: &Theme, rail: &WeakEntity<Self>) -> impl IntoElement + use<> {
+    fn zone_roadmap(
+        &self,
+        theme: &Theme,
+        rail: &WeakEntity<Self>,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let rows = Rc::clone(&self.rows);
         let on_row_click = Rc::clone(&self.on_row_click);
-        let selected = self.selected.clone();
+        let tree_state = self.tree.clone();
+        let confirm_rail = rail.clone();
+        let selected = self.render_selection(cx);
         let title = rail_title(
             theme,
             "tree-title-roadmap",
@@ -713,20 +789,53 @@ impl TreeRailState {
         );
         let theme = theme.clone();
         let rail = rail.clone();
-        let tree = tree(&self.tree, move |_, entry: &TreeEntry, _, _window, _cx| {
-            tree_row(
-                entry,
-                &rows,
-                selected.as_ref(),
-                &on_row_click,
-                &rail,
-                &theme,
-            )
-        })
+        let tree = tree(
+            &self.tree,
+            move |_, entry: &TreeEntry, tree_selected, _window, _cx| {
+                tree_row(
+                    entry,
+                    &rows,
+                    selected.as_ref(),
+                    tree_selected,
+                    &on_row_click,
+                    &tree_state,
+                    &rail,
+                    &theme,
+                )
+            },
+        )
         .w_full()
         .flex_1()
         .min_h_0();
-        v_flex().flex_1().min_h_0().child(title).child(tree)
+        v_flex()
+            .key_context(TREE_RAIL_KEY_CONTEXT)
+            .capture_action({
+                let rail = confirm_rail;
+                move |_: &Confirm, window, cx| {
+                    let handled = rail
+                        .update(cx, |rail, cx| rail.confirm_tree_selection(window, cx))
+                        .is_ok_and(|handled| handled);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                }
+            })
+            .flex_1()
+            .min_h_0()
+            .child(title)
+            .child(tree)
+    }
+
+    /// 渲染高亮源：树有选中行时取其键，否则沿用页面回填的 `selected`。
+    fn render_selection(&self, cx: &App) -> Option<TreeRowKey> {
+        self.tree.read(cx).selected_entry().map_or_else(
+            || self.selected.clone(),
+            |entry| {
+                self.rows
+                    .get(&entry.item().id)
+                    .and_then(|view| view.key.clone())
+            },
+        )
     }
 }
 
@@ -750,8 +859,9 @@ impl Render for TreeRailState {
                 }
             });
             self.search_input = Some(input);
-            self.search_sub = Some(sub);
+            self.subscriptions.push(sub);
         }
+        self.selected = self.render_selection(cx);
         let theme = cx.theme().clone();
         let rail = cx.entity().downgrade();
         let mut root = v_flex()
@@ -789,7 +899,7 @@ impl Render for TreeRailState {
             });
             let overview = self.zone_overview_row(&theme, &rail);
             let ledger = self.zone_ledger_row(&theme, &rail);
-            let roadmap = self.zone_roadmap(&theme, &rail);
+            let roadmap = self.zone_roadmap(&theme, &rail, cx);
             root = root
                 .children(search_bar)
                 .child(overview)
@@ -942,11 +1052,17 @@ fn zone_row(
         })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "行渲染一次取齐高亮、点击与主题输入"
+)]
 fn tree_row(
     entry: &TreeEntry,
     rows: &RowMap,
     selected: Option<&TreeRowKey>,
+    tree_selected: bool,
     on_row_click: &RowClickHandler,
+    tree: &Entity<TreeState>,
     rail: &WeakEntity<TreeRailState>,
     theme: &Theme,
 ) -> ListItem {
@@ -990,7 +1106,7 @@ fn tree_row(
     let Some(key) = view.key.clone() else {
         return row;
     };
-    if selected == Some(&key) {
+    if tree_selected || selected == Some(&key) {
         row = row.bg(theme.list_active).font_weight(FontWeight::SEMIBOLD);
     }
 
@@ -999,8 +1115,12 @@ fn tree_row(
     if let Some(tip) = view.tooltip.clone() {
         row = row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
     }
+    let tree = tree.clone();
     row.child(content).on_click(move |_, window, cx| {
         cx.stop_propagation();
+        tree.update(cx, |state, cx| {
+            state.set_selected_index(state.index_of(&id), cx);
+        });
         on_row_click(&key, window, cx);
     })
 }
