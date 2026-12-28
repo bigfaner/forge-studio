@@ -42,6 +42,10 @@ pub const EXPERTS: &[(&str, &str)] = &[
         include_str!("../../../assets/experts/design-reviewer.md"),
     ),
     (
+        "code-reviewer",
+        include_str!("../../../assets/experts/code-reviewer.md"),
+    ),
+    (
         "formal-verifier",
         include_str!("../../../assets/experts/formal-verifier.md"),
     ),

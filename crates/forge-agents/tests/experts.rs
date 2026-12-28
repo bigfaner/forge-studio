@@ -126,6 +126,7 @@ fn expected_claude_tools(name: &str) -> Option<String> {
         "design-reviewer" | "ui-designer" => "Read, Grep, Glob, Write",
         "security-auditor" | "ac-auditor" => "Read, Grep, Glob, Bash",
         "task-reviewer" => "Read, Glob, Grep",
+        "code-reviewer" => "Read, Grep, Glob",
         "test-master" => return None,
         "ui-craftsman" => "Read, Write, Edit, Grep, Glob, Bash",
         "tech-writer" => "Read, Write, Edit, Grep, Glob",
@@ -159,7 +160,7 @@ fn tool_mapping_follows_replacement_table() {
 #[test]
 fn body_snapshot_byte_identical_after_transform() {
     for (name, content) in EXPERTS {
-        if *name == "forge-worker" {
+        if *name == "forge-worker" || *name == "code-reviewer" {
             continue;
         }
         let path = format!(
@@ -246,7 +247,12 @@ fn agy_render_matches_baseline_byte_for_byte() {
 }
 
 const CODEX_BUILTIN_SUBAGENT_NAMES: &[&str] = &["default", "worker", "explorer"];
-const CODEX_READONLY_EXPERTS: &[&str] = &["task-reviewer", "triage-analyst", "test-master"];
+const CODEX_READONLY_EXPERTS: &[&str] = &[
+    "code-reviewer",
+    "task-reviewer",
+    "triage-analyst",
+    "test-master",
+];
 
 #[test]
 fn expert_names_do_not_collide_with_codex_builtin_subagents() {
@@ -263,7 +269,7 @@ fn expert_names_do_not_collide_with_codex_builtin_subagents() {
 
 #[test]
 fn codex_render_all_experts_produces_valid_toml_and_matches_contract() {
-    assert_eq!(EXPERTS.len(), 18);
+    assert_eq!(EXPERTS.len(), 19);
     let codex_marker = marker_for(Agent::Codex.definition());
     for (name, content) in EXPERTS {
         let (fm, body) = frontmatter(content);
@@ -312,4 +318,39 @@ fn codex_render_all_experts_produces_valid_toml_and_matches_contract() {
             );
         }
     }
+}
+
+#[test]
+fn code_reviewer_renders_readonly_across_all_three_hosts() {
+    let (_, content) = some(EXPERTS.iter().find(|(name, _)| *name == "code-reviewer"));
+
+    let claude = must(render_expert(Agent::ClaudeCode.definition(), content));
+    let (claude_fm, _) = frontmatter(&claude);
+    assert_eq!(
+        fm_field(claude_fm, "name").as_deref(),
+        Some("code-reviewer")
+    );
+    assert_eq!(
+        fm_field(claude_fm, "tools").as_deref(),
+        Some(
+            "Read, Grep, Glob, mcp__forge__submit_task, mcp__forge__query_task, mcp__forge__task_stats, mcp__forge__list_tasks"
+        )
+    );
+    assert!(claude.ends_with(&format!("{MARKER}\n")));
+
+    let agy = must(render_expert(Agent::Antigravity.definition(), content));
+    let (agy_fm, _) = frontmatter(&agy);
+    assert_eq!(fm_field(agy_fm, "name").as_deref(), Some("code-reviewer"));
+    assert!(agy_fm.contains("tools:\n  - read_file"));
+    assert!(!agy_fm.contains("write_file"));
+    assert!(!agy_fm.contains("edit_file"));
+    assert!(!agy_fm.contains("run_command"));
+    assert!(!agy_fm.contains("mcp_"));
+    assert!(agy.ends_with(&format!("{MARKER}\n")));
+
+    let codex = must(render_expert(Agent::Codex.definition(), content));
+    let doc: toml_edit::DocumentMut = must(codex.parse());
+    assert_eq!(doc["name"].as_str(), Some("code-reviewer"));
+    assert_eq!(doc["sandbox_mode"].as_str(), Some("read-only"));
+    assert!(codex.ends_with(&format!("{}\n", marker_for(Agent::Codex.definition()))));
 }
