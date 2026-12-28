@@ -19,7 +19,7 @@ flowchart TD
     Receipt -->|"回执：达到并发上限（concurrency_limit_reached）"| Wait["等待在途 worker；若已结束未结算，征得用户同意后 transition_task 转为状态 interrupted 再 claim_task"]
     Receipt -->|"回执：被编排门拒（schedule_blocked）"| Order["如实转达编排链顺序，不绕过"]
     Receipt -->|"回执：待裁决（awaiting_human）"| Human["完整转达待裁决事项并暂停"]
-    Receipt -->|"回执：没有任务（no_claimable_tasks）"| Close["派子代理 architect / design-reviewer / ac-auditor 交叉评审 → 逐张 review_task_ac"]
+    Receipt -->|"回执：没有任务（no_claimable_tasks）"| Close["派子代理 architect / code-reviewer / ac-auditor 交叉评审 → 逐张 review_task_ac"]
 
     Dispatch --> EndTurn["只记摘要，不替它结算，结束本轮响应"]
     Triage --> EndTurn

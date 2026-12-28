@@ -353,11 +353,11 @@ fn closing_guide_names_the_three_steps_with_the_pending_review_list() {
     let guide = lines.join("\n");
     assert!(guide.contains("1. 交叉评审："), "{guide}");
     assert!(
-        guide.contains("派发 architect、design-reviewer 与 ac-auditor"),
+        guide.contains("派发 architect、code-reviewer 与 ac-auditor"),
         "{guide}"
     );
     assert!(
-        !guide.contains("architect-reviewer") && !guide.contains("code-reviewer"),
+        !guide.contains("architect-reviewer") && !guide.contains("design-reviewer"),
         "{guide}"
     );
     assert!(guide.contains("ac-auditor"), "{guide}");
