@@ -1,11 +1,3 @@
-//! 键盘走查：顶栏后退/前进按钮无历史时禁用、切页后启用并点击回退，
-//! 快捷键沿历史前进/后退，脏编辑态回退先弹离开确认；⌘K 快速跳转面板在
-//! 任意页打开并聚焦输入、键入过滤、回车直达；⌘B / ⌘⇧B 切换左树与右栏零竖条收起/展开；
-//! 技能 / 专家列表持焦点时 ↑ / ↓ 移动焦点并滚入视口、Enter 打开，搜索框内的方向键归输入框；
-//! 项目导航左树 ↑ / ↓ 高亮跟随并滚入视口、Enter 展开分支或打开叶子、↑ 回到上一项；
-//! 技能 / 专家编辑器内 ⌘S 落盘并弹保存 toast，含搜索框的各页 ⌘F 聚焦本页搜索框；
-//! 项目页 ⌘F 聚焦左树搜索框，框内方向键不移树，点回树后 ↑ / ↓ 照常。
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,7 +23,7 @@ use gpui_kit::test::TestWindowExt as _;
 use forge_ui::Studio;
 use gpui_kit::{App, ElementId, Point, SharedString, Size, Window, px};
 
-use forge_ui::experts_page::ExpertsPage;
+use forge_ui::experts_page::{ExpertView, ExpertsPage};
 use forge_ui::integration_page::IntegrationPage;
 use forge_ui::pages::project::ledger::LedgerPage;
 
@@ -48,8 +40,6 @@ fn palette_row_labels(window: &Window) -> Vec<String> {
         .collect()
 }
 
-/// 面板在场：`Command` 容器可见、输入框持有窗口焦点、可见行含期望标签。
-/// 列表是虚拟化的，只对首屏行做包含断言，不做全量相等。
 fn expect_palette(visible_rows: impl Into<Vec<&'static str>>) -> Expect {
     let visible_rows: Vec<&'static str> = visible_rows.into();
     Box::new(move |studio: &Studio, window: &Window, cx: &App| {
@@ -105,7 +95,6 @@ fn press(direction: NavDirection) -> Step {
     }
 }
 
-/// 取顶栏图标钮中心的像素颜色：禁用态走 muted 半透明前景，启用态走正常前景。
 fn sample_button_center(button: &'static str, slot: &Rc<RefCell<Option<image::Rgba<u8>>>>) -> Step {
     let slot = Rc::clone(slot);
     Step::Act {
@@ -146,7 +135,6 @@ fn expect_center_changed(
     }
 }
 
-/// 经真实入口进入脏编辑态：点新建 → 技能标识框键入名称。
 fn dirty_skill_edit() -> Vec<Step> {
     vec![
         click("新建技能", id("skill-new")),
@@ -402,7 +390,6 @@ fn settle_inspector(collapsed: bool) -> Step {
     })
 }
 
-/// 左树与右栏的显示态：收起 = 零宽 / 不在场，与壳层折叠位一致。
 fn expect_panels(left_collapsed: bool, right_collapsed: bool) -> Expect {
     Box::new(move |studio: &Studio, window: &Window, _: &App| {
         assert_eq!(studio.left_tree_collapsed(), left_collapsed, "左树折叠位");
@@ -465,7 +452,6 @@ fn panel_toggle_scenario() -> Scenario {
     scenario("keyboard-panel-toggles", steps)
 }
 
-/// 预置 16 个自定义技能，让技能列表溢出视口以验证焦点项滚动跟随。
 fn preset_list_skills() -> Step {
     Step::Act {
         describe: "预置自定义技能列表",
@@ -523,7 +509,6 @@ fn expect_skill_focus(ix: usize) -> Expect {
     })
 }
 
-/// 等到当前选中项（即列表焦点项）滚入列表视口。
 fn settle_focus_in_view(list: &'static str, names: fn() -> Vec<String>, selected: fn(&Studio, &App) -> Option<String>) -> Step {
     settle_when("焦点项滚入列表视口", move |studio, window, cx| {
         let names = names();
@@ -604,23 +589,105 @@ fn list_navigation_scenario() -> Scenario {
     scenario("keyboard-list-navigation", steps)
 }
 
+fn preset_list_experts() -> Step {
+    Step::Act {
+        describe: "预置自定义专家列表",
+        action: Box::new(|_, _, _| {
+            let dir = capability_home().join("capabilities").join("experts");
+            std::fs::create_dir_all(&dir).expect("创建专家正本目录");
+            for ix in 0..16 {
+                let name = format!("kb-expert-{ix:02}");
+                std::fs::write(
+                    dir.join(format!("{name}.md")),
+                    format!("---\nname: {name}\ndescription: 专家列表键盘走查 {ix:02}\n---\n\n正文 {ix:02}\n"),
+                )
+                .expect("写入专家正本");
+            }
+        }),
+    }
+}
+
+fn expect_expert_focus(ix: usize) -> Expect {
+    Box::new(move |studio: &Studio, window: &Window, cx: &App| {
+        let names = entry_names(catalog::experts());
+        assert_eq!(
+            selected_ix(experts_state(studio, cx).selected.as_deref(), &names),
+            Some(ix),
+            "专家焦点项应为第 {ix} 项"
+        );
+        assert!(
+            card_in_view(window, "expert-list", ix),
+            "专家焦点项 {ix} 应在列表视口内"
+        );
+    })
+}
+
 fn experts_list_scenario() -> Scenario {
-    let mut steps = vec![settle_projects_loaded()];
+    let mut steps = vec![preset_list_experts(), settle_projects_loaded()];
     steps.extend(click_sidebar(PageId::Experts));
     steps.extend([
+        settle_when("专家长列表加载完成", |_, window, _| {
+            catalog::experts().len() >= 16 && window.try_find(ElementId::from("entry-card-0")).is_some()
+        }),
         click("点击首个专家卡使列表持焦点", id("entry-card-0")),
+        Step::ExpectState(expect_expert_focus(0)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let last_ix = catalog::experts().len() - 1;
+            assert!(
+                !card_in_view(window, "expert-list", last_ix),
+                "专家长列表末项初始应溢出视口"
+            );
+        })),
+        Step::Snapshot("experts-list-focus-first"),
         Step::Keystrokes { text: "down" },
+        settle_focus_in_view("expert-list", || entry_names(catalog::experts()), experts_selected),
+        Step::ExpectState(expect_expert_focus(1)),
+        Step::Keystrokes { text: "down down down down" },
+        settle_focus_in_view("expert-list", || entry_names(catalog::experts()), experts_selected),
+        Step::ExpectState(expect_expert_focus(5)),
+        Step::Snapshot("experts-list-focus-down"),
+        Step::Keystrokes { text: "up" },
+        Step::ExpectState(expect_expert_focus(4)),
+        Step::Keystrokes { text: "up up up up up" },
         settle_focus_in_view("expert-list", || entry_names(catalog::experts()), experts_selected),
         Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
             let names = entry_names(catalog::experts());
+            let last_ix = names.len() - 1;
             assert_eq!(
                 selected_ix(experts_state(studio, cx).selected.as_deref(), &names),
-                Some(1),
-                "专家列表 ↓ 焦点落到第二项"
+                Some(last_ix),
+                "首项再按 ↑ 回绕到末项"
             );
-            assert!(card_in_view(window, "expert-list", 1));
+            assert!(
+                card_in_view(window, "expert-list", last_ix),
+                "回绕到末项后应滚入视口"
+            );
         })),
-        Step::Snapshot("experts-list-focus-down"),
+        Step::Snapshot("experts-list-focus-wrap-bottom"),
+        Step::Keystrokes { text: "down" },
+        settle_focus_in_view("expert-list", || entry_names(catalog::experts()), experts_selected),
+        Step::ExpectState(expect_expert_focus(0)),
+        Step::Keystrokes { text: "enter" },
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let state = experts_state(studio, cx);
+            assert_eq!(state.view, ExpertView::Source, "Enter 打开焦点项源文");
+            assert_eq!(
+                selected_ix(state.selected.as_deref(), &entry_names(catalog::experts())),
+                Some(0)
+            );
+            assert!(window.find(ElementId::from("experts-view-seg-toolbar")).visible());
+        })),
+        Step::Snapshot("experts-list-enter-open"),
+        click("聚焦专家搜索框", id("experts-search-input")),
+        Step::Keystrokes { text: "down down" },
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            assert_eq!(
+                selected_ix(experts_state(studio, cx).selected.as_deref(), &entry_names(catalog::experts())),
+                Some(0),
+                "搜索框内的方向键归输入框，不移动专家列表焦点"
+            );
+        })),
+        Step::Snapshot("experts-search-input-keeps-arrows"),
     ]);
     scenario("keyboard-experts-list-navigation", steps)
 }
@@ -634,7 +701,6 @@ impl Clock for SeedClock {
     }
 }
 
-/// 左树键盘夹具：一条 roadmap 下 14 个里程碑，首里程碑挂一条 spec，撑出滚动区。
 fn build_tree_fixture() {
     let home = catalog::forge_home();
     crate::project_seed::seed_project_row(&home, "p-kb-tree", "", "键盘左树项目");
@@ -695,7 +761,6 @@ fn build_tree_fixture() {
         .expect("建键盘 spec");
 }
 
-/// 高亮行元素在场且完全落在左树视口内；返回其 id 供断言复用。
 fn highlighted_row_in_view(
     studio: &Studio,
     window: &Window,
@@ -756,7 +821,6 @@ fn expect_spec_opened() -> Expect {
     })
 }
 
-/// 全展开后逐次 ↓ 到末项：每次等到高亮行滚入视口再按下一键。
 fn scroll_down_steps() -> Vec<Step> {
     (0..TREE_KEY_COUNT + 2)
         .flat_map(|_| [Step::Keystrokes { text: "down" }, settle_highlight_in_view()])

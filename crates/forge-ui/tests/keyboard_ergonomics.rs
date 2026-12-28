@@ -20,6 +20,7 @@ use forge_ui::common::{dialog_stack, wire::TreeRowKey};
 
 #[path = "support/project_seed.rs"]
 mod project_seed;
+use forge_ui::experts_page::{ExpertView, ExpertsPage};
 use forge_ui::pages::PageId;
 use forge_ui::shell::NavDirection;
 use forge_ui::shell::shortcuts::Action;
@@ -138,6 +139,31 @@ fn skills_page(studio: &Entity<Studio>, cx: &mut TestAppContext) -> Entity<Skill
         .expect("技能页已挂载")
         .downcast::<SkillsPage>()
         .expect("技能页类型匹配")
+}
+
+fn experts_page(studio: &Entity<Studio>, cx: &mut TestAppContext) -> Entity<ExpertsPage> {
+    studio
+        .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
+        .expect("专家页已挂载")
+        .downcast::<ExpertsPage>()
+        .expect("专家页类型匹配")
+}
+
+fn experts_selected(studio: &Entity<Studio>, cx: &mut TestAppContext) -> Option<usize> {
+    experts_page(studio, cx).read_with(cx, |page, _| {
+        let entries = page.scan_entries();
+        let visible = page.state().visible(&entries);
+        page.state()
+            .selected
+            .as_ref()
+            .and_then(|name| visible.iter().position(|entry| &entry.name == name))
+    })
+}
+
+fn experts_visible_count(studio: &Entity<Studio>, cx: &mut TestAppContext) -> usize {
+    experts_page(studio, cx).read_with(cx, |page, _| {
+        page.state().visible(&page.scan_entries()).len()
+    })
 }
 
 fn skills_selected(studio: &Entity<Studio>, cx: &mut TestAppContext) -> Option<usize> {
@@ -398,7 +424,7 @@ fn arrow_keys_move_list_focus_and_scroll_into_view(cx: &mut TestAppContext) {
     assert_eq!(skills_selected(&studio, cx), Some(0));
     press(window, "down", cx);
     assert_eq!(skills_selected(&studio, cx), Some(1), "↓ 下移焦点");
-    assert_card_inside_list(window, 1, cx);
+    assert_card_inside_list(window, "skill-list", 1, cx);
     press(window, "up", cx);
     assert_eq!(skills_selected(&studio, cx), Some(0), "↑ 上移焦点");
     press(window, "up", cx);
@@ -408,7 +434,7 @@ fn arrow_keys_move_list_focus_and_scroll_into_view(cx: &mut TestAppContext) {
         "顶端回绕到末项"
     );
 
-    assert_card_inside_list(window, count - 1, cx);
+    assert_card_inside_list(window, "skill-list", count - 1, cx);
 }
 
 #[gpui_kit::test]
@@ -556,10 +582,26 @@ fn tree_cross_zone_click_keeps_page_and_highlight_consistent(cx: &mut TestAppCon
     )));
 }
 
-fn assert_card_inside_list(window: WindowHandle<Root>, ix: usize, cx: &mut TestAppContext) {
+fn card_inside_list(window: &mut gpui_kit::Window, list_id: &'static str, ix: usize) -> bool {
+    let list = window.find(list_id).bounds();
+    let card = window
+        .find(gpui_kit::ElementId::from(SharedString::from(format!(
+            "entry-card-{ix}"
+        ))))
+        .bounds();
+    card.origin.y >= list.origin.y
+        && card.origin.y + card.size.height <= list.origin.y + list.size.height
+}
+
+fn assert_card_inside_list(
+    window: WindowHandle<Root>,
+    list_id: &'static str,
+    ix: usize,
+    cx: &mut TestAppContext,
+) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let list = window.find("skill-list").bounds();
+        let list = window.find(list_id).bounds();
         let card = window
             .find(gpui_kit::ElementId::from(SharedString::from(format!(
                 "entry-card-{ix}"
@@ -1024,5 +1066,116 @@ fn escape_clears_only_current_ledger_filter(cx: &mut TestAppContext) {
             .read_with(cx, |page, _| page.filter().status.clone())
             .as_deref(),
         Some("open")
+    );
+}
+
+#[gpui_kit::test]
+fn experts_arrow_keys_move_list_focus_and_scroll_into_view_in_isolated_process() {
+    let home = tempfile::tempdir().expect("forge 根");
+    std::fs::create_dir_all(home.path().join("db").join("forge")).expect("创建临时库目录");
+    forge_compose::open_forge_db(home.path(), &WallClock).expect("临时 FORGE_HOME 建库");
+    let experts_dir = home.path().join("capabilities").join("experts");
+    std::fs::create_dir_all(&experts_dir).expect("创建专家正本目录");
+    for ix in 0..16 {
+        let name = format!("kb-expert-{ix:02}");
+        std::fs::write(
+            experts_dir.join(format!("{name}.md")),
+            format!(
+                "---\nname: {name}\ndescription: 专家列表键盘测试 {ix:02}\n---\n\n正文 {ix:02}\n"
+            ),
+        )
+        .expect("写入专家正本");
+    }
+    let exe = std::env::current_exe().expect("定位测试可执行文件");
+    let status = std::process::Command::new(&exe)
+        .arg("--exact")
+        .arg("experts_arrow_keys_move_list_focus_and_scroll_into_view")
+        .env(ISOLATED_MARKER, "1")
+        .env("FORGE_HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .status()
+        .expect("启动隔离子进程");
+    assert!(status.success(), "专家长列表键盘导航用例在隔离进程内失败");
+}
+
+#[gpui_kit::test]
+fn experts_arrow_keys_move_list_focus_and_scroll_into_view(cx: &mut TestAppContext) {
+    if std::env::var_os(ISOLATED_MARKER).is_none() {
+        return;
+    }
+    let home = forge_ui::catalog::forge_home();
+    let (window, studio) = open_studio(&home, cx);
+    open_page(PageId::Experts, window, &studio, cx);
+    let count = experts_visible_count(&studio, cx);
+    assert!(
+        count >= 16,
+        "专家长列表应至少 16 项以溢出视口，实际 {count} 项"
+    );
+
+    click(window, "entry-card-0", cx);
+    assert_eq!(experts_selected(&studio, cx), Some(0));
+    assert_card_inside_list(window, "expert-list", 0, cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !card_inside_list(window, "expert-list", count - 1),
+            "长列表末项初始应溢出视口"
+        );
+    })
+    .expect("初始末项溢出检查");
+
+    press(window, "down", cx);
+    assert_eq!(experts_selected(&studio, cx), Some(1), "↓ 下移焦点");
+    assert_card_inside_list(window, "expert-list", 1, cx);
+
+    for _ in 0..4 {
+        press(window, "down", cx);
+    }
+    assert_eq!(experts_selected(&studio, cx), Some(5), "连续 ↓ 移至第 5 项");
+    assert_card_inside_list(window, "expert-list", 5, cx);
+
+    press(window, "up", cx);
+    assert_eq!(experts_selected(&studio, cx), Some(4), "↑ 上移焦点");
+    assert_card_inside_list(window, "expert-list", 4, cx);
+
+    for _ in 0..5 {
+        press(window, "up", cx);
+    }
+    assert_eq!(
+        experts_selected(&studio, cx),
+        Some(count - 1),
+        "顶端按 ↑ 回绕到末项"
+    );
+    assert_card_inside_list(window, "expert-list", count - 1, cx);
+
+    press(window, "down", cx);
+    assert_eq!(
+        experts_selected(&studio, cx),
+        Some(0),
+        "末项按 ↓ 回绕到首项"
+    );
+    assert_card_inside_list(window, "expert-list", 0, cx);
+
+    press(window, "enter", cx);
+    experts_page(&studio, cx).read_with(cx, |page, _| {
+        assert_eq!(
+            page.state().view,
+            ExpertView::Source,
+            "Enter 打开焦点项源文"
+        );
+        let names = page.scan_entries();
+        let expected = names.first().map(|entry| entry.name.as_str());
+        assert_eq!(page.state().selected.as_deref(), expected);
+    });
+    assert_visible(window, "experts-view-seg-toolbar", true, cx);
+
+    click(window, "experts-search-input", cx);
+    press(window, "down", cx);
+    press(window, "down", cx);
+    assert_eq!(
+        experts_selected(&studio, cx),
+        Some(0),
+        "搜索框内方向键归输入框，不移动专家列表焦点"
     );
 }
