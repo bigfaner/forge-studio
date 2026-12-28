@@ -48,18 +48,18 @@ flowchart LR
 
 ## 打包
 
-三平台各一个脚本，缺 cargo-bundle 时自动安装；产物同在 `target/release/bundle/` 下，版本取根 `Cargo.toml`：
+三平台各一个脚本，缺 cargo-bundle 时自动安装；都先编译 `forge-cli`，再把 `forge` 注入 Studio 产物（Windows 同目录、macOS `Contents/MacOS/`、Linux deb 的 `/usr/bin/`），Studio 启动时把同目录的 `forge` 落位到 `<forge_home>/bin/`。产物同在 `target/release/bundle/` 下，版本取根 `Cargo.toml`：
 
 | 平台 | 一键脚本 | 实际执行 | 产物 |
 |---|---|---|---|
-| macOS | `scripts/bundle-macos.sh` | `cargo bundle --release` | `bundle/osx/Forge Studio.app`、`Forge Studio.dmg` |
-| Linux | `scripts/bundle-linux.sh` | `cargo bundle --release --format deb` | `bundle/deb/forge-studio_<v>_amd64.deb` |
-| Windows | `scripts/bundle-windows.ps1` / `.sh` | `cargo bundle --release --format exe` | `bundle/exe/forge-studio.exe` |
+| macOS | `scripts/bundle-macos.sh` | `cargo bundle --release` + 注入 `forge` | `bundle/osx/Forge Studio.app`、`bundle/dmg/Forge Studio.dmg` |
+| Linux | `scripts/bundle-linux.sh` | `cargo bundle --release --format deb` + 注入 `/usr/bin/forge` | `bundle/deb/forge-studio_<v>_<arch>.deb` |
+| Windows | `scripts/bundle-windows.ps1` / `.sh` | `cargo bundle --release --format exe` + 拷入 `forge.exe` | `bundle/exe/forge-studio.exe`、`forge.exe` |
 
-脚本只做两件事：切到 `crates/forge-ui`（cargo-bundle 按当前目录解析图标路径，在仓库根执行会得到无图标产物），调 cargo bundle。手动执行时等价于在 `crates/forge-ui` 下跑上表「实际执行」列。
+脚本都先切到 `crates/forge-ui`（cargo-bundle 按当前目录解析图标路径，在仓库根执行会得到无图标产物）再调 cargo bundle。手动执行时等价于在 `crates/forge-ui` 下跑上表「实际执行」列。
 
-- macOS 的 `.app` 为 ad-hoc 签名，换机器会触发 Gatekeeper；正式分发需 Developer ID 签名与公证。
-- Windows 为单文件 exe（静态链接，无 DLL），不装快捷方式与卸载项；未签名会有 SmartScreen 提示。
+- macOS 的 `.app` 为 ad-hoc 签名，换机器会触发 Gatekeeper；正式分发需 Developer ID 签名与公证，注入 `forge` 后须重签（脚本检测到签名会告警）。
+- Windows 为同一目录下的两个 exe（静态链接，无 DLL）：`forge-studio.exe` 与 `forge.exe`。不装快捷方式与卸载项；未签名会有 SmartScreen 提示。
 - 不打 msi / AppImage，需要时再立。
 
 ---
