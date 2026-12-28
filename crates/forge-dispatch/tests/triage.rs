@@ -307,6 +307,7 @@ fn pending_triage_reports_in_progress_and_survives_unrelated_changes() {
             complexity: None,
             acceptance_criteria_json: None,
             tiers_json: None,
+            spec_tiers: None,
             scope_json: None,
             context_json: None,
             replace_depends_on: None,

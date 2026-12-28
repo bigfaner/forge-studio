@@ -33,6 +33,7 @@ pub struct UpdateTaskInput<'a> {
     pub complexity: Option<&'a str>,
     pub acceptance_criteria_json: Option<&'a str>,
     pub tiers_json: Option<&'a str>,
+    pub spec_tiers: Option<&'a [Tier]>,
     pub scope_json: Option<&'a str>,
     pub context_json: Option<&'a str>,
     /// 依赖整体置换：新前置全集（空集 = 清空），与增量增删互斥。
@@ -330,13 +331,28 @@ fn collect_field_sets(
         sets.push(("ac_json", json.to_owned()));
     }
     if let Some(json) = input.tiers_json {
-        if tiers_issue(json).is_some() {
+        let Some(tiers) = parse_tiers(json) else {
             return Err(field(
                 "ERR_TIERS_INVALID",
                 "tiers 须是非空字符串数组且各值属六档词表".to_owned(),
             ));
+        };
+        if let Some(spec_tiers) = input.spec_tiers
+            && tiers.iter().any(|tier| !spec_tiers.contains(tier))
+        {
+            return Err(field(
+                "ERR_TIERS_NOT_IN_SPEC",
+                format!(
+                    "档位超出规格档位集 [{}]",
+                    spec_tiers
+                        .iter()
+                        .map(|tier| tier.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
         }
-        sets.push(("tiers_json", json.to_owned()));
+        sets.push(("tiers", json.to_owned()));
     }
     if let Some(json) = input.scope_json {
         if let Some(detail) = scope_issue(json) {
@@ -403,22 +419,15 @@ fn ac_json_is_valid(json: &str) -> bool {
     !items.is_empty() && items.iter().all(|item| !item.trim().is_empty())
 }
 
-fn tiers_issue(json: &str) -> Option<()> {
-    let Ok(values) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
-        return Some(());
-    };
+fn parse_tiers(json: &str) -> Option<Vec<Tier>> {
+    let values = serde_json::from_str::<Vec<serde_json::Value>>(json).ok()?;
     if values.is_empty() {
-        return Some(());
+        return None;
     }
-    for value in &values {
-        let Some(text) = value.as_str() else {
-            return Some(());
-        };
-        if Tier::parse(text).is_none() {
-            return Some(());
-        }
-    }
-    None
+    values
+        .iter()
+        .map(|value| value.as_str().and_then(Tier::parse))
+        .collect()
 }
 
 const SCOPE_KEYS: [&str; 3] = ["created", "modified", "removed"];

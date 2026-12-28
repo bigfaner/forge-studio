@@ -1127,6 +1127,7 @@ fn fix_card_with_criteria_requires_settled_conclusions() {
             complexity: None,
             acceptance_criteria_json: Some(r#"["修复判据甲"]"#),
             tiers_json: None,
+            spec_tiers: None,
             scope_json: None,
             context_json: None,
             replace_depends_on: None,

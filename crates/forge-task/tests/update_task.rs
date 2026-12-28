@@ -5,6 +5,7 @@
 
 mod support;
 
+use forge_task::Tier;
 use forge_task::add::AddTaskResult;
 use forge_task::errors::TaskError;
 use forge_task::machines::{TaskAction, TaskStatus};
@@ -27,6 +28,7 @@ fn base<'a>(slug: &'a str, local_id: &'a str) -> UpdateTaskInput<'a> {
         complexity: None,
         acceptance_criteria_json: None,
         tiers_json: None,
+        spec_tiers: None,
         scope_json: None,
         context_json: None,
         replace_depends_on: None,
@@ -125,7 +127,7 @@ fn field_of(conn: &rusqlite::Connection, local_id: &str, column: &str) -> Option
                 | "priority"
                 | "complexity"
                 | "ac_json"
-                | "tiers_json"
+                | "tiers"
                 | "scope_json"
                 | "context_json"
         ),
@@ -630,4 +632,65 @@ fn update_write_tx_takes_the_write_lock_at_begin() {
         field_of(&conn, &local_id, "title").as_deref(),
         Some("并发修订")
     );
+}
+
+#[test]
+fn update_tiers_writes_real_column_with_other_fields_in_same_tx() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let card = add_fixture_task(&conn, &clock, "tiers-spec", &[]);
+    let records_before = record_count(&conn, &card.local_id);
+
+    let spec_tiers = [Tier::InternalApi, Tier::PublicApi, Tier::Function];
+    let mut input = base("tiers-spec", &card.local_id);
+    input.title = Some("双档更新");
+    input.brief = Some("补充简报");
+    input.tiers_json = Some(r#"["internal-api","public-api"]"#);
+    input.spec_tiers = Some(&spec_tiers);
+
+    let result = update_task(&conn, &clock, &input).expect("update tiers must succeed");
+    assert_eq!(result.status, "pending");
+    assert_eq!(
+        field_of(&conn, &card.local_id, "tiers").as_deref(),
+        Some(r#"["internal-api","public-api"]"#)
+    );
+    assert_eq!(
+        field_of(&conn, &card.local_id, "title").as_deref(),
+        Some("双档更新")
+    );
+    assert_eq!(
+        field_of(&conn, &card.local_id, "brief").as_deref(),
+        Some("补充简报")
+    );
+    assert_eq!(record_count(&conn, &card.local_id), records_before + 1);
+}
+
+#[test]
+fn update_tiers_outside_spec_tiers_rejects_before_tx_with_zero_write() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let cards = add_two(&conn, &clock, "tiers-subset-spec");
+    let (first, second) = (&cards[0].local_id, &cards[1].local_id);
+    let records_before = record_count(&conn, second);
+    let tiers_before = field_of(&conn, second, "tiers");
+    let title_before = field_of(&conn, second, "title");
+    let brief_before = field_of(&conn, second, "brief");
+
+    let spec_tiers = [Tier::InternalApi, Tier::Function];
+    let mut input = base("tiers-subset-spec", second);
+    input.title = Some("越界不应落库");
+    input.brief = Some("越界不应落库");
+    input.tiers_json = Some(r#"["ui"]"#);
+    input.spec_tiers = Some(&spec_tiers);
+    input.add_depends_on = vec![first.as_str()];
+
+    let error = update_task(&conn, &clock, &input).expect_err("out-of-spec tiers must reject");
+    assert_eq!(error.code(), "ERR_TIERS_NOT_IN_SPEC");
+    assert_eq!(field_of(&conn, second, "tiers"), tiers_before);
+    assert_eq!(field_of(&conn, second, "title"), title_before);
+    assert_eq!(field_of(&conn, second, "brief"), brief_before);
+    assert_eq!(prereq_local_ids(&conn, second), Vec::<String>::new());
+    assert_eq!(record_count(&conn, second), records_before);
 }

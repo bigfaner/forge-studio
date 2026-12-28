@@ -2019,3 +2019,102 @@ async fn transition_task_skip_auto_restore_resolves_waiter_escalations() {
     });
     assert_eq!(open.len(), 0);
 }
+
+#[tokio::test]
+async fn update_task_updates_tiers_and_enforces_spec_tiers_subset() {
+    let session = session();
+    let slug = "tiers-subset-mcp";
+    call_tool(
+        &session,
+        "create_spec",
+        json!({
+            "slug": slug,
+            "title": "档位子集规格",
+            "tiers": ["internal-api", "public-api"],
+            "goals": [{ "title": "目标一", "acs": ["判据一"] }],
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("create_spec 失败");
+
+    add_tasks(
+        &session,
+        slug,
+        json!([task_item("1", json!({ "tiers": ["internal-api"] }))]),
+    )
+    .await
+    .expect("建卡失败");
+
+    let receipt = call_tool(
+        &session,
+        "update_task",
+        json!({
+            "slug": slug,
+            "local_id": "1",
+            "title": "双档卡",
+            "brief": "同事务写入",
+            "tiers": ["internal-api", "public-api"],
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("合法子集 tiers 更新应成功");
+    assert!(
+        receipt.contains("✓ 任务卡已更新：tiers-subset-mcp/1"),
+        "{receipt}"
+    );
+
+    let query = call_tool(
+        &session,
+        "query_task",
+        json!({
+            "slug": slug,
+            "local_id": "1",
+            "include_brief": true,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("query_task 失败");
+    assert!(query.contains("双档卡"), "{query}");
+    assert!(query.contains("同事务写入"), "{query}");
+    assert!(query.contains("internal-api"), "{query}");
+    assert!(query.contains("public-api"), "{query}");
+
+    let err = call_tool(
+        &session,
+        "update_task",
+        json!({
+            "slug": slug,
+            "local_id": "1",
+            "title": "越界不应落库",
+            "brief": "越界不应落库",
+            "tiers": ["ui"],
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("超出 spec tiers 应拒绝");
+    assert_eq!(err.code, "ERR_TIERS_NOT_IN_SPEC", "{err:?}");
+
+    let after_reject = call_tool(
+        &session,
+        "query_task",
+        json!({
+            "slug": slug,
+            "local_id": "1",
+            "include_brief": true,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("query_task 失败");
+    assert!(after_reject.contains("双档卡"), "{after_reject}");
+    assert!(after_reject.contains("同事务写入"), "{after_reject}");
+    assert!(!after_reject.contains("越界不应落库"), "{after_reject}");
+    assert!(
+        after_reject.contains("- tiers: internal-api/public-api"),
+        "{after_reject}"
+    );
+}

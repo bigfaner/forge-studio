@@ -446,6 +446,7 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
                 complexity: extras.complexity.as_deref(),
                 acceptance_criteria_json: None,
                 tiers_json: None,
+                spec_tiers: None,
                 scope_json: None,
                 context_json: None,
                 replace_depends_on: None,
@@ -500,6 +501,11 @@ async fn handle_update_task(
     args: UpdateTaskArgs,
 ) -> Result<String, ForgeMcpError> {
     let address = ctx.resolver.resolve(args.project_path.as_deref())?;
+    let spec_tiers = if args.tiers.is_some() {
+        spec_tiers_for(ctx, &address.project_key, &args.slug).await?
+    } else {
+        None
+    };
     let context_json = args
         .context
         .as_ref()
@@ -544,6 +550,7 @@ async fn handle_update_task(
             complexity,
             acceptance_criteria_json: ac_json.as_deref(),
             tiers_json: tiers_json.as_deref(),
+            spec_tiers: spec_tiers.as_deref(),
             scope_json: scope_json.as_deref(),
             context_json: context_json.as_deref(),
             replace_depends_on: None,
