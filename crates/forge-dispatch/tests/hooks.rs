@@ -1525,3 +1525,60 @@ fn task_dir_isolates_same_local_id_across_containers() {
     assert!(disk_brief_b.contains("BETA_BRIEF_"));
     assert!(!disk_brief_b.contains("ALPHA_BRIEF_"));
 }
+
+#[test]
+fn non_loop_subagent_identity_recording_is_idempotent() {
+    let fx = fixture();
+    let clock = fixed_clock();
+
+    assert_eq!(
+        start_worker(&fx, &clock, SESSION, "review-1", Some("ac-auditor")),
+        WorkerStartOutcome::default()
+    );
+    assert_eq!(
+        start_worker(&fx, &clock, SESSION, "review-1", Some("ac-auditor")),
+        WorkerStartOutcome::default()
+    );
+    assert_eq!(
+        start_merged(
+            &fx,
+            &clock,
+            CODEX_SESSION,
+            "triage-1",
+            Some(TRIAGE_ANALYST),
+            Some(&fx.paths),
+        ),
+        WorkerStartOutcome::default()
+    );
+    assert_eq!(
+        start_merged(
+            &fx,
+            &clock,
+            CODEX_SESSION,
+            "triage-1",
+            Some(TRIAGE_ANALYST),
+            Some(&fx.paths),
+        ),
+        WorkerStartOutcome::default()
+    );
+
+    let guard = lock(&fx.shared);
+    assert_eq!(
+        forge_dispatch::hooks::lookup_worker_agent_type(&guard, &clock, SESSION, "review-1")
+            .expect("lookup claude"),
+        Some("ac-auditor".to_owned())
+    );
+    assert_eq!(
+        forge_dispatch::hooks::lookup_worker_agent_type(&guard, &clock, CODEX_SESSION, "triage-1")
+            .expect("lookup codex"),
+        Some(TRIAGE_ANALYST.to_owned())
+    );
+    let claude_events = EventLog::new(&guard, &clock)
+        .list_by_session(SESSION, forge_dispatch::events::Stream::Attempt)
+        .expect("claude events");
+    assert_eq!(claude_events.len(), 1);
+    let codex_events = EventLog::new(&guard, &clock)
+        .list_by_session(CODEX_SESSION, forge_dispatch::events::Stream::Attempt)
+        .expect("codex events");
+    assert_eq!(codex_events.len(), 1);
+}

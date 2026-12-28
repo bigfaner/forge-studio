@@ -352,7 +352,7 @@ fn render_triage_receipt(
 
 #[test]
 fn codex_pre_tool_use_merges_identity_and_passes_through_spawn_agent() {
-    let h = CodexHarness::new(&["rust-pro"]);
+    let h = CodexHarness::new(&["forge-worker"]);
     let pre_main = h
         .hook_exec(
             EntryArg::PreToolUse,
@@ -387,7 +387,7 @@ fn codex_pre_tool_use_merges_identity_and_passes_through_spawn_agent() {
             &json!({
                 "session_id": "main-1",
                 "agent_id": "w-1",
-                "agent_type": "rust-pro",
+                "agent_type": "forge-worker",
                 "cwd": h.project_str(),
                 "tool_name": "mcp__forge__submit_task",
                 "tool_input": { "slug": "demo", "local_id": "1.1", "agent_id": "fake" },
@@ -400,7 +400,7 @@ fn codex_pre_tool_use_merges_identity_and_passes_through_spawn_agent() {
     );
     assert_eq!(
         pre_sub["hookSpecificOutput"]["updatedInput"]["agent_type"],
-        "rust-pro"
+        "forge-worker"
     );
 
     let passthrough = h.hook_exec(

@@ -755,6 +755,12 @@ fn recent_records(conn: &Connection, task_id: &str) -> Vec<TriageRecordLine> {
     rows.collect::<Result<Vec<_>, _>>().unwrap_or_default()
 }
 
+enum SubagentIdentityAction {
+    AlreadyRecorded,
+    RecordFallback,
+    Skip,
+}
+
 pub fn worker_start_merged(
     conn: &Connection,
     clock: &dyn Clock,
@@ -779,9 +785,9 @@ pub fn worker_start_merged(
         )?;
         return Ok(WorkerStartOutcome::default());
     };
-    let (outcome, identity_recorded) =
+    let (outcome, identity_action) =
         worker_start_merged_in_container(conn, clock, &project_key, &slug, input)?;
-    if !identity_recorded {
+    if matches!(identity_action, SubagentIdentityAction::RecordFallback) {
         record_subagent_identity(
             conn,
             clock,
@@ -801,7 +807,7 @@ fn worker_start_merged_in_container(
     project_key: &str,
     slug: &str,
     input: &MergedWorkerStartInput<'_>,
-) -> Result<(WorkerStartOutcome, bool), DispatchError> {
+) -> Result<(WorkerStartOutcome, SubagentIdentityAction), DispatchError> {
     let Some(paths) = input.paths else {
         return Ok((
             WorkerStartOutcome {
@@ -810,7 +816,7 @@ fn worker_start_merged_in_container(
                     "worker-start：缺少 cwd 解析上下文，跳过容器 {slug} 注入"
                 )],
             },
-            false,
+            SubagentIdentityAction::Skip,
         ));
     };
     if paths.project_key != project_key {
@@ -822,7 +828,7 @@ fn worker_start_merged_in_container(
                     paths.project_key
                 )],
             },
-            false,
+            SubagentIdentityAction::Skip,
         ));
     }
     sweep_stalled(conn, clock, project_key, slug)?;
@@ -837,7 +843,7 @@ fn worker_start_merged_in_container(
                 inject: Some(inject),
                 diagnostics: Vec::new(),
             },
-            false,
+            SubagentIdentityAction::RecordFallback,
         ));
     }
     let log = EventLog::new(conn, clock);
@@ -847,7 +853,10 @@ fn worker_start_merged_in_container(
         task_status(conn, project_key, task_id).ok().flatten()
     });
     if in_flight.is_empty() {
-        return Ok((WorkerStartOutcome::default(), false));
+        return Ok((
+            WorkerStartOutcome::default(),
+            SubagentIdentityAction::RecordFallback,
+        ));
     }
     let matched: Vec<&AttemptRecord> = in_flight
         .iter()
@@ -856,18 +865,18 @@ fn worker_start_merged_in_container(
         .collect();
     if matched.is_empty() {
         let outcome = handle_merged_mismatch(&log, project_key, slug, &in_flight, input)?;
-        return Ok((outcome, false));
+        return Ok((outcome, SubagentIdentityAction::RecordFallback));
     }
-    let attempt =
+    let (attempt, identity_action) =
         match resolve_merged_target_attempt(&log, project_key, slug, &events, &matched, input)? {
-            Ok(attempt) => attempt,
+            Ok(resolved) => resolved,
             Err(diagnostics) => {
                 return Ok((
                     WorkerStartOutcome {
                         inject: None,
                         diagnostics,
                     },
-                    false,
+                    SubagentIdentityAction::RecordFallback,
                 ));
             }
         };
@@ -884,7 +893,7 @@ fn worker_start_merged_in_container(
             inject: Some(inject),
             diagnostics: Vec::new(),
         },
-        true,
+        identity_action,
     ))
 }
 
@@ -895,10 +904,10 @@ fn resolve_merged_target_attempt<'a>(
     events: &[DispatchEvent],
     matched: &[&'a AttemptRecord],
     input: &MergedWorkerStartInput<'_>,
-) -> Result<Result<&'a AttemptRecord, Vec<String>>, DispatchError> {
+) -> Result<Result<(&'a AttemptRecord, SubagentIdentityAction), Vec<String>>, DispatchError> {
     if let Some(bound) = bound_attempt_for_worker(events, matched, input.session_id, input.agent_id)
     {
-        return Ok(Ok(bound));
+        return Ok(Ok((bound, SubagentIdentityAction::AlreadyRecorded)));
     }
     let unstarted: Vec<&AttemptRecord> = matched
         .iter()
@@ -908,26 +917,10 @@ fn resolve_merged_target_attempt<'a>(
     if unstarted.len() == 1 {
         let record = unstarted[0];
         append_worker_started(log, project_key, slug, record, input)?;
-        return Ok(Ok(record));
+        return Ok(Ok((record, SubagentIdentityAction::AlreadyRecorded)));
     }
     if unstarted.is_empty() && matched.len() == 1 {
-        if let Some(agent_type) = input.agent_type.filter(|ty| !ty.is_empty())
-            && !input.session_id.is_empty()
-            && !input.agent_id.is_empty()
-        {
-            log.append(&DispatchAppend {
-                project_key: project_key.to_owned(),
-                slug: Some(slug.to_owned()),
-                event_type: EventType::AttemptWorkerStarted,
-                entity_id: None,
-                session_id: Some(input.session_id.to_owned()),
-                payload: serde_json::json!({
-                    "worker_agent_id": input.agent_id,
-                    "agent_type": agent_type,
-                }),
-            })?;
-        }
-        return Ok(Ok(matched[0]));
+        return Ok(Ok((matched[0], SubagentIdentityAction::RecordFallback)));
     }
     Ok(Err(vec![format!(
         "worker-start：容器 {slug} 有多条匹配类型 {:?} 的在途尝试，不猜测归属",
@@ -1338,6 +1331,9 @@ fn record_subagent_identity(
         return Ok(());
     };
     if session_id.is_empty() || agent_id.is_empty() {
+        return Ok(());
+    }
+    if lookup_worker_agent_type(conn, clock, session_id, agent_id)?.as_deref() == Some(agent_type) {
         return Ok(());
     }
     EventLog::new(conn, clock).append(&DispatchAppend {
