@@ -93,7 +93,7 @@ fn row_offset(index: usize) -> NodeId {
     u64::try_from(index).unwrap_or(u64::MAX)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct XrayGraph {
     pub data: RoadmapXray,
     pub edges: Vec<Edge>,

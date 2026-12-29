@@ -267,6 +267,23 @@ impl MilestonePage {
         )
     }
 
+    fn hydrate_from_cache(&mut self, cx: &App) {
+        if self.state.milestone_id.is_empty() {
+            return;
+        }
+        let Some(snapshot) = crate::read_cache::NodeSnapshotCache::get_milestone(
+            cx,
+            &self.project_key,
+            &self.state.milestone_id,
+        ) else {
+            return;
+        };
+        let (seq, _) = self.rail_anchor(cx, &self.state.milestone_id);
+        self.state.seq = seq;
+        self.state.data = Some(snapshot.bundle);
+        self.bug_predecessors = snapshot.bug_predecessors;
+    }
+
     /// 读面装配：左树模型归壳层（选中回填从壳层实体读），`milestone_view`
     /// 一次调用，后台 Task 装载。
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -276,29 +293,42 @@ impl MilestonePage {
         let rail_entity = self.rail.clone().and_then(|rail| rail.upgrade());
         let (seq, row_key) = self.rail_anchor(cx, &milestone_id);
         let load_milestone_id = milestone_id.clone();
-        let task = cx.background_spawn(async move {
-            let mut loaded = None;
-            let mut failure = None;
-            let mut predecessors = HashMap::new();
-            if !load_milestone_id.is_empty() {
-                match crate::pages::project::milestone_data::load_milestone_view(
-                    &reader,
-                    &load_milestone_id,
-                ) {
-                    Ok(bundle) => {
-                        predecessors =
-                            load_predecessors(&reader, missing_predecessor_ids(&bundle.bugs));
-                        loaded = Some(bundle);
+        let task =
+            cx.background_executor()
+                .spawn_with_priority(gpui_kit::Priority::High, async move {
+                    let mut loaded = None;
+                    let mut failure = None;
+                    let mut predecessors = HashMap::new();
+                    if !load_milestone_id.is_empty() {
+                        match crate::pages::project::milestone_data::load_milestone_view(
+                            &reader,
+                            &load_milestone_id,
+                        ) {
+                            Ok(bundle) => {
+                                predecessors = load_predecessors(
+                                    &reader,
+                                    missing_predecessor_ids(&bundle.bugs),
+                                );
+                                loaded = Some(bundle);
+                            }
+                            Err(load_failure) => failure = Some(load_failure),
+                        }
                     }
-                    Err(load_failure) => failure = Some(load_failure),
-                }
-            }
-            (loaded, predecessors, failure)
-        });
+                    (loaded, predecessors, failure)
+                });
         cx.spawn(async move |_, cx| {
             let (loaded, predecessors, failure) = task.await;
             page.update(cx, |page, cx| {
                 if let Some(bundle) = loaded.as_ref() {
+                    crate::read_cache::NodeSnapshotCache::put_milestone(
+                        cx,
+                        &page.project_key,
+                        &milestone_id,
+                        crate::read_cache::MilestoneSnapshot {
+                            bundle: bundle.clone(),
+                            bug_predecessors: predecessors.clone(),
+                        },
+                    );
                     let hashes = bundle
                         .bugs
                         .iter()
@@ -1646,6 +1676,7 @@ pub fn build(
             bug_predecessors: HashMap::new(),
             commit_host: CommitDialogHost::default(),
         };
+        page.hydrate_from_cache(cx);
         page.reload(cx);
         page
     })

@@ -60,7 +60,7 @@ pub fn spec_node(index: usize) -> NodeId {
     )
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MilestoneBundle {
     pub head: MilestoneHead,
     pub product_acs: Vec<AcNode>,

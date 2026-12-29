@@ -762,6 +762,7 @@ impl Studio {
                 Arc::new(forge_infra::ports::SystemRunner),
             ),
         )));
+        cx.set_global(crate::read_cache::NodeSnapshotCache::default());
         // 应用装配点开启对话框拖动/改宽（所有对话框自动继承，common/widgets/dialog.rs）。
         widgets::dialog::enable_shell_dialogs(cx);
         let mut studio = Self {
@@ -777,9 +778,10 @@ impl Studio {
             resizing: None,
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
-            selected_agent: catalog::agent_display_names()
-                .first()
-                .map(|s| (*s).to_string()),
+            selected_agent: catalog::agent_picker_options()
+                .into_iter()
+                .next()
+                .map(|opt| opt.display_name),
             project_key: None,
             projects: Vec::new(),
             proj_search: None,
@@ -859,14 +861,19 @@ impl Studio {
                 cx.notify();
             }
             ShellStatus::BugCard { bug_id } => {
+                crate::read_cache::NodeSnapshotCache::invalidate_all(cx);
                 self.invalidate_shell_counts(cx);
                 self.invalidate_bug_views(&bug_id, cx);
             }
             ShellStatus::SpecDetailCard { slug } => {
+                crate::read_cache::NodeSnapshotCache::invalidate_spec(cx, &slug);
                 self.invalidate_shell_counts(cx);
                 self.invalidate_spec_views(&slug, cx);
             }
             ShellStatus::Pending | ShellStatus::Workers => {
+                if matches!(status, ShellStatus::Pending) {
+                    crate::read_cache::NodeSnapshotCache::invalidate_all(cx);
+                }
                 self.invalidate_shell_counts(cx);
             }
             ShellStatus::SelectAgent(agent) => {
@@ -1165,6 +1172,7 @@ impl Studio {
 
     /// 项目切换 = 重建即重置：清空已挂载视图、重置各页 state、面包屑回「概览」。
     pub fn switch_project(&mut self, project_key: &str, cx: &mut Context<Self>) {
+        crate::read_cache::NodeSnapshotCache::invalidate_all(cx);
         self.select_project_default(project_key, cx);
         self.reload_projects(cx);
         cx.notify();
@@ -1174,6 +1182,7 @@ impl Studio {
     /// 重读壳计数；不重读项目清单、不回概览、不 park 概览 seed，
     /// 查看口径停在「项目级」（switch_project 回落「生效」之外的唯一例外）。
     pub fn jump_for_toast(&mut self, project_key: &str, page: PageId, cx: &mut Context<Self>) {
+        crate::read_cache::NodeSnapshotCache::invalidate_all(cx);
         self.reset_project_tree(project_key, cx);
         self.views.clear();
         self.header_actions.clear();
@@ -3236,9 +3245,10 @@ mod tests {
             resizing: None,
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
-            selected_agent: catalog::agent_display_names()
-                .first()
-                .map(|s| (*s).to_string()),
+            selected_agent: catalog::agent_picker_options()
+                .into_iter()
+                .next()
+                .map(|opt| opt.display_name),
             project_key: None,
             projects: Vec::new(),
             proj_search: None,

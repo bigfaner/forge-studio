@@ -572,3 +572,262 @@ fn task_ac_rows_resolve_aligned_text_and_dangling_yields_none() {
     let dump = format!("{rows:?}");
     assert!(!contains_uuid(&dump), "悬空引用不得以 uuid 落读面");
 }
+
+fn open_studio_for_env(
+    env: &FixtureEnv,
+    cx: &mut gpui_kit::TestAppContext,
+) -> (
+    gpui_kit::WindowHandle<gpui_kit::component::Root>,
+    gpui_kit::Entity<forge_ui::Studio>,
+) {
+    use forge_ui::studio_read::list_projects;
+    use forge_ui::{
+        CountsLoader, Studio, TreeRailLoader, load_shell_counts, production_reader,
+        shell_project_counts, stderr_diag_sink,
+    };
+    use gpui_kit::AppContext as _;
+    use gpui_kit::component::Root;
+
+    project_seed::seed_project_row(
+        env.root.path(),
+        FIX_PROJECT_KEY,
+        FIX_PROJECT_KEY,
+        "透视夹具项目",
+    );
+    let forge_root = env.root.path().to_path_buf();
+    let counts_root = forge_root.clone();
+    let counts_loader: CountsLoader = Arc::new(move |_, _| {
+        load_shell_counts(
+            &counts_root,
+            &production_reader(&counts_root),
+            stderr_diag_sink(),
+        )
+    });
+    let tree_loader: TreeRailLoader = Arc::new(|reader, key| {
+        forge_ui::pages::project::tree_source::load_tree_rail(reader, key, stderr_diag_sink())
+    });
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        forge_ui::apply_studio_theme(cx);
+    });
+    let studio_cell: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<Studio>>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let studio_slot = std::rc::Rc::clone(&studio_cell);
+    let window = cx.open_window(forge_ui::DEFAULT_WINDOW_SIZE, move |window, cx| {
+        let studio = cx.new(|cx| {
+            Studio::with_loaders_at(
+                &forge_root,
+                counts_loader,
+                Arc::new(|root, reader| list_projects(root, &reader, stderr_diag_sink())),
+                Arc::new(shell_project_counts),
+                tree_loader,
+                cx,
+            )
+        });
+        *studio_slot.borrow_mut() = Some(studio.clone());
+        Root::new(studio, window, cx)
+    });
+    let studio = studio_cell.borrow().clone().expect("studio 实体");
+    cx.run_until_parked();
+    (window, studio)
+}
+
+#[gpui_kit::test]
+fn roadmap_xray_four_columns_fit_in_single_viewport_with_long_ac_text(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use forge_ui::pages::NavTarget;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext as _, ElementId};
+
+    let env = FixtureEnv::create();
+    let specs = env.specs();
+    let now = fx_now();
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: ROADMAP_SLUG.to_owned(),
+                title: "Codex 接入路线图（安装与轻量级调度）".to_owned(),
+                brief: None,
+                ac_entries: Some(vec![
+                    ProductAcEntry {
+                        id: Some("R-AC1".to_owned()),
+                        criterion: "Codex (CLI / App) 可通过 forge install --agent codex 与 forge codex 启动器装上并运行 Forge 全量资产与 MCP 服务，与 Forge Studio 完整互通且不撑宽画布列宽".to_owned(),
+                        address: None,
+                    },
+                    ProductAcEntry {
+                        id: Some("R-AC2".to_owned()),
+                        criterion: "Codex (0.177.4+) 接入 task-dispatch 轻量级调度闭环，支持主 agent 步进领取、原生 subagent 经 SubagentStart 合并注入执行结算与 Stop 守护".to_owned(),
+                        address: None,
+                    },
+                ]),
+            },
+            now.now(),
+        )
+        .expect("长文案路线图");
+    let enhanced = create_milestone(
+        specs,
+        &roadmap.id,
+        "Codex 安装、资产适配与启动器",
+        "M-AC1",
+        "模块判据一",
+        Some("R-AC1"),
+    );
+    create_spec(&env, SPEC_ENHANCED, &enhanced.id, "模块判据一", now.now());
+    transition_spec(&env, SPEC_ENHANCED, now.now());
+    add_aligned_task(&env, &now);
+
+    let (window, studio) = open_studio_for_env(&env, cx);
+    studio.update(cx, |studio, cx| {
+        studio.switch_project(FIX_PROJECT_KEY, cx);
+    });
+    cx.run_until_parked();
+    studio.update(cx, |studio, cx| {
+        studio.navigate(
+            NavTarget::Roadmap {
+                slug: ROADMAP_SLUG.to_owned(),
+            },
+            None,
+        );
+        cx.notify();
+    });
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .expect("挂载透视页");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .expect("透视页首帧");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let root_bounds = window.find(ElementId::Name("xray-root".into())).bounds();
+        let cols: Vec<_> = (0..4)
+            .map(|ix| {
+                let id = ElementId::Name(format!("xr-col-head-{ix}").into());
+                assert!(window.find(id.clone()).visible(), "第 {ix} 列应可见");
+                window.find(id).bounds()
+            })
+            .collect();
+        let root_right = root_bounds.right().as_f32();
+        let col3_right = cols[3].right().as_f32();
+        assert!(
+            col3_right <= root_right - 16.,
+            "四列应一屏放下：第4列右缘({col3_right}) > 页面右缘-16({:.1})，各列宽={:?}",
+            root_right - 16.,
+            cols.iter()
+                .map(|b| b.size.width.as_f32())
+                .collect::<Vec<_>>()
+        );
+        let w0 = cols[0].size.width.as_f32();
+        let w3 = cols[3].size.width.as_f32();
+        assert!(
+            (w0 - w3).abs() <= 2.,
+            "四列应等宽分摊，实测 Roadmap={w0} vs Task={w3}"
+        );
+        assert!(w0 <= 300., "Roadmap 列不得被长文案撑宽，实测 {w0}");
+    })
+    .expect("四列一屏断言");
+}
+
+#[gpui_kit::test]
+fn rapid_node_switching_hydrates_cached_nodes_without_blank_skeleton(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use forge_ui::ShellStatus;
+    use forge_ui::pages::{NavTarget, SpecView};
+    use forge_ui::read_cache::NodeSnapshotCache;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext as _, ElementId};
+
+    let built = fixture();
+    let (window, studio) = open_studio_for_env(&built.env, cx);
+    studio.update(cx, |studio, cx| {
+        studio.switch_project(FIX_PROJECT_KEY, cx);
+    });
+    cx.run_until_parked();
+
+    let targets = [
+        NavTarget::SpecDetail {
+            slug: SPEC_ENHANCED.to_owned(),
+            view: SpecView::AcLink,
+        },
+        NavTarget::Roadmap {
+            slug: ROADMAP_SLUG.to_owned(),
+        },
+        NavTarget::Milestone {
+            roadmap: ROADMAP_SLUG.to_owned(),
+            id: built.enhanced_milestone_id.clone(),
+        },
+        NavTarget::SpecDetail {
+            slug: SPEC_DEGRADED.to_owned(),
+            view: SpecView::AcLink,
+        },
+    ];
+    for target in targets {
+        studio.update(cx, |studio, cx| {
+            studio.navigate(target, None);
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, w, cx| w.render_frame(cx))
+            .expect("首访渲染");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| w.render_frame(cx))
+            .expect("首访落盘");
+    }
+
+    let navigate = |target: NavTarget, cx: &mut gpui_kit::TestAppContext| {
+        studio.update(cx, |studio, cx| {
+            studio.navigate(target, None);
+            cx.notify();
+        });
+    };
+    navigate(
+        NavTarget::SpecDetail {
+            slug: SPEC_ENHANCED.to_owned(),
+            view: SpecView::AcLink,
+        },
+        cx,
+    );
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find(ElementId::from("sd-skeleton")).is_none());
+        assert!(w.find(ElementId::from("sd-view-aclink")).visible());
+    })
+    .expect("Spec 回切零空白断言");
+
+    navigate(
+        NavTarget::Roadmap {
+            slug: ROADMAP_SLUG.to_owned(),
+        },
+        cx,
+    );
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find(ElementId::Name("xr-load-state".into()))
+                .is_none()
+        );
+        assert!(w.find(ElementId::Name("xr-col-head-0".into())).visible());
+    })
+    .expect("Roadmap 回切零空白断言");
+
+    studio.update(cx, |studio, cx| {
+        studio.invalidate(
+            ShellStatus::SpecDetailCard {
+                slug: SPEC_ENHANCED.to_owned(),
+            },
+            cx,
+        );
+    });
+    cx.update(|cx| {
+        assert!(
+            NodeSnapshotCache::get_spec(cx, FIX_PROJECT_KEY, SPEC_ENHANCED).is_none(),
+            "写径失效后 Spec 缓存应清除"
+        );
+        assert!(
+            NodeSnapshotCache::get_roadmap(cx, FIX_PROJECT_KEY, ROADMAP_SLUG).is_none(),
+            "写径失效后 Roadmap 缓存应联动清除"
+        );
+    });
+}

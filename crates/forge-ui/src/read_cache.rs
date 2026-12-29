@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use forge_infra::ports::Clock;
+use gpui_kit::BorrowAppContext as _;
 
 /// 缓存实体 kind：容量上限逐 kind 固定（SpecDetailCard ≤ 16、BugCard ≤ 64）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -197,6 +198,208 @@ impl<K: Eq + std::hash::Hash + Clone, V: Send + Sync + 'static> PageCache<K, V> 
             self.slots.remove(&victim);
             self.recency.retain(|entry| entry != &victim);
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecDetailSnapshot {
+    pub card: forge_dispatch::studio_read::SpecDetailCard,
+    pub bug_predecessors: HashMap<String, crate::common::bug_read::BugPredecessor>,
+    pub doc_rows: Vec<crate::studio_read::DocTreeRow>,
+    pub doc_error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MilestoneSnapshot {
+    pub bundle: crate::pages::project::milestone_data::MilestoneBundle,
+    pub bug_predecessors: HashMap<String, crate::common::bug_read::BugPredecessor>,
+}
+
+#[derive(Debug, Default)]
+pub struct NodeSnapshotCache {
+    specs: HashMap<(String, String), SpecDetailSnapshot>,
+    spec_order: VecDeque<(String, String)>,
+    roadmaps: HashMap<(String, String), crate::pages::project::xray_data::XrayGraph>,
+    roadmap_order: VecDeque<(String, String)>,
+    roadmap_options: HashMap<String, Vec<(String, String)>>,
+    milestones: HashMap<(String, String), MilestoneSnapshot>,
+    milestone_order: VecDeque<(String, String)>,
+}
+
+impl gpui_kit::Global for NodeSnapshotCache {}
+
+const MAX_SPEC_SNAPSHOTS: usize = 32;
+const MAX_ROADMAP_SNAPSHOTS: usize = 16;
+const MAX_MILESTONE_SNAPSHOTS: usize = 32;
+
+fn put_bounded<K: Eq + std::hash::Hash + Clone, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    limit: usize,
+    key: K,
+    value: V,
+) {
+    order.retain(|existing| existing != &key);
+    order.push_back(key.clone());
+    map.insert(key, value);
+    while map.len() > limit {
+        let Some(victim) = order.pop_front() else {
+            break;
+        };
+        map.remove(&victim);
+    }
+}
+
+impl NodeSnapshotCache {
+    #[must_use]
+    pub fn get_spec(
+        cx: &gpui_kit::App,
+        project_key: &str,
+        slug: &str,
+    ) -> Option<SpecDetailSnapshot> {
+        cx.try_global::<Self>()?
+            .specs
+            .get(&(project_key.to_owned(), slug.to_owned()))
+            .cloned()
+    }
+
+    pub fn put_spec(
+        cx: &mut gpui_kit::App,
+        project_key: &str,
+        slug: &str,
+        snapshot: SpecDetailSnapshot,
+    ) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global::<Self, _>(|cache, _| {
+            put_bounded(
+                &mut cache.specs,
+                &mut cache.spec_order,
+                MAX_SPEC_SNAPSHOTS,
+                (project_key.to_owned(), slug.to_owned()),
+                snapshot,
+            );
+        });
+    }
+
+    #[must_use]
+    pub fn get_roadmap(
+        cx: &gpui_kit::App,
+        project_key: &str,
+        slug: &str,
+    ) -> Option<crate::pages::project::xray_data::XrayGraph> {
+        cx.try_global::<Self>()?
+            .roadmaps
+            .get(&(project_key.to_owned(), slug.to_owned()))
+            .cloned()
+    }
+
+    pub fn put_roadmap(
+        cx: &mut gpui_kit::App,
+        project_key: &str,
+        slug: &str,
+        graph: crate::pages::project::xray_data::XrayGraph,
+    ) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global::<Self, _>(|cache, _| {
+            put_bounded(
+                &mut cache.roadmaps,
+                &mut cache.roadmap_order,
+                MAX_ROADMAP_SNAPSHOTS,
+                (project_key.to_owned(), slug.to_owned()),
+                graph,
+            );
+        });
+    }
+
+    #[must_use]
+    pub fn get_roadmap_options(
+        cx: &gpui_kit::App,
+        project_key: &str,
+    ) -> Option<Vec<(String, String)>> {
+        cx.try_global::<Self>()?
+            .roadmap_options
+            .get(project_key)
+            .cloned()
+    }
+
+    pub fn put_roadmap_options(
+        cx: &mut gpui_kit::App,
+        project_key: &str,
+        options: Vec<(String, String)>,
+    ) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global::<Self, _>(|cache, _| {
+            cache
+                .roadmap_options
+                .insert(project_key.to_owned(), options);
+        });
+    }
+
+    #[must_use]
+    pub fn get_milestone(
+        cx: &gpui_kit::App,
+        project_key: &str,
+        milestone_id: &str,
+    ) -> Option<MilestoneSnapshot> {
+        cx.try_global::<Self>()?
+            .milestones
+            .get(&(project_key.to_owned(), milestone_id.to_owned()))
+            .cloned()
+    }
+
+    pub fn put_milestone(
+        cx: &mut gpui_kit::App,
+        project_key: &str,
+        milestone_id: &str,
+        snapshot: MilestoneSnapshot,
+    ) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global::<Self, _>(|cache, _| {
+            put_bounded(
+                &mut cache.milestones,
+                &mut cache.milestone_order,
+                MAX_MILESTONE_SNAPSHOTS,
+                (project_key.to_owned(), milestone_id.to_owned()),
+                snapshot,
+            );
+        });
+    }
+
+    pub fn invalidate_spec(cx: &mut gpui_kit::App, slug: &str) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global::<Self, _>(|cache, _| {
+            cache.specs.retain(|(_, key_slug), _| key_slug != slug);
+            cache.spec_order.retain(|(_, key_slug)| key_slug != slug);
+            cache.roadmaps.clear();
+            cache.roadmap_order.clear();
+            cache.milestones.clear();
+            cache.milestone_order.clear();
+        });
+    }
+
+    pub fn invalidate_all(cx: &mut gpui_kit::App) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        cx.update_global::<Self, _>(|cache, _| {
+            cache.specs.clear();
+            cache.spec_order.clear();
+            cache.roadmaps.clear();
+            cache.roadmap_order.clear();
+            cache.roadmap_options.clear();
+            cache.milestones.clear();
+            cache.milestone_order.clear();
+        });
     }
 }
 

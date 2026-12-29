@@ -272,6 +272,7 @@ pub struct RoadmapXrayPage {
     failure: Option<LoadFailure>,
     failure_face: Option<FailureFace>,
     canvas_scroll: ScrollHandle,
+    board_width: Rc<std::cell::Cell<Option<f32>>>,
     /// 任务详情浮层（Goal 4 共用件）：target = `slug/local_id`，点开按需读 1 次，
     /// 同任务缓存命中不重拉；装载与开窗在 render 收口（同 spec_detail 口径）。
     task_dialog: TaskDialogState,
@@ -574,11 +575,13 @@ impl RoadmapXrayPage {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        let task = cx.background_spawn(async move {
-            reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
-                project_key: project_key.clone(),
-            })
-        });
+        let task =
+            cx.background_executor()
+                .spawn_with_priority(gpui_kit::Priority::High, async move {
+                    reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
+                        project_key: project_key.clone(),
+                    })
+                });
         cx.spawn(async move |_, cx| {
             let tree = match task.await {
                 Ok(tree) => tree,
@@ -603,7 +606,16 @@ impl RoadmapXrayPage {
                     title: roadmap.title.clone(),
                 })
                 .collect();
+            let cached_options: Vec<(String, String)> = roadmaps
+                .iter()
+                .map(|opt| (opt.slug.clone(), opt.title.clone()))
+                .collect();
             page.update(cx, |page, cx| {
+                crate::read_cache::NodeSnapshotCache::put_roadmap_options(
+                    cx,
+                    &page.project_key,
+                    cached_options,
+                );
                 page.roadmaps = roadmaps;
                 page.set_load_failure(FailureFace::Tree, None);
                 let fallback = page
@@ -627,20 +639,31 @@ impl RoadmapXrayPage {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
         let slug = self.state.active_roadmap.clone();
-        let task = cx.background_spawn(async move {
-            let mut loaded = None;
-            let mut failure = None;
-            if !slug.is_empty() {
-                match xray_data::load_xray_graph(&reader, &slug) {
-                    Ok(graph) => loaded = Some(graph),
-                    Err(load_failure) => failure = Some(load_failure),
-                }
-            }
-            (loaded, failure)
-        });
+        let load_slug = slug.clone();
+        let task =
+            cx.background_executor()
+                .spawn_with_priority(gpui_kit::Priority::High, async move {
+                    let mut loaded = None;
+                    let mut failure = None;
+                    if !load_slug.is_empty() {
+                        match xray_data::load_xray_graph(&reader, &load_slug) {
+                            Ok(graph) => loaded = Some(graph),
+                            Err(load_failure) => failure = Some(load_failure),
+                        }
+                    }
+                    (loaded, failure)
+                });
         cx.spawn(async move |_, cx| {
             let (loaded, failure) = task.await;
             page.update(cx, |page, cx| {
+                if let Some(graph) = loaded.as_ref() {
+                    crate::read_cache::NodeSnapshotCache::put_roadmap(
+                        cx,
+                        &page.project_key,
+                        &slug,
+                        graph.clone(),
+                    );
+                }
                 page.set_load_failure(FailureFace::Graph, failure);
                 page.state.graph = loaded;
                 cx.notify();
@@ -691,6 +714,13 @@ impl RoadmapXrayPage {
         self.state.expanded.clear();
         self.state.limits = [NODE_BATCH; 4];
         self.state.hover_anchor = None;
+        if let Some(cached) = crate::read_cache::NodeSnapshotCache::get_roadmap(
+            cx,
+            &self.project_key,
+            &self.state.active_roadmap,
+        ) {
+            self.state.graph = Some(cached);
+        }
         self.reload_graph(cx);
         cx.notify();
     }
@@ -1183,6 +1213,7 @@ impl RoadmapXrayPage {
             .id(named(format!("xr-node-{anchor}")))
             .test_support()
             .w_full()
+            .min_w_0()
             .flex_shrink_0()
             .rounded(px(8.))
             .border_1()
@@ -1355,6 +1386,7 @@ impl RoadmapXrayPage {
         page: &WeakEntity<Self>,
         column: XrayColumn,
         frame: &HlFrame,
+        col_width: f32,
     ) -> AnyElement {
         let code = usize::try_from(column.code()).unwrap_or(0);
         let Some(graph) = self.state.graph.as_ref() else {
@@ -1570,9 +1602,8 @@ impl RoadmapXrayPage {
 
         v_flex()
             .on_children_prepainted(capture)
-            .flex_1()
-            .w_0()
-            .min_w(px(COLUMN_MIN_WIDTH))
+            .w(px(col_width))
+            .flex_shrink_0()
             .overflow_hidden()
             .gap(px(8.))
             .child(
@@ -1642,30 +1673,90 @@ impl RoadmapXrayPage {
         page: &WeakEntity<Self>,
         graph: &XrayGraph,
         frame: &HlFrame,
+        viewport_w: f32,
     ) -> AnyElement {
         let classes = edge_classes(&graph.edges, &frame.out);
+        let avail = self
+            .board_width
+            .get()
+            .filter(|&w| w > 1.)
+            .unwrap_or_else(|| (viewport_w - 420.).max(BOARD_MIN_WIDTH));
+        let board_w = avail.max(BOARD_MIN_WIDTH);
+        let col_w = ((board_w - COLUMN_GAP * 3.) / 4.)
+            .floor()
+            .max(COLUMN_MIN_WIDTH);
+        let width_slot = Rc::clone(&self.board_width);
+        let page_resize = page.clone();
         div()
-            .id(named("xr-board-scroll".to_owned()))
-            .test_support()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(first) = bounds.first() else {
+                    return;
+                };
+                let width = first.size.width.as_f32();
+                let changed = width > 1.
+                    && width_slot
+                        .get()
+                        .is_none_or(|prev| (prev - width).abs() > 0.5);
+                if changed {
+                    width_slot.set(Some(width));
+                    let page_notify = page_resize.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = page_notify.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
             .w_full()
-            .overflow_x_scrollbar()
+            .min_w_0()
             .child(
                 div()
-                    .id(named("xr-board".to_owned()))
-                    .relative()
+                    .id(named("xr-board-scroll".to_owned()))
+                    .test_support()
                     .w_full()
-                    .min_w(px(BOARD_MIN_WIDTH))
-                    .child(wire_layer(&graph.edges, &classes, &frame.anchors))
+                    .overflow_x_scrollbar()
                     .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_start()
-                            .gap(px(COLUMN_GAP))
-                            .child(self.column(app, theme, page, XrayColumn::Roadmap, frame))
-                            .child(self.column(app, theme, page, XrayColumn::Milestone, frame))
-                            .child(self.column(app, theme, page, XrayColumn::Spec, frame))
-                            .child(self.column(app, theme, page, XrayColumn::Task, frame)),
+                        div()
+                            .id(named("xr-board".to_owned()))
+                            .relative()
+                            .w(px(board_w))
+                            .child(wire_layer(&graph.edges, &classes, &frame.anchors))
+                            .child(
+                                h_flex()
+                                    .w(px(board_w))
+                                    .items_start()
+                                    .gap(px(COLUMN_GAP))
+                                    .child(self.column(
+                                        app,
+                                        theme,
+                                        page,
+                                        XrayColumn::Roadmap,
+                                        frame,
+                                        col_w,
+                                    ))
+                                    .child(self.column(
+                                        app,
+                                        theme,
+                                        page,
+                                        XrayColumn::Milestone,
+                                        frame,
+                                        col_w,
+                                    ))
+                                    .child(self.column(
+                                        app,
+                                        theme,
+                                        page,
+                                        XrayColumn::Spec,
+                                        frame,
+                                        col_w,
+                                    ))
+                                    .child(self.column(
+                                        app,
+                                        theme,
+                                        page,
+                                        XrayColumn::Task,
+                                        frame,
+                                        col_w,
+                                    )),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1676,6 +1767,7 @@ impl RoadmapXrayPage {
         page: &WeakEntity<Self>,
         theme: &Theme,
         frame: &HlFrame,
+        viewport_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let app: &App = cx;
@@ -1686,7 +1778,7 @@ impl RoadmapXrayPage {
             Self::load_state(theme, "读取失败，请重试")
         } else {
             match self.state.graph.as_ref() {
-                Some(graph) => self.graph_board(app, theme, page, graph, frame),
+                Some(graph) => self.graph_board(app, theme, page, graph, frame, viewport_w),
                 None => Self::load_state(theme, "装配中…"),
             }
         };
@@ -1896,7 +1988,13 @@ impl Render for RoadmapXrayPage {
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
         let frame = self.hl_frame();
-        let canvas = self.canvas(&page, &theme, &frame, cx);
+        let canvas = self.canvas(
+            &page,
+            &theme,
+            &frame,
+            window.viewport_size().width.as_f32(),
+            cx,
+        );
         let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
         h_flex()
             .id("xray-root")
@@ -1959,11 +2057,29 @@ pub fn build(
             failure: None,
             failure_face: None,
             canvas_scroll: ScrollHandle::default(),
+            board_width: Rc::new(std::cell::Cell::new(None)),
             task_dialog: TaskDialogState::default(),
             task_dialog_target: None,
             task_dialog_loaded: None,
             commit_host: CommitDialogHost::default(),
         };
+        if let Some(cached_options) =
+            crate::read_cache::NodeSnapshotCache::get_roadmap_options(cx, &page.project_key)
+        {
+            page.roadmaps = cached_options
+                .into_iter()
+                .map(|(slug, title)| RoadmapOption { slug, title })
+                .collect();
+        }
+        if !page.state.active_roadmap.is_empty()
+            && let Some(cached) = crate::read_cache::NodeSnapshotCache::get_roadmap(
+                cx,
+                &page.project_key,
+                &page.state.active_roadmap,
+            )
+        {
+            page.state.graph = Some(cached);
+        }
         page.reload_tree(cx);
         if !page.state.active_roadmap.is_empty() {
             page.reload_graph(cx);

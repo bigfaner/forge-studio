@@ -199,6 +199,32 @@ impl SpecDetailPage {
         }
     }
 
+    fn apply_spec_snapshot(
+        &mut self,
+        snap: crate::read_cache::SpecDetailSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(sel) = self.pending_selection.take()
+            && let Some(task) = snap
+                .card
+                .tasks
+                .iter()
+                .find(|task| task.id == sel || task.local_id == sel)
+        {
+            self.task_dialog_target = Some(task.id.clone());
+        }
+        self.spec = Some(snap.card);
+        self.load_failure = None;
+        self.bug_predecessors = snap.bug_predecessors;
+        self.doc_rows = snap.doc_rows;
+        self.doc_error = snap.doc_error;
+        self.doc_collapsed.clear();
+        self.projection_cache.clear();
+        self.sync_projection();
+        self.sync_wire(cx);
+        self.sync_dag(cx);
+    }
+
     /// 详情卡读面装配：`spec_detail_card` 一次调用，失败落兜底态。
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(slug) = self.slug.clone() else {
@@ -207,54 +233,72 @@ impl SpecDetailPage {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        let task = cx.background_spawn(async move {
-            let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
-            let predecessors = match &loaded {
-                Ok(card) => {
-                    let missing = card
-                        .bugs
-                        .iter()
-                        .filter_map(|bug| bug.recurrence_of.as_deref())
-                        .filter(|pred| !pred.is_empty() && !card.bugs.iter().any(|b| b.id == *pred))
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>();
-                    load_predecessors(&reader, missing)
-                }
-                Err(_) => HashMap::new(),
-            };
-            let spec_dir = spec_dir_with_reader(&reader, &project_key).join(&slug);
-            let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
-                Ok(rows) => (rows, None),
-                Err(error) => (Vec::new(), Some(error.to_string())),
-            };
-            (loaded, predecessors, doc_rows, doc_error)
-        });
+        let load_slug = slug.clone();
+        let task =
+            cx.background_executor()
+                .spawn_with_priority(gpui_kit::Priority::High, async move {
+                    let loaded = load_spec_detail(&reader, &load_slug, stderr_diag_sink());
+                    let predecessors = match &loaded {
+                        Ok(card) => {
+                            let missing = card
+                                .bugs
+                                .iter()
+                                .filter_map(|bug| bug.recurrence_of.as_deref())
+                                .filter(|pred| {
+                                    !pred.is_empty() && !card.bugs.iter().any(|b| b.id == *pred)
+                                })
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>();
+                            load_predecessors(&reader, missing)
+                        }
+                        Err(_) => HashMap::new(),
+                    };
+                    let spec_dir = spec_dir_with_reader(&reader, &project_key).join(&load_slug);
+                    let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
+                        Ok(rows) => (rows, None),
+                        Err(error) => (Vec::new(), Some(error.to_string())),
+                    };
+                    (loaded, predecessors, doc_rows, doc_error)
+                });
         cx.spawn(async move |_, cx| {
             let (loaded, predecessors, doc_rows, doc_error) = task.await;
-            page.update(cx, |page, cx| {
-                let (spec, failure) = match loaded {
-                    Ok(card) => (Some(card), None),
-                    Err(failure) => (None, Some(failure)),
-                };
-                if let (Some(card), Some(sel)) = (spec.as_ref(), page.pending_selection.take())
-                    && let Some(task) = card
-                        .tasks
-                        .iter()
-                        .find(|task| task.id == sel || task.local_id == sel)
-                {
-                    page.task_dialog_target = Some(task.id.clone());
+            page.update(cx, |page, cx| match loaded {
+                Ok(card) => {
+                    let snapshot = crate::read_cache::SpecDetailSnapshot {
+                        card,
+                        bug_predecessors: predecessors,
+                        doc_rows,
+                        doc_error,
+                    };
+                    crate::read_cache::NodeSnapshotCache::put_spec(
+                        cx,
+                        &page.project_key,
+                        &slug,
+                        snapshot.clone(),
+                    );
+                    let unchanged = page.load_failure.is_none()
+                        && page.spec.as_ref() == Some(&snapshot.card)
+                        && page.bug_predecessors == snapshot.bug_predecessors
+                        && page.doc_rows == snapshot.doc_rows
+                        && page.doc_error == snapshot.doc_error;
+                    if !unchanged {
+                        page.apply_spec_snapshot(snapshot, cx);
+                        cx.notify();
+                    }
                 }
-                page.spec = spec;
-                page.load_failure = failure;
-                page.bug_predecessors = predecessors;
-                page.doc_rows = doc_rows;
-                page.doc_error = doc_error;
-                page.doc_collapsed.clear();
-                page.projection_cache.clear();
-                page.sync_projection();
-                page.sync_wire(cx);
-                page.sync_dag(cx);
-                cx.notify();
+                Err(failure) => {
+                    page.spec = None;
+                    page.load_failure = Some(failure);
+                    page.bug_predecessors = predecessors;
+                    page.doc_rows = doc_rows;
+                    page.doc_error = doc_error;
+                    page.doc_collapsed.clear();
+                    page.projection_cache.clear();
+                    page.sync_projection();
+                    page.sync_wire(cx);
+                    page.sync_dag(cx);
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -1060,7 +1104,12 @@ pub fn build(
             bug_pending_open: false,
             bug_predecessors: HashMap::new(),
         };
-        if slug.is_some() {
+        if let Some(slug_str) = slug.as_deref() {
+            if let Some(snapshot) =
+                crate::read_cache::NodeSnapshotCache::get_spec(cx, &page.project_key, slug_str)
+            {
+                page.apply_spec_snapshot(snapshot, cx);
+            }
             page.reload(cx);
         }
         page
