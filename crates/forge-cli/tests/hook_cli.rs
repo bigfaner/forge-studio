@@ -589,8 +589,8 @@ fn pre_tool_use_enforces_builtin_expert_allowlist_on_agy_eager_and_bare() {
             "name": "call_mcp_tool",
             "args": {
                 "ServerName": "forge",
-                "ToolName": "submit_triage",
-                "Arguments": { "slug": "demo", "local_id": "1.1" },
+                "ToolName": "get_bug",
+                "Arguments": { "bug_id": "bug-1" },
             },
         },
     })
@@ -766,8 +766,8 @@ fn pre_tool_use_looks_up_missing_agent_type_from_worker_start_across_three_hosts
         "rootConversationId": "conv-lookup-root",
         "cwd": cwd,
         "toolCall": {
-            "name": "mcp_forge_submit_triage",
-            "args": { "slug": "demo", "local_id": "1.1" },
+            "name": "mcp_forge_get_bug",
+            "args": { "bug_id": "bug-1" },
         },
     })
     .to_string();

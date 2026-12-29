@@ -155,6 +155,7 @@ const EXPERT_NAMES: &[&str] = &[
     "test-journey-author",
     "triage-analyst",
     "forge-worker",
+    "bug-hunter",
 ];
 
 /// 只让登记路径返回成功，判据焦点在专家文件落点上。

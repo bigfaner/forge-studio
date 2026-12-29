@@ -1187,7 +1187,9 @@ developer_instructions = "开发正文。\n"
         let master_tools =
             expert_mcp_allowlist(Agent::Antigravity.definition(), &dir, "test-master")
                 .expect("test-master should exist");
-        assert_eq!(master_tools, Vec::<String>::new());
+        assert!(master_tools.contains(&"query_spec".to_owned()));
+        assert!(master_tools.contains(&"submit_task".to_owned()));
+        assert!(master_tools.contains(&"list_tasks".to_owned()));
 
         let custom_tools = expert_mcp_allowlist(Agent::Codex.definition(), &dir, "custom-auditor")
             .expect("custom expert should be loaded");

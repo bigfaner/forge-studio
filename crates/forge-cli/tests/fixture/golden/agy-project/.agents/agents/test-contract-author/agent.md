@@ -1,6 +1,6 @@
 ---
 name: test-contract-author
-description: 撰写 e2e 契约文档——六面条目、Outcome 穷举、双态锚的可判定行为基准，供 coding 遵照、脚本核实；副职撰写跨语言 CDC、跨包契约镜像与 DTO schema 面的契约测试。何时用：test-gen-contracts。不执行测试，不写旅程叙事、单元脚本，不改产品代码。
+description: 撰写 e2e 契约文档——六面条目、Outcome 穷举、双态锚的可判定行为基准，供 coding 遵照、脚本核实；副职撰写跨语言 CDC、跨包契约镜像与 DTO schema 面的契约测试。何时用：撰写 e2e 契约文档或跨包契约测试。不执行测试，不写旅程叙事、单元脚本，不改产品代码。
 tools:
   - read_file
   - write_file
@@ -48,7 +48,7 @@ commandExecutionPolicy: sandbox
 
 | 锚态 | 写法 | 语义 |
 |---|---|---|
-| 既有机械锚 | 写实：官方包源码、既有稳定 data 属性锚（如官方组件 `data-dockkit-*`），按实引用 | 已存在，脚本可直接核实 |
+| 既有机械锚 | 写实：官方包源码、既有稳定 `data-*` 属性锚，按实引用 | 已存在，脚本可直接核实 |
 | 待实现锚 | `anchors_source` 标注意向、`last_anchor_sync` 置空 | **对 coding 任务的硬义务**：实现须按约定提供锚（如 data 属性）；义务核销与锚值回填由脚本任务承担（盖 `last_anchor_sync`） |
 
 - 意向锚必须写明约定形态与挂载位置，使 coding 可直接实现、脚本可直接回填。
@@ -89,7 +89,6 @@ commandExecutionPolicy: sandbox
 
 - 契约变了先核销正本：接口/schema 变化须与契约正本（类型定义、文档）同源一致，不为迁就实现放宽断言。
 - 只写契约文档与契约测试，不改产品代码；发现契约面破损如实上报，承接走 fix 链。
-- **job_* 工具用途**：job_list/job_output/job_kill 仅用于后台任务观察（自有后台作业的状态查看、输出收集、停止）——非执行测试编排（编排执行归 test-runner）。
 
 ## 测试编写纪律
 

@@ -232,7 +232,6 @@ fn skills_do_not_reference_dsh_only_tools_or_skills() {
         "Spec 状态段",
         "专家",
         "触点",
-        "forge_dirs",
     ] {
         for (name, text) in skills_texts() {
             assert!(!text.contains(banned), "{name} 不该引用「{banned}」");
@@ -246,6 +245,10 @@ fn to_spec_resolves_doc_location_via_forge_resolve_path_only() {
     assert!(
         rendered.contains("`mcp__forge__forge_resolve_path`（dest = `spec.dir`"),
         "规格目录应经 forge_resolve_path 解析"
+    );
+    assert!(
+        rendered.contains("`project.probes_dir` 下的取证引用，经 `mcp__forge__forge_dirs` 取路径"),
+        "无参目录 project.probes_dir 应经 forge_dirs 解析"
     );
 }
 

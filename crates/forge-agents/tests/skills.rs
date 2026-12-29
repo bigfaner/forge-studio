@@ -53,7 +53,7 @@ fn run_tasks_prescribes_first_binding_stop_stepping_and_receipt_actions() {
     let skill = run_tasks();
     assert!(skill.contains("用户要求调度某容器的任务"), "触发条件");
     assert!(
-        skill.contains("首次调 `claim_task(slug)` 绑定本会话"),
+        skill.contains("首次调 `{{tool:claim_task}}(slug)` 绑定本会话"),
         "首次绑定"
     );
     assert!(
@@ -66,7 +66,7 @@ fn run_tasks_prescribes_first_binding_stop_stepping_and_receipt_actions() {
     );
     assert!(skill.contains("同一张任务只派发一次"), "只派一次");
     assert!(
-        skill.contains("常规循环不手动调 `claim_task`"),
+        skill.contains("常规循环不手动调 `{{tool:claim_task}}`"),
         "不手动领取"
     );
     assert!(
@@ -74,7 +74,7 @@ fn run_tasks_prescribes_first_binding_stop_stepping_and_receipt_actions() {
         "无回执即等待"
     );
     assert!(
-        skill.contains("`stop_task_loop` 解除本会话绑定"),
+        skill.contains("`{{tool:stop_task_loop}}` 解除本会话绑定"),
         "中途暂离"
     );
     assert!(
@@ -158,4 +158,49 @@ fn tenets_block_carries_no_scheduling_content() {
     assert!(!tenets.contains("claim_task"));
     assert!(!tenets.contains("task-loop"));
     assert!(!tenets.contains("worker"));
+}
+
+#[test]
+fn fix_bug_skill_uses_host_tool_placeholders_and_two_phase_ledger() {
+    let (_, skill) = some(SKILLS.iter().find(|(name, _)| *name == "fix-bug"));
+    for placeholder in [
+        "{{tool:record_bug}}",
+        "{{tool:resolve_bug}}",
+        "{{tool:get_bug}}",
+        "{{tool:list_bugs}}",
+        "{{tool:submit_task}}",
+        "{{tool:add_tasks}}",
+    ] {
+        assert!(
+            skill.contains(placeholder),
+            "fix-bug 缺占位符：{placeholder}"
+        );
+    }
+    for legacy in [
+        "recordBug",
+        "resolveBug",
+        "getBug",
+        "listBugs",
+        "submitTask",
+        "addTask",
+    ] {
+        assert!(
+            !skill.contains(legacy),
+            "fix-bug 不应残留旧工具名：{legacy}"
+        );
+    }
+
+    let claude = must(render_method_text(Agent::ClaudeCode.definition(), skill));
+    assert!(claude.contains("mcp__forge__record_bug"));
+    assert!(claude.contains("mcp__forge__resolve_bug"));
+    assert!(!claude.contains("{{"));
+
+    let agy = must(render_method_text(Agent::Antigravity.definition(), skill));
+    assert!(agy.contains("mcp_forge_record_bug"));
+    assert!(agy.contains("mcp_forge_resolve_bug"));
+    assert!(!agy.contains("{{"));
+
+    let codex = must(render_method_text(Agent::Codex.definition(), skill));
+    assert!(codex.contains("mcp__forge__record_bug"));
+    assert!(!codex.contains("{{"));
 }

@@ -168,6 +168,7 @@ const EXPERT_NAMES: &[&str] = &[
     "test-journey-author",
     "triage-analyst",
     "forge-worker",
+    "bug-hunter",
 ];
 
 const BEGIN_BLOCK: &str = "<!-- forge-studio:tenets v0 -->";

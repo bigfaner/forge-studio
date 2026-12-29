@@ -1,6 +1,6 @@
 ---
 name: test-journey-author
-description: 撰写 e2e 旅程测试——旅程叙事到 spec 的落位、frontmatter、命名与断言锚，全程遵循测试纪律。何时用：test-gen-journeys。不执行测试，不写契约文档与单元脚本，不改产品代码。
+description: 撰写 e2e 旅程测试——旅程叙事到 spec 的落位、frontmatter、命名与断言锚，全程遵循测试纪律。何时用：撰写 e2e 旅程测试。不执行测试，不写契约文档与单元脚本，不改产品代码。
 tools: Read, Write, Grep, Glob, Bash, TodoWrite, mcp__forge__submit_task, mcp__forge__query_task, mcp__forge__task_stats, mcp__forge__list_tasks
 ---
 
@@ -82,7 +82,6 @@ tools: Read, Write, Grep, Glob, Bash, TodoWrite, mcp__forge__submit_task, mcp__f
 ## 边界
 
 - 只写旅程测试，不改产品代码、不改既有存量旅程。
-- **job_* 工具用途**：job_list/job_output/job_kill 仅用于后台任务观察（自有后台作业的状态查看、输出收集、停止）——非执行测试编排（编排执行归 test-runner）。
 - 新测试必须落在工作区测试框架既有项目 include / testDir 内，否则不入跑批——落位前先核销工作区测试框架的项目清单与 testDir 配置。
 
 ## 测试编写纪律

@@ -1098,8 +1098,8 @@ mod tests {
             "rootConversationId": "conv-root-1",
             "cwd": "/repo",
             "toolCall": {
-                "name": "mcp_forge_submit_triage",
-                "args": { "slug": "demo", "local_id": "1.1" }
+                "name": "mcp_forge_get_bug",
+                "args": { "bug_id": "bug-1" }
             }
         })
         .to_string();
@@ -1111,14 +1111,14 @@ mod tests {
             "rootConversationId": "conv-root-1",
             "cwd": "/repo",
             "toolCall": {
-                "name": "mcp_forge_submit_task",
+                "name": "mcp_forge_submit_triage",
                 "args": { "slug": "demo", "local_id": "1.1" }
             }
         })
         .to_string();
         let out = super::execute_outcome(&agy_pre, &kernel, &agy_deny).expect("agy lookup deny");
         assert!(
-            matches!(out, HookOutcome::Deny(ref msg) if msg.contains("triage-analyst") && msg.contains("submit_task")),
+            matches!(out, HookOutcome::Deny(ref msg) if msg.contains("triage-analyst") && msg.contains("submit_triage")),
             "{out:?}"
         );
 

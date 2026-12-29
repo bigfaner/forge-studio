@@ -29,6 +29,10 @@ pub const SKILLS: &[(&str, &str)] = &[
         "submit-task",
         include_str!("../../../assets/skills/submit-task/SKILL.md"),
     ),
+    (
+        "fix-bug",
+        include_str!("../../../assets/skills/fix-bug/SKILL.md"),
+    ),
 ];
 
 /// (文件名, 正本)；正本经 `include_str!` 编译内嵌。
@@ -108,5 +112,9 @@ pub const EXPERTS: &[(&str, &str)] = &[
     (
         "forge-worker",
         include_str!("../../../assets/experts/forge-worker.md"),
+    ),
+    (
+        "bug-hunter",
+        include_str!("../../../assets/experts/bug-hunter.md"),
     ),
 ];

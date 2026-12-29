@@ -3,7 +3,10 @@
 
 use std::fs;
 
-use forge_agents::{Agent, EXPERTS, MARKER, TENETS, marker_for, render_expert, render_method_text};
+use forge_agents::{
+    Agent, EXPERTS, MARKER, TENETS, expert_mcp_allowlist, marker_for, render_expert,
+    render_method_text,
+};
 
 /// 结算/读面工具：执行阶段专家与通用 worker 白名单必含的 MCP 工具名（档案正本经适配表变换得出）。
 const SETTLEMENT_READ_TOOLS: &[&str] = &[
@@ -13,18 +16,20 @@ const SETTLEMENT_READ_TOOLS: &[&str] = &[
     "mcp__forge__list_tasks",
 ];
 
-/// 阻塞处置读面与提交：triage-analyst 白名单必含的 MCP 工具名。
-const TRIAGE_TOOLS: &[&str] = &[
-    "mcp__forge__submit_triage",
-    "mcp__forge__get_bug",
-    "mcp__forge__list_bugs",
-];
+/// 阻塞处置只读工具：triage-analyst 只分析不提交，白名单不含 submit_triage。
+const TRIAGE_TOOLS: &[&str] = &["mcp__forge__get_bug", "mcp__forge__list_bugs"];
 
 fn extra_readonly_tools(name: &str) -> &'static [&'static str] {
     match name {
         "ac-auditor" => &["mcp__forge__query_spec", "mcp__forge__forge_resolve_path"],
         "architect" => &["mcp__forge__list_specs", "mcp__forge__query_spec"],
-        "task-reviewer" => &["mcp__forge__query_spec"],
+        "bug-hunter" => &[
+            "mcp__forge__get_bug",
+            "mcp__forge__list_bugs",
+            "mcp__forge__record_bug",
+            "mcp__forge__resolve_bug",
+        ],
+        "task-reviewer" | "test-master" => &["mcp__forge__query_spec"],
         "test-contract-author" => &["mcp__forge__forge_resolve_path"],
         _ => &[],
     }
@@ -119,21 +124,19 @@ fn transformed_snapshot(fixture: &str) -> String {
     format!("{out}{body}{MARKER}\n")
 }
 
-fn expected_claude_tools(name: &str) -> Option<String> {
+fn expected_claude_tools(name: &str) -> String {
     let base = match name {
         "architect" | "formal-verifier" | "feature-builder" | "refactor-surgeon"
-        | "forge-worker" => "Read, Write, Edit, Grep, Glob, Bash, TodoWrite",
-        "design-reviewer" | "ui-designer" => "Read, Grep, Glob, Write",
+        | "forge-worker" | "bug-hunter" => "Read, Write, Edit, Grep, Glob, Bash, TodoWrite",
+        "design-reviewer" | "ui-designer" | "test-master" => "Read, Grep, Glob, Write",
         "security-auditor" | "ac-auditor" => "Read, Grep, Glob, Bash",
         "task-reviewer" => "Read, Glob, Grep",
         "code-reviewer" => "Read, Grep, Glob",
-        "test-master" => return None,
-        "ui-craftsman" => "Read, Write, Edit, Grep, Glob, Bash",
-        "tech-writer" => "Read, Write, Edit, Grep, Glob",
+        "ui-craftsman" | "tech-writer" => "Read, Write, Edit, Grep, Glob, Bash",
         "test-runner" | "test-script-author" | "test-contract-author" | "test-journey-author" => {
             "Read, Write, Grep, Glob, Bash, TodoWrite"
         }
-        "triage-analyst" => return Some(format!("Read, Grep, Glob, {}", TRIAGE_TOOLS.join(", "))),
+        "triage-analyst" => return format!("Read, Grep, Glob, {}", TRIAGE_TOOLS.join(", ")),
         other => unreachable!("未知专家：{other}"),
     };
     let mut parts = vec![base.to_owned(), SETTLEMENT_READ_TOOLS.join(", ")];
@@ -141,7 +144,7 @@ fn expected_claude_tools(name: &str) -> Option<String> {
     if !extra.is_empty() {
         parts.push(extra.join(", "));
     }
-    Some(parts.join(", "))
+    parts.join(", ")
 }
 
 #[test]
@@ -150,17 +153,34 @@ fn tool_mapping_follows_replacement_table() {
         let rendered = must(render_expert(Agent::ClaudeCode.definition(), content));
         let (fm, _) = frontmatter(&rendered);
         assert_eq!(
-            fm_field(fm, "tools"),
-            expected_claude_tools(name),
+            fm_field(fm, "tools").as_deref(),
+            Some(expected_claude_tools(name).as_str()),
             "{name} 工具白名单"
         );
     }
 }
 
+/// 已在 Forge Studio 独立演进、不再与历史 dsh/agy 基线逐字节对齐的专家正本。
+const STUDIO_EVOLVED_EXPERTS: &[&str] = &[
+    "forge-worker",
+    "code-reviewer",
+    "bug-hunter",
+    "ac-auditor",
+    "feature-builder",
+    "refactor-surgeon",
+    "tech-writer",
+    "test-master",
+    "test-runner",
+    "test-script-author",
+    "test-contract-author",
+    "test-journey-author",
+    "triage-analyst",
+];
+
 #[test]
 fn body_snapshot_byte_identical_after_transform() {
     for (name, content) in EXPERTS {
-        if *name == "forge-worker" || *name == "code-reviewer" {
+        if STUDIO_EVOLVED_EXPERTS.contains(name) {
             continue;
         }
         let path = format!(
@@ -204,6 +224,9 @@ fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
         fs::read(&path).ok()
     };
     for (name, content) in EXPERTS {
+        if STUDIO_EVOLVED_EXPERTS.contains(name) {
+            continue;
+        }
         let Some(baseline) = baseline(&format!("experts/{name}.md")) else {
             continue;
         };
@@ -234,6 +257,9 @@ fn agy_render_matches_baseline_byte_for_byte() {
         fs::read(&path).ok()
     };
     for (name, content) in EXPERTS {
+        if STUDIO_EVOLVED_EXPERTS.contains(name) {
+            continue;
+        }
         let Some(baseline) = baseline(&format!("{name}.md")) else {
             continue;
         };
@@ -247,12 +273,7 @@ fn agy_render_matches_baseline_byte_for_byte() {
 }
 
 const CODEX_BUILTIN_SUBAGENT_NAMES: &[&str] = &["default", "worker", "explorer"];
-const CODEX_READONLY_EXPERTS: &[&str] = &[
-    "code-reviewer",
-    "task-reviewer",
-    "triage-analyst",
-    "test-master",
-];
+const CODEX_READONLY_EXPERTS: &[&str] = &["code-reviewer", "task-reviewer", "triage-analyst"];
 
 #[test]
 fn expert_names_do_not_collide_with_codex_builtin_subagents() {
@@ -269,7 +290,7 @@ fn expert_names_do_not_collide_with_codex_builtin_subagents() {
 
 #[test]
 fn codex_render_all_experts_produces_valid_toml_and_matches_contract() {
-    assert_eq!(EXPERTS.len(), 19);
+    assert_eq!(EXPERTS.len(), 20);
     let codex_marker = marker_for(Agent::Codex.definition());
     for (name, content) in EXPERTS {
         let (fm, body) = frontmatter(content);
@@ -353,4 +374,103 @@ fn code_reviewer_renders_readonly_across_all_three_hosts() {
     assert_eq!(doc["name"].as_str(), Some("code-reviewer"));
     assert_eq!(doc["sandbox_mode"].as_str(), Some("read-only"));
     assert!(codex.ends_with(&format!("{}\n", marker_for(Agent::Codex.definition()))));
+}
+
+#[test]
+fn bug_hunter_renders_and_exposes_bug_ledger_allowlist_across_hosts() {
+    let (_, content) = some(EXPERTS.iter().find(|(name, _)| *name == "bug-hunter"));
+
+    let claude = must(render_expert(Agent::ClaudeCode.definition(), content));
+    let (claude_fm, _) = frontmatter(&claude);
+    assert_eq!(fm_field(claude_fm, "name").as_deref(), Some("bug-hunter"));
+    let claude_tools = some(fm_field(claude_fm, "tools"));
+    for tool in [
+        "mcp__forge__submit_task",
+        "mcp__forge__get_bug",
+        "mcp__forge__list_bugs",
+        "mcp__forge__record_bug",
+        "mcp__forge__resolve_bug",
+    ] {
+        assert!(claude_tools.contains(tool), "Claude 缺工具：{tool}");
+    }
+    assert!(!claude_tools.contains("update_bug"));
+    assert!(!claude_tools.contains("add_tasks"));
+
+    let agy = must(render_expert(Agent::Antigravity.definition(), content));
+    let (agy_fm, _) = frontmatter(&agy);
+    assert!(agy_fm.contains("  - read_file"));
+    assert!(agy_fm.contains("  - edit_file"));
+    assert!(agy_fm.contains("  - write_file"));
+    assert!(agy_fm.contains("  - run_command"));
+
+    let codex = must(render_expert(Agent::Codex.definition(), content));
+    let doc: toml_edit::DocumentMut = must(codex.parse());
+    assert_eq!(doc["name"].as_str(), Some("bug-hunter"));
+    assert!(doc.get("sandbox_mode").is_none());
+
+    let allowlist = some(expert_mcp_allowlist(
+        Agent::ClaudeCode.definition(),
+        std::path::Path::new("."),
+        "bug-hunter",
+    ));
+    for tool in [
+        "submit_task",
+        "get_bug",
+        "list_bugs",
+        "record_bug",
+        "resolve_bug",
+    ] {
+        assert!(allowlist.iter().any(|t| t == tool), "白名单缺 {tool}");
+    }
+    assert!(!allowlist.iter().any(|t| t == "update_bug"));
+    assert!(!allowlist.iter().any(|t| t == "add_tasks"));
+}
+
+#[test]
+fn all_experts_have_no_legacy_ghost_references_and_valid_allowlists() {
+    for (name, content) in EXPERTS {
+        for legacy in [
+            "code-master",
+            "review_goal",
+            "submitTask",
+            "job_list",
+            "data-dockkit-",
+            "DELIVERY_TIER_MEANINGS",
+            "coding-feature",
+            "coding-enhance",
+            "coding-refactor",
+            "coding-fix",
+            "test-gen-scripts",
+            "test-gen-contracts",
+            "test-gen-journeys",
+        ] {
+            assert!(
+                !content.contains(legacy),
+                "专家 {name} 不应残留旧引用：{legacy}"
+            );
+        }
+        let allowlist = some(expert_mcp_allowlist(
+            Agent::ClaudeCode.definition(),
+            std::path::Path::new("."),
+            name,
+        ));
+        if *name == "triage-analyst" {
+            assert!(
+                allowlist.iter().any(|t| t == "get_bug")
+                    && allowlist.iter().any(|t| t == "list_bugs"),
+                "triage-analyst 白名单应含 get_bug 与 list_bugs"
+            );
+        } else {
+            assert!(
+                allowlist.iter().any(|t| t == "submit_task"),
+                "专家 {name} 白名单应含 submit_task"
+            );
+        }
+    }
+    let triage_allowlist = some(expert_mcp_allowlist(
+        Agent::ClaudeCode.definition(),
+        std::path::Path::new("."),
+        "triage-analyst",
+    ));
+    assert!(!triage_allowlist.iter().any(|t| t == "submit_triage"));
 }

@@ -5,11 +5,11 @@ description: submit_task 结算的字段填写判断：summary、key_decisions�
 
 # submit-task（结算字段指南）
 
-本技能只讲字段填写判断；调用格式以工具为准——**先 `submit_task(preflight: true, result: …)` 取本卡该结果形态的骨架与校验结果，再按本技能填判断性字段**。回合收尾义务由工作纪律承载，此处不重复。
+本技能只讲字段填写判断；调用格式以工具为准——**先 `mcp_forge_submit_task(preflight: true, result: …)` 取本卡该结果形态的骨架与校验结果，再按本技能填判断性字段**。回合收尾义务由工作纪律承载，此处不重复。
 
 ## 调用次序
 
-1. `submit_task(preflight: true, result: "<success|blocked>", …)`：工具按本卡定义与本卡档位返回该形态的最小合法骨架（字段、条数、证据形态）和逐字段校验结果，不落账。
+1. `mcp_forge_submit_task(preflight: true, result: "<success|blocked>", …)`：工具按本卡定义与本卡档位返回该形态的最小合法骨架（字段、条数、证据形态）和逐字段校验结果，不落账。
 2. 按下面各节填 `summary` / `key_decisions` / `ac_results[].evidence` 等判断性内容；骨架给的字段形态照抄，不自创。
 3. 正式提交；被拒时按回显的修法改，不凭猜测试第二轮。
 
