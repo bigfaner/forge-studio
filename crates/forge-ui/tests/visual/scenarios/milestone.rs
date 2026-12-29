@@ -229,11 +229,32 @@ fn expect_roadmap_ac_rows() -> Expect {
     })
 }
 
-/// 「AC ↔ Spec」两列比例 1.15fr / 0.95fr（合计扣列距后按 fr 分配）与列距 56。
+/// 「AC ↔ Spec」两列比例 1.15fr / 0.95fr（合计扣列距后按 fr 分配）与列距 56；
+/// 卡头下无列头行，节点卡与卡边线保持 px 14 / py 4 内边距。
 fn expect_link_grid() -> Expect {
     Box::new(|_, window, _| {
+        for gone in ["ms-col-head-1", "ms-col-head-2"] {
+            assert!(
+                window.try_find(named(gone)).is_none(),
+                "{gone}：卡头下不再渲染列头行，条数由卡头 sub 承载"
+            );
+        }
+        let card = window.find(named("ms-link-card")).bounds();
+        let sub = window.find(named("ms-link-count")).bounds();
         let left = window.find(named("ms-node-1000000")).bounds();
         let right = window.find(named("ms-node-2000000")).bounds();
+        assert!(
+            left.origin.x >= card.origin.x + px(14.) - px(1.),
+            "节点卡左缘应距卡左缘 ≥ 14：left={left:?} card={card:?}"
+        );
+        assert!(
+            right.origin.x + right.size.width <= card.origin.x + card.size.width - px(14.) + px(1.),
+            "右列节点卡右缘应距卡右缘 ≥ 14：right={right:?} card={card:?}"
+        );
+        assert!(
+            left.origin.y >= sub.origin.y + sub.size.height + px(8.),
+            "节点卡顶部应在卡头下边线以下（卡头 py 8 + 网格 py 4）：left={left:?} sub={sub:?}"
+        );
         let gap = right.origin.x - (left.origin.x + left.size.width);
         assert!(
             (gap - px(56.)).abs() < px(2.),
@@ -282,6 +303,8 @@ fn ensure_bug_fixture() {
     let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(WallClock));
     bugs.record_bug(
         &RecordBugInput {
+            branch: None,
+            commit_hash: None,
             project_key: crate::scenarios::xray::PROJECT_KEY.to_owned(),
             summary: BUG_SUMMARY.to_owned(),
             bug_desc: "走查取证用缺陷描述".to_owned(),
@@ -359,10 +382,15 @@ fn milestone_roadmap_ac_scenario() -> Scenario {
                     items.iter().map(|crumb| crumb.label.clone()).collect();
                 assert_eq!(
                     labels,
-                    vec!["概览".to_owned(), "M1 · 透视走查里程碑甲".to_owned()],
-                    "里程碑面包屑应显示 M{{seq}} · 标题（树序同源），末级不可点"
+                    vec![
+                        "项目".to_owned(),
+                        "xr-rm".to_owned(),
+                        "M1 · 透视走查里程碑甲".to_owned()
+                    ],
+                    "里程碑面包屑应为 项目 › Roadmap › M{{seq}} · 标题（树序同源），末级不可点"
                 );
-                assert!(!items[1].clickable, "面包屑末级不可点");
+                assert!(items[1].clickable, "Roadmap 级面包屑可点回跳");
+                assert!(!items[2].clickable, "面包屑末级不可点");
             })));
             steps.push(Step::ExpectState(expect_roadmap_ac_rows()));
             steps.push(Step::ExpectState(crate::scenarios::support::expect_snapshot_no_uuid()));

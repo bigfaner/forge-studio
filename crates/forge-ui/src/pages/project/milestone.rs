@@ -45,7 +45,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -106,8 +105,8 @@ fn capture_nodes(
     let anchors = Rc::clone(anchors);
     move |children: Vec<Bounds<Pixels>>, _, _| {
         let mut map = anchors.borrow_mut();
-        for (anchor, bounds) in node_anchors.iter().zip(children.iter().skip(1)) {
-            map.insert(*anchor, *bounds);
+        for (anchor, bounds) in node_anchors.iter().zip(children) {
+            map.insert(*anchor, bounds);
         }
     }
 }
@@ -637,12 +636,6 @@ impl MilestonePage {
                             .flex_grow(1.15)
                             .min_w_0()
                             .gap(px(8.))
-                            .child(Self::column_head(
-                                theme,
-                                "AC",
-                                bundle.module_acs.len(),
-                                "ms-col-head-1",
-                            ))
                             .children(left_children),
                     )
                     .child(
@@ -652,19 +645,20 @@ impl MilestonePage {
                             .flex_grow(0.95)
                             .min_w_0()
                             .gap(px(8.))
-                            .child(Self::column_head(
-                                theme,
-                                "关联 Spec",
-                                specs.len(),
-                                "ms-col-head-2",
-                            ))
                             .children(right_nodes),
                     ),
             );
+        let padded_grid = div()
+            .id(named("ms-link-grid".to_owned()))
+            .test_support()
+            .w_full()
+            .py(px(4.))
+            .px(px(14.))
+            .child(grid);
         // 对齐记录 = 模块 AC → Spec 连线（spec_slugs 对齐）：无边即尚无对齐记录。
         let body = if bundle.edges.is_empty() {
             vec![
-                grid.into_any_element(),
+                padded_grid.into_any_element(),
                 empty_card_line(
                     cx,
                     "ms-link-empty",
@@ -672,35 +666,9 @@ impl MilestonePage {
                 ),
             ]
         } else {
-            vec![grid.into_any_element()]
+            vec![padded_grid.into_any_element()]
         };
         card(cx, "ms-link-card", card_head(cx, "AC ↔ Spec", sub), body)
-    }
-
-    /// 列头（原型 `.link-col-h`）：等宽列名 + 计数。
-    fn column_head(theme: &Theme, label: &str, count: usize, id: &'static str) -> AnyElement {
-        h_flex()
-            .id(named(id.to_owned()))
-            .test_support()
-            .items_center()
-            .justify_between()
-            .gap(px(6.))
-            .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child(label.to_owned()),
-            )
-            .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
-                    .child(count.to_string()),
-            )
-            .into_any_element()
     }
 
     fn module_ac_node_el(
@@ -1489,11 +1457,12 @@ impl Render for MilestonePage {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-                    .track_scroll(&self.scroll)
-                    .vertical_scrollbar(&self.scroll)
                     .bg(theme.background)
-                    .child(cards),
+                    .child(widgets::vertical_scroll_area(
+                        &self.scroll,
+                        SharedString::from("milestone-canvas-scroll"),
+                        |scroller| scroller.bg(theme.background).child(cards),
+                    )),
             )
     }
 }
