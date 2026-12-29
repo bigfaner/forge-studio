@@ -59,16 +59,33 @@ pub fn entry_card(
             h_flex()
                 .w_full()
                 .items_center()
+                .justify_between()
                 .gap_2()
                 .child(
-                    div()
+                    h_flex()
                         .flex_1()
                         .min_w_0()
-                        .font_family(mono.clone())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.))
-                        .text_ellipsis()
-                        .child(name),
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_family(mono.clone())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.))
+                                .text_ellipsis()
+                                .child(name),
+                        )
+                        .when(builtin, |row| {
+                            row.child(div().flex_shrink_0().child(pill(
+                                cx,
+                                PillVariant::Default,
+                                "内置",
+                            )))
+                        })
+                        .when(!builtin, |row| {
+                            row.child(div().flex_shrink_0().child(badges))
+                        }),
                 )
                 .children(
                     toggle
@@ -81,21 +98,13 @@ pub fn entry_card(
             card.child(
                 div()
                     .min_w_0()
+                    .mt(px(2.))
                     .text_size(px(12.))
                     .text_color(muted)
                     .text_ellipsis()
                     .child(description),
             )
-        })
-        .child(
-            h_flex()
-                .gap_1()
-                .mt_1()
-                .when(builtin, |row| {
-                    row.child(pill(cx, PillVariant::Default, "内置"))
-                })
-                .child(badges),
-        );
+        });
     let card = div()
         .when(active, |row| row.bg(list_active))
         .child(list_item(index, active, border, on_select, body));
