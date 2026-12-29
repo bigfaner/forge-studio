@@ -3,22 +3,25 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $ReleaseDir = Join-Path $RepoRoot "target\release"
 
-Set-Location (Join-Path $RepoRoot "crates\forge-ui")
+Push-Location (Join-Path $RepoRoot "crates\forge-ui")
 
 if (-not (Get-Command cargo-bundle -ErrorAction SilentlyContinue)) {
     & cargo install cargo-bundle --locked
     if ($LASTEXITCODE -ne 0) {
+        Pop-Location
         exit $LASTEXITCODE
     }
 }
 
 & cargo build --release -p forge-cli
 if ($LASTEXITCODE -ne 0) {
+    Pop-Location
     exit $LASTEXITCODE
 }
 
 & cargo bundle --release --format exe @args
 if ($LASTEXITCODE -ne 0) {
+    Pop-Location
     exit $LASTEXITCODE
 }
 
@@ -34,3 +37,4 @@ if (Test-Path -LiteralPath $BundleForge) {
 Copy-Item -LiteralPath (Join-Path $ReleaseDir "forge.exe") -Destination $BundleForge -Force
 Remove-Item -LiteralPath $StaleForge -Force -ErrorAction SilentlyContinue
 Write-Host "Bundle: $(Join-Path $ReleaseDir 'bundle\exe')"
+Pop-Location
