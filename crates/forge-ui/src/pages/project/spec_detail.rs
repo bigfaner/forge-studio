@@ -768,7 +768,7 @@ impl Render for SpecDetailPage {
         let view = self.view;
         let loading = self.slug.is_some() && card.is_none() && self.load_failure.is_none();
         let head = match card.as_ref() {
-            Some(card) => page_head(cx, &page, card),
+            Some(card) => page_head(cx, &page, card, &self.doc_rows),
             None if self.load_failure.is_some() => {
                 let retry_page = page.clone();
                 div()

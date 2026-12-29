@@ -1992,24 +1992,17 @@ fn worktree_form_scenario() -> Scenario {
             Step::Keystrokes {
                 text: "f e a t - c u s t o m",
             },
-            settle_when("无匹配时显示「直接点创建采用输入值」提示", |_, window, _| {
+            settle_when("无匹配时显示可回车采用的自定义名称项", |_, window, _| {
                 window
-                    .try_find(eid("wt-create-name-empty"))
+                    .try_find(eid("wt-create-name-custom"))
                     .is_some_and(|el| el.visible())
             }),
             Step::Snapshot("overview-worktree-form-custom"),
-            click("取消（首次点击先收起打开的候选下拉）", by("wt-create-cancel")),
-            settle_when("名称候选下拉收起", |_, window, _| {
-                window.try_find(eid("wt-create-name-empty")).is_none()
+            Step::Keystrokes { text: "enter" },
+            settle_when("回车采用自定义名称并收起下拉", |_, window, _| {
+                window.try_find(eid("wt-create-name-custom")).is_none()
             }),
-            Step::Act {
-                describe: "弹窗仍在场时再点取消",
-                action: Box::new(|_, window, cx| {
-                    if let Some(cancel) = window.try_find(eid("wt-create-cancel")) {
-                        raw_click(window, &Anchor::At(cancel.bounds().center()), cx);
-                    }
-                }),
-            },
+            click("取消关闭弹窗", by("wt-create-cancel")),
             settle_when("弹窗关闭", |_, window, _| {
                 window.try_find(eid("wt-create-confirm")).is_none()
             }),

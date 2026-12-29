@@ -1440,6 +1440,7 @@ fn ledger_bug_row(
             created_at: &row.created_at,
             reporter: &row.reporter,
             predecessor,
+            copy_text: Some(widgets::format_bug_row_copy_text(row)),
             last,
             on_click: Some(on_click),
             on_predecessor_click,

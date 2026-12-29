@@ -243,6 +243,7 @@ fn bug_row(
             created_at: &bug.created_at,
             reporter: &bug.reporter,
             predecessor,
+            copy_text: Some(widgets::format_bug_card_copy_text(bug)),
             last,
             on_click: Some(on_click),
             on_predecessor_click,

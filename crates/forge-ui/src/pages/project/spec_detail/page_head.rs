@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 
 use gpui_kit::base::TestTextExt as _;
@@ -106,11 +108,38 @@ impl SpecDetailPage {
     }
 }
 
-/// 页头（ui-usage §3）：标题 + `slug · 路线图 › 里程碑` + 待验收两按钮。
+#[must_use]
+pub(super) fn format_spec_copy_text(
+    head: &forge_dispatch::studio_read::SpecDetailHead,
+    doc_rows: &[DocTreeRow],
+) -> String {
+    let base = PathBuf::from(".forge").join("specs").join(&head.slug);
+    let spec_md = base.join("spec.md");
+    let mut other_files = Vec::new();
+    for row in doc_rows {
+        if row.is_dir || row.rel == Path::new("spec.md") {
+            continue;
+        }
+        other_files.push(base.join(&row.rel));
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "# Spec: {}\n", head.title.trim());
+    let _ = writeln!(out, "- Slug: `{}`", head.slug);
+    let _ = writeln!(out, "- Spec 文档: `{}`", spec_md.display());
+    if !other_files.is_empty() {
+        out.push_str("- 相关文件:\n");
+        for path in other_files {
+            let _ = writeln!(out, "  - `{}`", path.display());
+        }
+    }
+    out.trim_end().to_owned()
+}
+
 pub(super) fn page_head(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
     card: &SpecDetailCard,
+    doc_rows: &[DocTreeRow],
 ) -> AnyElement {
     let theme = cx.theme();
     let parsed_status = spec_status_of(&card.head.status);
@@ -138,28 +167,77 @@ pub(super) fn page_head(
             },
         );
     }
-    let head = h_flex()
-        .w_full()
-        .items_center()
-        .gap(px(10.))
-        .child(
-            div()
-                .id("sd-title")
-                .test_support()
-                .min_w_0()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(card.head.title.clone()),
-        )
-        .child(
-            Label::new(origin_line(&card.head))
-                .id("sd-origin")
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .text_color(theme.muted_foreground),
-        )
-        .child(status_pill);
+    let head =
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .id("sd-title")
+                    .test_support()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(card.head.title.clone()),
+            )
+            .child(div().id("sd-copy-slot").flex_shrink_0().child(
+                widgets::copy_button_with_tooltip(
+                    "sd-copy",
+                    format_spec_copy_text(&card.head, doc_rows),
+                    "复制 Spec 信息",
+                ),
+            ))
+            .child(
+                Label::new(origin_line(&card.head))
+                    .id("sd-origin")
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(status_pill);
     head.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn format_spec_copy_text_lists_spec_md_and_related_relative_paths() {
+        let head = forge_dispatch::studio_read::SpecDetailHead {
+            slug: "studio-v5".to_owned(),
+            title: "Forge Studio v5".to_owned(),
+            roadmap_slug: None,
+            milestone_title: None,
+            status: "in_progress".to_owned(),
+            tiers: vec!["ui".to_owned()],
+        };
+        let rows = vec![
+            DocTreeRow {
+                rel: PathBuf::from("design"),
+                name: "design".into(),
+                is_dir: true,
+            },
+            DocTreeRow {
+                rel: PathBuf::from("design/ui-design.md"),
+                name: "ui-design.md".into(),
+                is_dir: false,
+            },
+            DocTreeRow {
+                rel: PathBuf::from("spec.md"),
+                name: "spec.md".into(),
+                is_dir: false,
+            },
+        ];
+        let text = format_spec_copy_text(&head, &rows);
+        assert_eq!(
+            text,
+            "# Spec: Forge Studio v5\n\n- Slug: `studio-v5`\n- Spec 文档: `.forge/specs/studio-v5/spec.md`\n- 相关文件:\n  - `.forge/specs/studio-v5/design/ui-design.md`"
+        );
+    }
 }

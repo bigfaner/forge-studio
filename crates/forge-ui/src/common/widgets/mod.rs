@@ -33,7 +33,10 @@ pub use agent_picker::{
     build_agent_picker_state, selected_agent_index, sync_agent_picker_selection,
 };
 pub use alert::{danger_alert, warning_alert};
-pub use bug_row::{BugPredecessorView, BugRowAction, BugRowView, bug_row};
+pub use bug_row::{
+    BugCopyInput, BugPredecessorView, BugRowAction, BugRowView, bug_row, format_bug_card_copy_text,
+    format_bug_copy_text, format_bug_row_copy_text,
+};
 pub use capability_dialogs::{
     DeleteDialogSpec, DeleteGroupFailure, DeleteTargetGroup, DeleteTargetItem, DialogCallback,
     delete_target_row, open_delete_cascade_dialog, open_unsaved_guard_dialog,
@@ -44,7 +47,7 @@ pub use capability_shell::{
     capability_header_actions, capability_left_pane, capability_list_container,
     capability_split_shell, scroll_card_into_view,
 };
-pub use clipboard::copy_button;
+pub use clipboard::{copy_button, copy_button_with_tooltip};
 pub use crumbs_bar::crumbs_bar;
 pub use description::{FrontmatterEntry, frontmatter_table, markdown_block, split_frontmatter};
 pub use detail::{DetailAction, agent_render_block, detail_head, entry_toggle};

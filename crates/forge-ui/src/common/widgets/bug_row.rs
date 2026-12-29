@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -10,10 +12,111 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 
+use super::clipboard::copy_button_with_tooltip;
 use super::tag::{PillVariant, commit_pill, pill, pill_preset};
 use crate::common::labels::{actor_label, bug_status_pill, short_id, time_label};
 
 pub type BugRowAction = Box<dyn Fn(&mut Window, &mut App) + 'static>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct BugCopyInput<'a> {
+    pub id: &'a str,
+    pub summary: &'a str,
+    pub status: &'a str,
+    pub error_type: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub commit_hash: Option<&'a str>,
+    pub recurrence_of: Option<&'a str>,
+    pub suspected: Option<&'a str>,
+    pub bug_desc: Option<&'a str>,
+    pub trigger_desc: Option<&'a str>,
+    pub expected: Option<&'a str>,
+    pub actual: Option<&'a str>,
+    pub fix_approach: Option<&'a str>,
+    pub unresolved_reason: Option<&'a str>,
+    pub close_reason: Option<&'a str>,
+}
+
+#[must_use]
+pub fn format_bug_row_copy_text(row: &forge_project::BugRow) -> String {
+    format_bug_copy_text(&BugCopyInput {
+        id: &row.id,
+        summary: &row.summary,
+        status: row.bug_status.as_str(),
+        error_type: row.error_type.as_deref(),
+        branch: row.branch.as_deref(),
+        commit_hash: row.commit_hash.as_deref(),
+        recurrence_of: row.recurrence_of.as_deref(),
+        suspected: row.suspected.as_deref(),
+        bug_desc: Some(&row.bug_desc),
+        trigger_desc: Some(&row.trigger_desc),
+        expected: Some(&row.expected),
+        actual: Some(&row.actual),
+        fix_approach: row.fix_approach.as_deref(),
+        unresolved_reason: row.unresolved_reason.as_deref(),
+        close_reason: row.close_reason.as_deref(),
+    })
+}
+
+#[must_use]
+pub fn format_bug_card_copy_text(bug: &forge_dispatch::studio_read::BugCard) -> String {
+    format_bug_copy_text(&BugCopyInput {
+        id: &bug.id,
+        summary: &bug.summary,
+        status: &bug.bug_status,
+        error_type: bug.error_type.as_deref(),
+        branch: bug.branch.as_deref(),
+        commit_hash: bug.commit_hash.as_deref(),
+        recurrence_of: bug.recurrence_of.as_deref(),
+        suspected: bug.suspected.as_deref(),
+        bug_desc: Some(&bug.bug_desc),
+        trigger_desc: Some(&bug.trigger_desc),
+        expected: Some(&bug.expected),
+        actual: Some(&bug.actual),
+        fix_approach: bug.fix_approach.as_deref(),
+        unresolved_reason: bug.unresolved_reason.as_deref(),
+        close_reason: bug.close_reason.as_deref(),
+    })
+}
+
+#[must_use]
+pub fn format_bug_copy_text(input: &BugCopyInput<'_>) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# Bug: {}\n", input.summary.trim());
+    let _ = writeln!(out, "- ID: `{}`", input.id.trim());
+    let _ = writeln!(out, "- 状态: {}", bug_status_pill(input.status).label);
+    push_opt_meta(&mut out, "错误类型", input.error_type, false);
+    push_opt_meta(&mut out, "分支", input.branch, true);
+    push_opt_meta(&mut out, "提交", input.commit_hash, true);
+    push_opt_meta(&mut out, "复发自", input.recurrence_of, true);
+    push_opt_meta(&mut out, "疑似位置", input.suspected, true);
+    push_opt_section(&mut out, "缺陷描述", input.bug_desc);
+    push_opt_section(&mut out, "触发 / 复现", input.trigger_desc);
+    push_opt_section(&mut out, "期望行为", input.expected);
+    push_opt_section(&mut out, "实际行为", input.actual);
+    push_opt_section(&mut out, "修复方案", input.fix_approach);
+    push_opt_section(&mut out, "未解决原因", input.unresolved_reason);
+    push_opt_section(&mut out, "关闭原因", input.close_reason);
+    out.trim_end().to_owned()
+}
+
+fn push_opt_meta(out: &mut String, label: &str, value: Option<&str>, code: bool) {
+    let Some(val) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return;
+    };
+    if code {
+        let _ = writeln!(out, "- {label}: `{val}`");
+    } else {
+        let _ = writeln!(out, "- {label}: {val}");
+    }
+}
+
+fn push_opt_section(out: &mut String, heading: &str, value: Option<&str>) {
+    let Some(val) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let _ = writeln!(out, "\n## {heading}\n{val}");
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct BugPredecessorView<'a> {
@@ -38,6 +141,7 @@ pub struct BugRowView<'a> {
     pub created_at: &'a str,
     pub reporter: &'a str,
     pub predecessor: Option<BugPredecessorView<'a>>,
+    pub copy_text: Option<String>,
     pub last: bool,
     pub on_click: Option<BugRowAction>,
     pub on_predecessor_click: Option<BugRowAction>,
@@ -63,6 +167,10 @@ impl std::fmt::Debug for BugRowView<'_> {
 #[must_use]
 pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
     let theme = cx.theme().clone();
+    let copy_payload = view
+        .copy_text
+        .clone()
+        .unwrap_or_else(|| fallback_bug_copy_text(&view));
     let BugRowView {
         row_id,
         project_key,
@@ -78,6 +186,7 @@ pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
         created_at,
         reporter,
         predecessor,
+        copy_text: _,
         last,
         on_click,
         on_predecessor_click,
@@ -127,6 +236,7 @@ pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
                 .text_ellipsis()
                 .child(summary.to_owned()),
         )
+        .child(bug_copy_slot(&row_id, copy_payload))
         .children(predecessor.map(|pred| recurrence_badge(&row_id, pred, on_predecessor_click)));
 
     let second_line = meta_line(
@@ -160,6 +270,41 @@ pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
     );
 
     row.child(left).child(trailing).into_any_element()
+}
+
+fn fallback_bug_copy_text(view: &BugRowView<'_>) -> String {
+    format_bug_copy_text(&BugCopyInput {
+        id: view.id,
+        summary: view.summary,
+        status: view.status,
+        error_type: view.error_type,
+        branch: view.branch,
+        commit_hash: view.commit_hash,
+        recurrence_of: view.predecessor.map(|p| p.id),
+        suspected: None,
+        bug_desc: None,
+        trigger_desc: None,
+        expected: None,
+        actual: None,
+        fix_approach: None,
+        unresolved_reason: None,
+        close_reason: None,
+    })
+}
+
+fn bug_copy_slot(row_id: &SharedString, copy_payload: String) -> AnyElement {
+    div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "{row_id}-copy-slot"
+        ))))
+        .flex_shrink_0()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(copy_button_with_tooltip(
+            SharedString::from(format!("{row_id}-copy")),
+            copy_payload,
+            "复制 Bug 信息",
+        ))
+        .into_any_element()
 }
 
 fn recurrence_badge(
@@ -472,6 +617,7 @@ mod tests {
                         branch: Some("main"),
                         summary: Some("前序同源状态缺陷"),
                     }),
+                    copy_text: None,
                     last: false,
                     on_click: Some(Box::new(move |_, _| {
                         row.set(row.get() + 1);

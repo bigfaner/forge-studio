@@ -20,15 +20,17 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::searchable_list::{
+    SearchableListDelegate, SearchableListItem, SearchableVec,
+};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Axis, Bounds, ClickEvent, Context, DragMoveEvent, ElementId,
     Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
@@ -257,10 +259,26 @@ fn action_plan(item: &DecisionItem) -> Vec<DecisionAction> {
 }
 
 /// 滚动锚点的画布子项序号：KPI 恒在第 0 位，其后是待裁决区。
-/// Worktree 表单候选项：名称与分支两字段共用，值即显示文本。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorktreeOptionItem {
     name: String,
+    is_custom: bool,
+}
+
+impl WorktreeOptionItem {
+    fn candidate(name: String) -> Self {
+        Self {
+            name,
+            is_custom: false,
+        }
+    }
+
+    fn custom(name: String) -> Self {
+        Self {
+            name,
+            is_custom: true,
+        }
+    }
 }
 
 impl SearchableListItem for WorktreeOptionItem {
@@ -268,6 +286,27 @@ impl SearchableListItem for WorktreeOptionItem {
 
     fn title(&self) -> SharedString {
         SharedString::from(self.name.clone())
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !self.is_custom {
+            return div().child(self.name.clone()).into_any_element();
+        }
+        h_flex()
+            .id("wt-create-name-custom")
+            .test_support()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(format!("使用新名称「{}」", self.name))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("回车采用"),
+            )
+            .into_any_element()
     }
 
     fn value(&self) -> &String {
@@ -280,10 +319,67 @@ impl SearchableListItem for WorktreeOptionItem {
     }
 }
 
+struct WorktreeNameDelegate {
+    candidates: Vec<WorktreeOptionItem>,
+    filtered: Vec<WorktreeOptionItem>,
+}
+
+impl WorktreeNameDelegate {
+    fn new(names: &[String]) -> Self {
+        let candidates = worktree_option_items(names);
+        Self {
+            filtered: candidates.clone(),
+            candidates,
+        }
+    }
+
+    fn apply_filter(&mut self, query: &str) {
+        let trimmed = query.trim();
+        self.filtered = self
+            .candidates
+            .iter()
+            .filter(|item| item.matches(trimmed))
+            .cloned()
+            .collect();
+        if !trimmed.is_empty() && !self.candidates.iter().any(|item| item.name == trimmed) {
+            self.filtered
+                .push(WorktreeOptionItem::custom(trimmed.to_owned()));
+        }
+    }
+}
+
+impl SearchableListDelegate for WorktreeNameDelegate {
+    type Item = WorktreeOptionItem;
+
+    fn items_count(&self, _: usize) -> usize {
+        self.filtered.len()
+    }
+
+    fn item(&self, ix: IndexPath) -> Option<&Self::Item> {
+        self.filtered.get(ix.row)
+    }
+
+    fn position<V>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SearchableListItem<Value = V>,
+        V: PartialEq,
+    {
+        self.filtered
+            .iter()
+            .position(|item| item.value() == value)
+            .map(|row| IndexPath::default().row(row))
+    }
+
+    fn perform_search(&mut self, query: &str, _: &mut Window, _: &mut App) -> Task<()> {
+        self.apply_filter(query);
+        Task::ready(())
+    }
+}
+
 fn worktree_option_items(names: &[String]) -> Vec<WorktreeOptionItem> {
     names
         .iter()
-        .map(|name| WorktreeOptionItem { name: name.clone() })
+        .map(|name| WorktreeOptionItem::candidate(name.clone()))
         .collect()
 }
 
@@ -1040,9 +1136,7 @@ impl OverviewPage {
         };
         let name_state = cx.new(|cx| {
             ComboboxState::new(
-                SearchableVec::new(worktree_option_items(&candidates(
-                    CompletionRole::CreateName,
-                ))),
+                WorktreeNameDelegate::new(&candidates(CompletionRole::CreateName)),
                 Vec::new(),
                 window,
                 cx,
@@ -1129,14 +1223,14 @@ impl OverviewPage {
         });
     }
     fn worktree_name_combobox(
-        name_state: &Entity<ComboboxState<SearchableVec<WorktreeOptionItem>>>,
+        name_state: &Entity<ComboboxState<WorktreeNameDelegate>>,
     ) -> impl IntoElement {
         div().id("wt-create-name").test_support().child(
             Combobox::new(name_state)
                 .w_full()
                 .menu_width(px(400.))
                 .placeholder("选择候选，或输入新名称")
-                .search_placeholder("搜索候选，或直接输入新名称")
+                .search_placeholder("搜索候选，或输入新名称后回车采用")
                 .cleanable(true)
                 .empty(|_, cx| {
                     div()
@@ -1144,7 +1238,7 @@ impl OverviewPage {
                         .test_support()
                         .text_size(px(12.))
                         .text_color(cx.theme().muted_foreground)
-                        .child("无匹配候选：直接点「创建」采用输入的名称")
+                        .child("暂无候选：输入新名称后按回车采用")
                 }),
         )
     }
@@ -2752,17 +2846,10 @@ fn bug_row(
     let bug_id_click = bug.id.clone();
     let page_click = page.clone();
     let on_click = Box::new(move |window: &mut Window, cx: &mut App| {
-        page_click
-            .update(cx, |page, cx| {
-                page.handle_event(
-                    &OverviewEvent::OpenBug {
-                        bug_id: bug_id_click.clone(),
-                    },
-                    window,
-                    cx,
-                );
-            })
-            .ok();
+        let event = OverviewEvent::OpenBug {
+            bug_id: bug_id_click.clone(),
+        };
+        let _ = page_click.update(cx, |page, cx| page.handle_event(&event, window, cx));
     });
 
     let on_predecessor_click = bug
@@ -2846,6 +2933,7 @@ fn bug_row(
             created_at: &bug.created_at,
             reporter: &bug.reporter,
             predecessor,
+            copy_text: Some(bug.copy_text.clone()),
             last,
             on_click: Some(on_click),
             on_predecessor_click,
@@ -4069,5 +4157,40 @@ mod tests {
             ]
         );
         let _ = window;
+    }
+
+    #[test]
+    fn worktree_name_delegate_synthesizes_custom_item_for_non_exact_query() {
+        use super::{
+            IndexPath, SearchableListDelegate as _, WorktreeNameDelegate, WorktreeOptionItem,
+        };
+
+        let mut delegate =
+            WorktreeNameDelegate::new(&["agy-install".to_owned(), "main".to_owned()]);
+
+        delegate.apply_filter("abc");
+        assert_eq!(delegate.items_count(0), 1);
+        assert_eq!(
+            delegate.item(IndexPath::default().row(0)),
+            Some(&WorktreeOptionItem::custom("abc".to_owned()))
+        );
+
+        delegate.apply_filter("agy-install");
+        assert_eq!(delegate.items_count(0), 1);
+        assert_eq!(
+            delegate.item(IndexPath::default().row(0)),
+            Some(&WorktreeOptionItem::candidate("agy-install".to_owned()))
+        );
+
+        delegate.apply_filter("agy");
+        assert_eq!(delegate.items_count(0), 2);
+        assert_eq!(
+            delegate.item(IndexPath::default().row(0)),
+            Some(&WorktreeOptionItem::candidate("agy-install".to_owned()))
+        );
+        assert_eq!(
+            delegate.item(IndexPath::default().row(1)),
+            Some(&WorktreeOptionItem::custom("agy".to_owned()))
+        );
     }
 }

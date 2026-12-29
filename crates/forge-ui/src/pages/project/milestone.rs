@@ -19,7 +19,7 @@ use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
     history_entries, objective_key, objective_status_of, objective_variant,
 };
-use crate::common::widgets::{self as widgets, PillVariant, history_card, pill};
+use crate::common::widgets::{self as widgets, history_card, pill};
 use crate::common::wire::{
     AnchorMap, MilestoneNode, TreeRailModel, TreeRailState, TreeRowKey, edge_classes,
     node_card_colors, wire_layer,
@@ -442,6 +442,79 @@ impl MilestonePage {
         }
     }
 
+    fn toggle_roadmap_ac_met(
+        &mut self,
+        roadmap_slug: String,
+        ac_id: String,
+        next_met: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let faces = Arc::clone(&self.faces);
+        let project_key = self.project_key.clone();
+        let page = cx.entity().downgrade();
+        let label =
+            crate::common::labels::ac_status_label(if next_met { "met" } else { "unmet" }).label;
+        let task = cx.background_spawn(async move {
+            faces.set_roadmap_ac_met(&project_key, &roadmap_slug, &ac_id, next_met)
+        });
+        window
+            .spawn(cx, async move |cx| {
+                let result = task.await;
+                let _ = page.update_in(cx, |page: &mut MilestonePage, window, cx| match result {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(format!("已更新产品 AC 状态 → {label}")),
+                            cx,
+                        );
+                        cx.emit(ShellStatus::Pending);
+                        page.reload(cx);
+                    }
+                    Err(failure) => window.push_notification(
+                        Notification::error(format!("更新产品 AC 状态失败：{failure}")),
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    fn toggle_milestone_ac_met(
+        &mut self,
+        ac_id: String,
+        next_met: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let faces = Arc::clone(&self.faces);
+        let milestone_id = self.state.milestone_id.clone();
+        let page = cx.entity().downgrade();
+        let label =
+            crate::common::labels::ac_status_label(if next_met { "met" } else { "unmet" }).label;
+        let task = cx.background_spawn(async move {
+            faces.set_milestone_ac_met(&milestone_id, &ac_id, next_met)
+        });
+        window
+            .spawn(cx, async move |cx| {
+                let result = task.await;
+                let _ = page.update_in(cx, |page: &mut MilestonePage, window, cx| match result {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(format!("已更新模块 AC 状态 → {label}")),
+                            cx,
+                        );
+                        cx.emit(ShellStatus::Pending);
+                        page.reload(cx);
+                    }
+                    Err(failure) => window.push_notification(
+                        Notification::error(format!("更新模块 AC 状态失败：{failure}")),
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
     fn head_card(&self, page: &WeakEntity<Self>, theme: &Theme, cx: &App) -> AnyElement {
         let Some(bundle) = self.state.data.as_ref() else {
             return div().into_any_element();
@@ -534,7 +607,7 @@ impl MilestonePage {
             .into_any_element()
     }
 
-    fn roadmap_ac_card(&self, cx: &App) -> AnyElement {
+    fn roadmap_ac_card(&self, page: &WeakEntity<Self>, cx: &App) -> AnyElement {
         let Some(bundle) = self.state.data.as_ref() else {
             return div().into_any_element();
         };
@@ -551,6 +624,7 @@ impl MilestonePage {
             .map(|(ix, ac)| {
                 roadmap_ac_row(
                     cx,
+                    page,
                     ac,
                     ix + 1,
                     &head.roadmap_slug,
@@ -692,9 +766,6 @@ impl MilestonePage {
                 (rgb(border).into(), rgb(background).into())
             });
         let page_hover = page.clone();
-        let ac_label =
-            crate::common::labels::ac_status_label(if module.met { "met" } else { "unmet" });
-        let status = (ac_label.label, ac_label.variant);
         v_flex()
             .id(named(format!("ms-node-{anchor}")))
             .test_support()
@@ -748,8 +819,7 @@ impl MilestonePage {
                             .text_ellipsis()
                             .child(format!("M{seq}-AC{}", ix + 1)),
                     )
-                    .child(pill(cx, PillVariant::Gray, module.address.clone()))
-                    .child(pill(cx, status.1, status.0)),
+                    .child(Self::module_ac_status_pill(cx, page, ix, module)),
             )
             .child(
                 div()
@@ -759,6 +829,32 @@ impl MilestonePage {
                     .text_color(theme.secondary_foreground)
                     .child(module.text.clone()),
             )
+            .into_any_element()
+    }
+
+    fn module_ac_status_pill(
+        cx: &App,
+        page: &WeakEntity<Self>,
+        ix: usize,
+        module: &MilestoneModuleAc,
+    ) -> AnyElement {
+        let ac_label =
+            crate::common::labels::ac_status_label(if module.met { "met" } else { "unmet" });
+        let page = page.clone();
+        let ac_id = module.id.clone();
+        let next_met = !module.met;
+        div()
+            .id(named(format!("ms-module-status-{ix}")))
+            .test_support()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let _ = page.update(cx, |page: &mut MilestonePage, cx| {
+                    page.toggle_milestone_ac_met(ac_id.clone(), next_met, window, cx);
+                });
+            })
+            .child(pill(cx, ac_label.variant, ac_label.label))
             .into_any_element()
     }
 
@@ -1035,6 +1131,7 @@ impl MilestonePage {
 
 fn roadmap_ac_row(
     cx: &App,
+    page: &WeakEntity<MilestonePage>,
     ac: &AcNode,
     index: usize,
     roadmap_slug: &str,
@@ -1044,12 +1141,35 @@ fn roadmap_ac_row(
     let theme = cx.theme();
     let ac_label = crate::common::labels::ac_status_label(if ac.met { "met" } else { "unmet" });
     let (word, variant) = (ac_label.label, ac_label.variant);
-    let dialog = Rc::new(product_ac_detail_dialog(
-        index,
-        ac,
-        roadmap_slug,
-        &[milestone_title.to_owned()],
-    ));
+    let mut dialog_data =
+        product_ac_detail_dialog(index, ac, roadmap_slug, &[milestone_title.to_owned()]);
+    let dialog_page = page.clone();
+    let dialog_slug = roadmap_slug.to_owned();
+    let dialog_ac_id = ac.id.clone();
+    let dialog_next_met = !ac.met;
+    let dialog_next_label =
+        crate::common::labels::ac_status_label(if dialog_next_met { "met" } else { "unmet" }).label;
+    dialog_data.action = Some(crate::common::dialogs::DetailAction {
+        id: "ms-rm-ac-toggle",
+        label: format!("标记为{dialog_next_label}").into(),
+        on_click: Rc::new(move |_, window, cx| {
+            window.close_dialog(cx);
+            let _ = dialog_page.update(cx, |page: &mut MilestonePage, cx| {
+                page.toggle_roadmap_ac_met(
+                    dialog_slug.clone(),
+                    dialog_ac_id.clone(),
+                    dialog_next_met,
+                    window,
+                    cx,
+                );
+            });
+        }),
+    });
+    let dialog = Rc::new(dialog_data);
+    let row_page = page.clone();
+    let row_slug = roadmap_slug.to_owned();
+    let row_ac_id = ac.id.clone();
+    let row_next_met = !ac.met;
     h_flex()
         .id(named(format!("ms-rm-row-{index}")))
         .test_support()
@@ -1092,7 +1212,26 @@ fn roadmap_ac_row(
                         .child(ac.text.clone()),
                 ),
         )
-        .child(pill(cx, variant, word))
+        .child(
+            div()
+                .id(named(format!("ms-rm-status-{index}")))
+                .test_support()
+                .flex_shrink_0()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    let _ = row_page.update(cx, |page: &mut MilestonePage, cx| {
+                        page.toggle_roadmap_ac_met(
+                            row_slug.clone(),
+                            row_ac_id.clone(),
+                            row_next_met,
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .child(pill(cx, variant, word)),
+        )
         .into_any_element()
 }
 
@@ -1203,6 +1342,7 @@ fn bug_row(
             created_at: &bug.created_at,
             reporter: &bug.reporter,
             predecessor,
+            copy_text: Some(widgets::format_bug_card_copy_text(bug)),
             last,
             on_click: Some(on_click),
             on_predecessor_click,
@@ -1389,7 +1529,7 @@ impl Render for MilestonePage {
         let frame = self.hl_frame();
         let loading = self.state.data.is_none();
         let head_card = self.head_card(&page, &theme, cx);
-        let rm_card = self.roadmap_ac_card(cx);
+        let rm_card = self.roadmap_ac_card(&page, cx);
         let link_card = self.link_card(&page, &theme, &frame, cx);
         let bug_card = self.bug_card(cx, &page);
         let history = self

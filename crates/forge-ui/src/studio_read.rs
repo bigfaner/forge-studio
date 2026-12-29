@@ -123,6 +123,7 @@ pub struct BugTopRow {
     pub branch: Option<String>,
     pub commit_hash: Option<String>,
     pub created_at: String,
+    pub copy_text: String,
 }
 
 impl From<&BugRow> for BugTopRow {
@@ -138,6 +139,7 @@ impl From<&BugRow> for BugTopRow {
             branch: row.branch.clone(),
             commit_hash: row.commit_hash.clone(),
             created_at: row.created_at.clone(),
+            copy_text: crate::common::widgets::format_bug_row_copy_text(row),
         }
     }
 }
@@ -466,6 +468,8 @@ pub struct StudioDecisionFaces {
     roadmap_transition: Option<RoadmapStatusWrite>,
     /// 里程碑流转写缝（任意边，UI 面）：里程碑页状态 pill 弹窗确认落点。
     milestone_transition: Option<MilestoneStatusWrite>,
+    roadmap_ac_met: Option<RoadmapAcMetWrite>,
+    milestone_ac_met: Option<MilestoneAcMetWrite>,
     task_transition: Option<TaskStatusWrite>,
     bug_resolve: Option<BugResolveWrite>,
 }
@@ -474,6 +478,9 @@ type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Syn
 type SpecNoteWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type FixWrite = Arc<dyn Fn(&str, &str, &str) -> Result<String, WriteFailure> + Send + Sync>;
 type TaskWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type RoadmapAcMetWrite =
+    Arc<dyn Fn(&str, &str, &str, bool) -> Result<(), WriteFailure> + Send + Sync>;
+type MilestoneAcMetWrite = Arc<dyn Fn(&str, &str, bool) -> Result<(), WriteFailure> + Send + Sync>;
 type TaskStatusWrite =
     Arc<dyn Fn(&str, &str, TaskStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type BugResolveWrite =
@@ -1011,6 +1018,32 @@ pub fn decision_faces_at(
                     milestone_transition_write(&specs, clock.as_ref(), milestone_id, to, note)
                 })
             };
+            let roadmap_ac_met: RoadmapAcMetWrite = {
+                let specs = SpecService::from_shared(Arc::clone(&conn));
+                let clock = Arc::clone(&clock);
+                Arc::new(move |project_key, slug, ac_id, met| {
+                    specs
+                        .set_roadmap_ac_met(project_key, slug, ac_id, met, clock.now())
+                        .map(|_| ())
+                        .map_err(|error| WriteFailure {
+                            code: error.code.as_str().to_owned(),
+                            detail: error.to_string(),
+                        })
+                })
+            };
+            let milestone_ac_met: MilestoneAcMetWrite = {
+                let specs = SpecService::from_shared(Arc::clone(&conn));
+                let clock = Arc::clone(&clock);
+                Arc::new(move |milestone_id, ac_id, met| {
+                    specs
+                        .set_milestone_ac_met(milestone_id, ac_id, met, clock.now())
+                        .map(|_| ())
+                        .map_err(|error| WriteFailure {
+                            code: error.code.as_str().to_owned(),
+                            detail: error.to_string(),
+                        })
+                })
+            };
             let task_transition: TaskStatusWrite = {
                 let write = Arc::clone(&transition_and_resolve);
                 Arc::new(move |project_key, task_id, to_status, note| {
@@ -1053,6 +1086,8 @@ pub fn decision_faces_at(
                 transition: Some(transition),
                 roadmap_transition: Some(roadmap_transition),
                 milestone_transition: Some(milestone_transition),
+                roadmap_ac_met: Some(roadmap_ac_met),
+                milestone_ac_met: Some(milestone_ac_met),
                 task_transition: Some(task_transition),
                 bug_resolve: Some(bug_resolve),
             }
@@ -1228,6 +1263,8 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
         transition: None,
         roadmap_transition: None,
         milestone_transition: None,
+        roadmap_ac_met: None,
+        milestone_ac_met: None,
         task_transition: None,
         bug_resolve: None,
     }
@@ -1325,6 +1362,31 @@ impl StudioDecisionFaces {
             return Err(service_missing());
         };
         write(milestone_id, to, note)
+    }
+
+    pub fn set_roadmap_ac_met(
+        &self,
+        project_key: &str,
+        roadmap_slug: &str,
+        ac_id: &str,
+        met: bool,
+    ) -> Result<(), WriteFailure> {
+        let Some(write) = self.roadmap_ac_met.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, roadmap_slug, ac_id, met)
+    }
+
+    pub fn set_milestone_ac_met(
+        &self,
+        milestone_id: &str,
+        ac_id: &str,
+        met: bool,
+    ) -> Result<(), WriteFailure> {
+        let Some(write) = self.milestone_ac_met.as_ref() else {
+            return Err(service_missing());
+        };
+        write(milestone_id, ac_id, met)
     }
 
     pub fn transition_task_status(
@@ -1929,6 +1991,8 @@ mod tests {
                 roadmap_transition_write(&write_specs, clock.as_ref(), project_key, slug, to, note)
             })),
             milestone_transition: None,
+            roadmap_ac_met: None,
+            milestone_ac_met: None,
             task_transition: None,
             bug_resolve: None,
         };

@@ -8,7 +8,7 @@ pub fn copy_button(id: impl Into<ElementId>, text: String) -> impl IntoElement {
 }
 
 #[must_use]
-pub(super) fn copy_button_with_tooltip(
+pub fn copy_button_with_tooltip(
     id: impl Into<ElementId>,
     text: String,
     tooltip: impl Into<SharedString>,
