@@ -59,7 +59,7 @@ use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
-    decision_faces, spec_dir_root_in, stderr_diag_sink, studio_forge_root,
+    decision_faces, stderr_diag_sink, studio_forge_root,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, dot_color, head_surface};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -206,7 +206,6 @@ impl SpecDetailPage {
         };
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
-        let forge_root = self.forge_root.clone();
         let project_key = self.project_key.clone();
         let task = cx.background_spawn(async move {
             let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
@@ -223,7 +222,7 @@ impl SpecDetailPage {
                 }
                 Err(_) => HashMap::new(),
             };
-            let spec_dir = spec_dir_root_in(&forge_root, &project_key).join(&slug);
+            let spec_dir = spec_dir_with_reader(&reader, &project_key).join(&slug);
             let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
                 Ok(rows) => (rows, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
@@ -267,10 +266,10 @@ impl SpecDetailPage {
             return;
         };
         let page = cx.entity().downgrade();
-        let forge_root = self.forge_root.clone();
+        let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         let task = cx.background_spawn(async move {
-            let spec_dir = spec_dir_root_in(&forge_root, &project_key).join(&slug);
+            let spec_dir = spec_dir_with_reader(&reader, &project_key).join(&slug);
             match doc_tree_rows(&spec_dir) {
                 Ok(rows) => (rows, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
@@ -288,7 +287,21 @@ impl SpecDetailPage {
         })
         .detach();
     }
+}
 
+fn spec_dir_with_reader(reader: &SharedReader, project_key: &str) -> PathBuf {
+    reader
+        .project_paths(&forge_dispatch::studio_read::ProjectInput {
+            project_key: project_key.to_owned(),
+        })
+        .ok()
+        .flatten()
+        .map_or_else(PathBuf::new, |paths| {
+            PathBuf::from(paths.forge_dir).join("specs")
+        })
+}
+
+impl SpecDetailPage {
     #[must_use]
     pub fn spec(&self) -> Option<&SpecDetailCard> {
         self.spec.as_ref()

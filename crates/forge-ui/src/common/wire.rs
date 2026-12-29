@@ -15,7 +15,6 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree};
@@ -1213,13 +1212,14 @@ fn tree_row_content(
     );
     content.into_any_element()
 }
-/// 状态点：绿 / 琥珀 / 灰实心点，运行中转圈。
 fn status_dot(status: TreeStatus) -> AnyElement {
     match status {
         TreeStatus::Running => div()
             .size(px(7.))
+            .rounded_full()
             .flex_shrink_0()
-            .child(Spinner::new().color(dot_color(DOT_GREEN)).small())
+            .border_2()
+            .border_color(dot_color(DOT_GREEN))
             .into_any_element(),
         TreeStatus::Completed => plain_dot(dot_color(DOT_GREEN)),
         TreeStatus::Waiting => plain_dot(dot_color(DOT_AMBER)),
