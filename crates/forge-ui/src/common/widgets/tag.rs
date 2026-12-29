@@ -1,6 +1,6 @@
 use crate::common::commit_cache::CommitMetaCache;
 use crate::common::labels::time_label;
-use crate::{soft_accent, soft_red};
+use crate::{soft_accent, soft_amber, soft_green, soft_red};
 use forge_project::CommitSummary;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -52,8 +52,14 @@ impl TagPreset {
         let tag = match self {
             Self::Secondary => Tag::secondary(),
             Self::SecondaryOutline => Tag::secondary().outline(),
-            Self::Success => Tag::success(),
-            Self::Warning => Tag::warning(),
+            Self::Success => {
+                let green = soft_green();
+                Tag::custom(green.bg, green.text, green.border)
+            }
+            Self::Warning => {
+                let amber = soft_amber();
+                Tag::custom(amber.bg, amber.text, amber.border)
+            }
             Self::Danger => {
                 let red = soft_red();
                 Tag::custom(red.bg, red.text, red.border)

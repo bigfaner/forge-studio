@@ -124,38 +124,23 @@ fn seed_badge_inset_fixture() {
     }
 }
 
-/// 徽标锚点绘制圆的右缘：徽标容器是零宽锚点，绘制圆自锚点右缘溢出 4px/位
-/// （与 scenarios/shell.rs badge_painted_right 同式；本场景不折叠，只取展开态）。
-fn badge_painted_right(anchor_left: gpui_kit::Pixels, digits: f32) -> gpui_kit::Pixels {
-    anchor_left + px(4. * digits)
-}
-
-fn badge_digits(pending: u64) -> f32 {
-    #[expect(clippy::cast_precision_loss, reason = "位数 ≤3，f32 精度足够")]
-    let digits = if pending > 99 {
-        3
-    } else {
-        pending.to_string().len()
-    } as f32;
-    digits
-}
-
-/// 概览菜单行内的徽标快照：`nav-badge` 在 4 个入口同名，按路径含 nav-5 筛选
-/// （与 scenarios/shell.rs badge_in_overview_row 同式）。
-fn badge_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
+/// 概览菜单行内真实绘制的计数 chip：`nav-badge-chip` 在 4 个入口同名，按路径含 nav-5 筛选。
+fn chip_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
     window
-        .find_all(ElementId::from("nav-badge"))
+        .find_all(ElementId::from("nav-badge-chip"))
         .into_iter()
-        .find(|badge| badge.path().iter().any(|id| id.to_string().contains("nav-5")))
+        .find(|chip| chip.path().iter().any(|id| id.to_string().contains("nav-5")))
 }
 
-/// 徽标内边距：展开菜单行内徽标 bounds 完整落在行 bounds 内，
-/// 且绘制右缘距行右缘 ≥ NAV_BADGE_ROW_INSET（行内边距 p_2 − 补位回落 2px）。
+/// chip 内边距：展开菜单行内真实绘制的计数 chip 完整落在行 bounds 内，
+/// 且右缘距行右缘 ≥ NAV_BADGE_ROW_INSET（行内边距 p_2 = 8）。
 fn badge_inset_scenario() -> Scenario {
     scenario(
         "sidebar-badge-inset",
         vec![
-            Step::Act {
+            click("侧栏展开", id("toggle-nav")),
+            settle_sidebar_width("展开宽度动画收敛"),
+            Step::ExpectState(expect_nav(false)),            Step::Act {
                 describe: "预置单枚待裁决夹具（经内核写径，批内幂等）",
                 action: Box::new(|_, _, _| seed_badge_inset_fixture()),
             },
@@ -165,40 +150,36 @@ fn badge_inset_scenario() -> Scenario {
                 describe: "壳计数收敛（待裁决非零）",
                 until: Box::new(|studio, _, _| studio.counts().pending > 0),
             },
-            Step::ExpectState(Box::new(|studio, window, _| {
-                let pending = studio.counts().pending;
+            Step::ExpectState(Box::new(|_, window, _| {
                 // 行 id 是 NamedChild(nav-5, "0") 形态（gpui-kit SidebarMenuItem 注册）。
                 let row = window
                     .find(ElementId::from((ElementId::from("nav-5"), "0")))
                     .bounds();
-                let badge = badge_in_overview_row(window)
-                    .expect("概览菜单行内应有徽标")
+                let chip = chip_in_overview_row(window)
+                    .expect("概览菜单行内应有计数 chip")
                     .bounds();
                 assert!(
-                    badge.left() >= row.left() - px(1.)
-                        && badge.right() <= row.right() + px(1.)
-                        && badge.top() >= row.top() - px(1.)
-                        && badge.bottom() <= row.bottom() + px(1.),
-                    "徽标 bounds 应完整落在菜单行 bounds 内：badge {badge:?} row {row:?}"
+                    chip.left() >= row.left() - px(1.)
+                        && chip.right() <= row.right() + px(1.)
+                        && chip.top() >= row.top() - px(1.)
+                        && chip.bottom() <= row.bottom() + px(1.),
+                    "chip bounds 应完整落在菜单行 bounds 内：chip {chip:?} row {row:?}"
                 );
-                let painted_right = badge_painted_right(badge.left(), badge_digits(pending));
                 assert!(
-                    painted_right <= row.right() + px(1.),
-                    "徽标绘制圆（自锚点溢出 4px/位）应完整落在菜单行内：painted {painted_right:?} row right {:?}",
+                    chip.right() <= row.right() - px(NAV_BADGE_ROW_INSET) + px(1.),
+                    "chip 右缘应距行右缘 ≥ NAV_BADGE_ROW_INSET({NAV_BADGE_ROW_INSET}px)：chip right {:?} row right {:?}",
+                    chip.right(),
                     row.right()
                 );
                 assert!(
-                    badge.right() <= row.right() - px(NAV_BADGE_ROW_INSET) + px(1.),
-                    "徽标 bounds 右缘应距行右缘 ≥ NAV_BADGE_ROW_INSET({NAV_BADGE_ROW_INSET}px)：badge right {:?} row right {:?}",
-                    badge.right(),
-                    row.right()
+                    chip.size.width >= px(14.) && chip.size.height >= px(10.),
+                    "chip 应有可见尺寸（min_w 14）：{chip:?}"
                 );
             })),
             Step::Snapshot("sidebar-badge-inset"),
         ],
     )
 }
-
 pub(super) fn scenarios() -> Vec<Scenario> {
     let toggle = scenario(
         "sidebar-collapse-expand",

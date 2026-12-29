@@ -14,7 +14,7 @@ use forge_spec::specs::{
 use forge_spec::machines::SpecStatus;
 use forge_ui::pages::{NavTarget, PageId, SpecView};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
+use gpui_kit::{ElementId, Size, Window, point, px};
 
 use crate::harness::{self, Anchor, Scenario, Step, id};
 use super::support::{
@@ -305,46 +305,39 @@ fn seed_three_digit_badge_fixture() {
     seed_pending_specs("walk-badge-3d", "三位数徽标走查规格", 100);
 }
 
-/// 徽标锚点绘制圆的右缘：徽标容器是零宽锚点，绘制圆自锚点右缘溢出 4px/位。
-fn badge_painted_right(anchor_left: Pixels, digits: f32) -> Pixels {
-    anchor_left + px(4. * digits)
+/// 概览菜单行内真实绘制的计数 chip：`nav-badge-chip` 在 4 个入口同名，按路径含 nav-5 筛选。
+fn chip_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
+    window
+        .find_all(ElementId::from("nav-badge-chip"))
+        .into_iter()
+        .find(|chip| chip.path().iter().any(|id| id.to_string().contains("nav-5")))
 }
 
-fn badge_digits(pending: u64) -> f32 {
-    #[expect(clippy::cast_precision_loss, reason = "位数 ≤3，f32 精度足够")]
-    let digits = if pending > 99 {
+/// chip 文案位数：>99 显示 `99+`（3 位）。
+fn chip_label_len(pending: u64) -> usize {
+    if pending > 99 {
         3
     } else {
         pending.to_string().len()
-    } as f32;
-    digits
+    }
 }
 
-/// 概览菜单行内的徽标快照：`nav-badge` 在 4 个入口同名，按路径含 nav-5 筛选。
-fn badge_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
-    window
-        .find_all(ElementId::from("nav-badge"))
-        .into_iter()
-        .find(|badge| badge.path().iter().any(|id| id.to_string().contains("nav-5")))
-}
-
-/// 两位/三位数待裁决徽标：展开态 suffix 容器含于菜单行右缘、宽度含位数补位
-/// padding；折叠态绘制圆超出钮缘 2px 且仍在 48px 图标栏内、不被裁切。
-/// `digits` 为预期绘制位数（三位数经 Badge `max(99)` 绘制 `99+`）。
+/// 两位/三位数待裁决计数 chip：展开态 chip 在布局流内完整落在菜单行内、右缘距行右缘
+/// ≥ NAV_BADGE_ROW_INSET；折叠态 chip 容器右缘在 36px 钮缘内 2px 且仍在 48px 图标栏内。
 fn badge_scenario_with(
     name: &'static str,
     seed_describe: &'static str,
     seed: fn(),
     min_pending: u64,
-    digits: f32,
 ) -> Scenario {
-    let slot_width = px(4. * digits - 2.);
     Scenario {
         ignored: false,
         name,
         size: WALKTHROUGH_SIZE,
         steps: vec![
-            Step::Act {
+            click("侧栏展开", id("toggle-nav")),
+            settle_sidebar_width("展开宽度动画收敛"),
+            Step::ExpectState(expect_nav(false)),            Step::Act {
                 describe: seed_describe,
                 action: Box::new(move |_, _, _| seed()),
             },
@@ -361,59 +354,53 @@ fn badge_scenario_with(
                 let row = window
                     .find(ElementId::from((ElementId::from("nav-5"), "0")))
                     .bounds();
-                let badge = badge_in_overview_row(window)
-                    .expect("概览行内应有徽标")
+                let chip = chip_in_overview_row(window)
+                    .expect("概览行内应有计数 chip")
                     .bounds();
-                let painted_right = badge_painted_right(badge.left(), badge_digits(pending));
                 assert!(
-                    painted_right <= row.right() + px(0.5),
-                    "展开态徽标绘制右缘应含于菜单行右缘（不被裁切）：painted {painted_right:?} row {:?}",
-                    row.right()
+                    chip.left() >= row.left() - px(0.5)
+                        && chip.right() <= row.right() + px(0.5)
+                        && chip.top() >= row.top() - px(0.5)
+                        && chip.bottom() <= row.bottom() + px(0.5),
+                    "展开态 chip 应完整落在菜单行内：chip {chip:?} row {row:?}"
                 );
                 assert!(
-                    badge.left() >= row.left() - px(0.5),
-                    "展开态徽标应起于菜单行内：badge {badge:?} row {row:?}"
+                    chip.right() <= row.right() - px(forge_ui::shell::NAV_BADGE_ROW_INSET) + px(1.),
+                    "展开态 chip 右缘应距行右缘 ≥ NAV_BADGE_ROW_INSET：chip right {:?} row right {:?}",
+                    chip.right(),
+                    row.right()
+                );
+                #[expect(clippy::cast_precision_loss, reason = "位数 ≤3，f32 精度足够")]
+                let digits = chip_label_len(pending) as f32;
+                assert!(
+                    chip.size.width >= px(4. * digits) && chip.size.width <= px(40.),
+                    "chip 宽应随位数增长且不超 40：{digits} 位实测 {:?}",
+                    chip.size.width
                 );
             })),
             Step::Snapshot(name),
-            Step::ExpectState(Box::new(move |_, window, _| {
-                // 宽度 = 位数补位右内边距；裁切布局无补位即回落 0 而红。
-                let width = badge_in_overview_row(window)
-                    .expect("概览行内应有徽标")
-                    .bounds()
-                    .size
-                    .width;
-                assert!(
-                    width >= slot_width - px(1.) && width <= slot_width + px(1.),
-                    "展开态徽标容器宽应为 {digits} 位数补位 {slot_width:?}（4px/位 × {digits} − 2px），实际 {width:?}"
-                );
-            })),
             click("侧栏收起", id("toggle-nav")),
             settle_sidebar_width("折叠宽度收敛"),
-            Step::ExpectState(Box::new(|studio, window, _| {
-                let pending = studio.counts().pending;
-                let digits = badge_digits(pending);
+            Step::ExpectState(Box::new(|_, window, _| {
                 let btn = window.find(ElementId::from("nav-btn-project")).bounds();
-                let anchors = window.find_all(ElementId::from("nav-badge-rail"));
-                let anchor = anchors
+                let chip = window
+                    .find_all(ElementId::from("nav-badge-rail"))
                     .into_iter()
-                    // 锚点是零尺寸元素，center.y = origin.y：与钮行顶对齐比较。
-                    .find(|badge| (badge.bounds().origin.y - btn.origin.y).abs() <= px(2.))
-                    .expect("项目钮同行应有一枚折叠徽标锚点")
+                    .find(|rail| (rail.bounds().origin.y - btn.origin.y).abs() <= px(2.))
+                    .expect("项目钮同行应有一枚折叠态计数 chip 容器")
                     .bounds();
-                let painted_right = badge_painted_right(anchor.left(), digits);
                 assert!(
-                    (painted_right - (btn.right() + px(2.))).abs() <= px(1.),
-                    "折叠态徽标绘制右缘应超出 36px 钮缘 2px：painted {painted_right:?} btn right {:?}",
+                    chip.right() <= btn.right() - px(2.) + px(1.),
+                    "折叠态 chip 右缘应在 36px 钮缘内 2px：chip {chip:?} btn right {:?}",
                     btn.right()
                 );
                 assert!(
-                    painted_right <= px(forge_ui::shell::SIDEBAR_COLLAPSED_WIDTH),
-                    "折叠态徽标绘制右缘不得超出 48px 图标栏（不被裁切）：{painted_right:?}"
+                    chip.left() >= btn.left() - px(0.5),
+                    "折叠态 chip 不得越出钮左缘：chip {chip:?} btn {btn:?}"
                 );
                 assert!(
-                    painted_right - px(20.) >= px(0.),
-                    "折叠态徽标绘制左缘（三位圆宽 ≤20px）不得出窗：{painted_right:?}"
+                    chip.right() <= px(forge_ui::shell::SIDEBAR_COLLAPSED_WIDTH),
+                    "折叠态 chip 不得超出 48px 图标栏（不被裁切）：{chip:?}"
                 );
             })),
             Step::Snapshot(Box::leak(format!("{name}-collapsed").into_boxed_str())),
@@ -427,21 +414,18 @@ fn badge_scenario() -> Scenario {
         "预置 10 条待裁决夹具（经内核写径，批内幂等）",
         seed_two_digit_badge_fixture,
         10,
-        2.,
     )
 }
 
-/// 三位数徽标场景：≥100 枚待裁决经 Badge `max(99)` 绘制 `99+`，完整露出不被裁切。
+/// 三位数计数场景：≥100 枚待裁决 chip 显示 `99+`，完整露出不被裁切。
 fn badge_three_digit_scenario() -> Scenario {
     badge_scenario_with(
         "shell-badge-three-digits",
         "预置 100 条待裁决夹具（经内核写径，批内幂等）",
         seed_three_digit_badge_fixture,
         100,
-        3.,
     )
 }
-
 /// 图标栏行（区块清单行 1）：徽标计数 = 夹具两项目待裁决求和（聚合读面），
 /// 与项目切换弹层行同源同值；折叠态 48（nav-btn 36×36）。
 fn rail_scenario() -> Scenario {

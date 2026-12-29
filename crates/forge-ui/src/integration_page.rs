@@ -1221,7 +1221,7 @@ impl IntegrationDelegate {
                     .overflow_hidden()
                     .text_size(px(11.))
                     .text_color(if reason.is_some() {
-                        cx.theme().danger
+                        cx.theme().danger_foreground
                     } else {
                         muted
                     })

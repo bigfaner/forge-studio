@@ -48,6 +48,7 @@ const BUG_SLUG: &str = "sd-cd-bug";
 const BUG_AC: &str = "提交 pill Bug 卡走查判据";
 const BUG_TASK: &str = "cd-b-a";
 const BUG_COMMIT: &str = "fedcba9876543210fedcba9876543210fedcba98";
+const BUG_BRANCH: &str = "walk-pill";
 
 const NONE_SLUG: &str = "sd-cd-none";
 const NONE_AC: &str = "无提交哈希走查判据";
@@ -249,6 +250,8 @@ fn build_bug_pill_fixture() {
     let bug_id = bugs
         .record_bug(
             &RecordBugInput {
+                branch: Some(BUG_BRANCH.to_owned()),
+                commit_hash: Some(BUG_COMMIT.to_owned()),
                 project_key: PROJECT_KEY.to_owned(),
                 summary: "提交 pill 走查缺陷".to_owned(),
                 bug_desc: "走查夹具缺陷".to_owned(),
@@ -486,6 +489,10 @@ fn bug_card_pill_scenario() -> Scenario {
                 page_text(window).contains(&BUG_COMMIT[..8]),
                 "bug 卡 pill 文本应为完整哈希前 8 位"
             );
+            assert!(
+                visible_snapshot_bounds(window, &format!("tag-⑂ {BUG_BRANCH}")).is_some(),
+                "登记现场分支应以带 ⑂ 的 chip 展示：{BUG_BRANCH}"
+            );
         })),
         Step::Act {
             describe: "点击 bug 卡提交 pill（快照 bounds 定心真实点击）",
@@ -609,6 +616,19 @@ fn temp_commit_repo(files: &[(&str, &str)], message: &str, allow_empty: bool) ->
     (root, hash)
 }
 
+/// 两提交仓：首提交三行，次提交改中间一行（新侧：上下文 / 新增 / 上下文）。
+fn temp_repo_modified_file() -> (PathBuf, String) {
+    let (root, _) = temp_commit_repo(
+        &[("sample.txt", "第一行\n第二行\n第三行\n")],
+        "首提交",
+        false,
+    );
+    std::fs::write(root.join("sample.txt"), "第一行\n第二行改\n第三行\n").expect("改写走查文件");
+    run_git_in(&root, &["add", "."]);
+    run_git_in(&root, &["commit", "-m", "修改中间行"]);
+    let hash = rev_parse_head(&root);
+    (root, hash)
+}
 fn rev_parse_head(root: &Path) -> String {
     let output = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -1632,6 +1652,104 @@ fn dialog_truncation_scenario() -> Scenario {
     }
 }
 
+/// 场景 9：改动行底色与上下文行底色肉眼可辨——新侧新增行与上下文行同栏取色，
+/// RGB 欧氏距离 ≥ 16（改动行底 = theme.success 12% 叠底）。
+fn dialog_diff_contrast_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-diff-contrast",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_repo_modified_file();
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-contrast";
+    Scenario {
+        name: "commit-dialog-diff-contrast",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造修改行 Diff 夹具", &[], || {
+                build_dialog_fixture(slug, "cd-c-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                settle_commit_loaded(),
+                click_collapse_button(0, "点击组件原生 collapse-file 展开"),
+                Step::Settle {
+                    describe: "展开收敛（新侧新增行在场）",
+                    until: Box::new(|_, window, _| {
+                        source_rows(window).iter().any(|text| text == "第二行改")
+                    }),
+                },
+                Step::Act {
+                    describe: "改动行底色取色：新增行 vs 上下文行",
+                    action: Box::new(|_, window, _| expect_diff_contrast(window)),
+                },
+                Step::Snapshot("commit-dialog-diff-contrast"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 新侧同一栏内：新增行（文本「第二行改」）与上下文行（文本「第一行」）行尾右侧空白处取底色，
+/// RGB 欧氏距离 ≥ 16 才肉眼可辨。
+#[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "像素坐标按渲染比例折算（恒正），截断只影响采样点不影响判据")]
+fn expect_diff_contrast(window: &mut Window) {
+    let sources = gpui_kit::base::test_support::try_find_all(
+        window,
+        &[],
+        &ElementId::from("source"),
+    )
+    .unwrap_or_default();
+    let Some(added) = sources
+        .iter()
+        .find(|entry| entry.value() == Some("第二行改"))
+        .map(gpui_kit::test::ElementSnapshot::bounds)
+    else {
+        panic!("展开后应有新增行「第二行改」：{sources:?}");
+    };
+    let Some(context) = sources
+        .iter()
+        .find(|entry| {
+            entry.value() == Some("第一行")
+                && (entry.bounds().origin.x - added.origin.x).abs() <= px(1.)
+        })
+        .map(gpui_kit::test::ElementSnapshot::bounds)
+    else {
+        panic!("新侧应有上下文行「第一行」：{sources:?}");
+    };
+    assert!(
+        (added.origin.x - context.origin.x).abs() <= px(1.),
+        "取样的两行应在同一栏：added={added:?} context={context:?}"
+    );
+    let image = window.render_to_image().expect("Diff 取色渲染失败");
+    let scale = image.width() as f32 / window.viewport_size().width.as_f32();
+    let sample = |bounds: Bounds<Pixels>| -> [u8; 3] {
+        let x = (((bounds.origin.x + bounds.size.width).as_f32() + 10.) * scale) as u32;
+        let y = ((bounds.origin.y + bounds.size.height / 2.).as_f32() * scale) as u32;
+        let pixel = image.get_pixel(x.min(image.width() - 1), y.min(image.height() - 1)).0;
+        [pixel[0], pixel[1], pixel[2]]
+    };
+    let added_bg = sample(added);
+    let context_bg = sample(context);
+    let squared = (0..3)
+        .map(|channel| {
+            let delta = i32::from(added_bg[channel]) - i32::from(context_bg[channel]);
+            delta * delta
+        })
+        .sum::<i32>();
+    assert!(
+        squared >= 16 * 16,
+        "新增行底色应与上下文行肉眼可辨（RGB 距离 ≥ 16）：added {added_bg:?} context {context_bg:?} 距离平方 {squared}"
+    );
+}
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         evidence_pill_scenario(),
@@ -1643,6 +1761,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         dialog_empty_scenario(),
         dialog_fold_scenario(),
         dialog_binary_scenario(),
+        dialog_diff_contrast_scenario(),
         dialog_truncation_scenario(),
         dialog_not_found_scenario(),
         dialog_read_failed_scenario(),
