@@ -458,6 +458,36 @@ pub fn roadmap_transition_dialog(
 }
 
 #[must_use]
+pub fn ac_transition_dialog(
+    title: &str,
+    ac_text: &str,
+    current_met: bool,
+    on_confirm: TransitionConfirmAction,
+) -> TransitionDialogData {
+    let from = ac_status_label(if current_met { "met" } else { "unmet" });
+    let to = ac_status_label(if current_met { "unmet" } else { "met" });
+    TransitionDialogData {
+        title: SharedString::from(title.to_owned()),
+        status_variant: from.variant,
+        status_label: from.label.into(),
+        checks: Vec::new(),
+        docs: Vec::new(),
+        edges: vec![TransitionEdge {
+            id: SharedString::from("ac-tr-toggle"),
+            from_label: from.label.into(),
+            from_variant: from.variant,
+            to_label: to.label.into(),
+            to_variant: to.variant,
+            verdict: TransitionEdgeVerdict::Switchable,
+            description: SharedString::from(ac_text.to_owned()),
+            blocked_reason: None,
+        }],
+        on_confirm: Some(on_confirm),
+        on_docs: None,
+    }
+}
+
+#[must_use]
 pub fn spec_transition_dialog(
     slug: &str,
     status: SpecStatus,

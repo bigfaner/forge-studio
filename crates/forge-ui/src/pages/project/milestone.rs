@@ -24,7 +24,9 @@ use crate::common::wire::{
     AnchorMap, MilestoneNode, TreeRailModel, TreeRailState, TreeRowKey, edge_classes,
     node_card_colors, wire_layer,
 };
-use crate::pages::project::dialog_data::{milestone_transition_dialog, product_ac_detail_dialog};
+use crate::pages::project::dialog_data::{
+    ac_transition_dialog, milestone_transition_dialog, product_ac_detail_dialog,
+};
 use crate::pages::project::milestone_data::{MilestoneBundle, module_ac_node, spec_node};
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
@@ -52,6 +54,12 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
     Window, div, px, rgb,
 };
+
+#[derive(Clone)]
+enum AcToggleTarget {
+    Roadmap { slug: String, ac_id: String },
+    Milestone { ac_id: String },
+}
 
 /// 每帧高亮上下文：`common::highlight` 输出 + 锚点实测几何。
 struct HlFrame {
@@ -470,6 +478,40 @@ impl MilestonePage {
         }
     }
 
+    fn open_ac_transition_dialog(
+        page: WeakEntity<Self>,
+        title: &str,
+        ac_text: &str,
+        current_met: bool,
+        target: AcToggleTarget,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let data = ac_transition_dialog(
+            title,
+            ac_text,
+            current_met,
+            Rc::new(move |_, _, window, cx| {
+                window.close_dialog(cx);
+                let next_met = !current_met;
+                let target = target.clone();
+                let _ = page.update(cx, |page: &mut MilestonePage, cx| match target {
+                    AcToggleTarget::Roadmap { slug, ac_id } => {
+                        page.toggle_roadmap_ac_met(slug, ac_id, next_met, window, cx);
+                    }
+                    AcToggleTarget::Milestone { ac_id } => {
+                        page.toggle_milestone_ac_met(ac_id, next_met, window, cx);
+                    }
+                });
+            }),
+        );
+        let state = TransitionDialogState::new(data, window, cx);
+        state.update(cx, |state, cx| state.select(0, cx));
+        window.open_dialog(cx, move |_, window, cx| {
+            transition_dialog(&state, window, cx)
+        });
+    }
+
     fn toggle_roadmap_ac_met(
         &mut self,
         roadmap_slug: String,
@@ -870,7 +912,9 @@ impl MilestonePage {
             crate::common::labels::ac_status_label(if module.met { "met" } else { "unmet" });
         let page = page.clone();
         let ac_id = module.id.clone();
-        let next_met = !module.met;
+        let ac_text = module.text.clone();
+        let current_met = module.met;
+        let ordinal = ix + 1;
         div()
             .id(named(format!("ms-module-status-{ix}")))
             .test_support()
@@ -878,9 +922,17 @@ impl MilestonePage {
             .cursor_pointer()
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                let _ = page.update(cx, |page: &mut MilestonePage, cx| {
-                    page.toggle_milestone_ac_met(ac_id.clone(), next_met, window, cx);
-                });
+                Self::open_ac_transition_dialog(
+                    page.clone(),
+                    &format!("状态流转 · 模块 AC #{ordinal}"),
+                    &ac_text,
+                    current_met,
+                    AcToggleTarget::Milestone {
+                        ac_id: ac_id.clone(),
+                    },
+                    window,
+                    cx,
+                );
             })
             .child(pill(cx, ac_label.variant, ac_label.label))
             .into_any_element()
@@ -1168,33 +1220,40 @@ fn roadmap_ac_row(
     let (word, variant) = (ac_label.label, ac_label.variant);
     let mut dialog_data =
         product_ac_detail_dialog(index, ac, roadmap_slug, &[milestone_title.to_owned()]);
-    let dialog_page = page.clone();
-    let dialog_slug = roadmap_slug.to_owned();
-    let dialog_ac_id = ac.id.clone();
-    let dialog_next_met = !ac.met;
+    let open_confirm = |close_first: bool| {
+        let page = page.clone();
+        let slug = roadmap_slug.to_owned();
+        let ac_id = ac.id.clone();
+        let ac_text = ac.text.clone();
+        let current_met = ac.met;
+        move |window: &mut Window, cx: &mut App| {
+            if close_first {
+                window.close_dialog(cx);
+            }
+            MilestonePage::open_ac_transition_dialog(
+                page.clone(),
+                &format!("状态流转 · 产品 AC #{index}"),
+                &ac_text,
+                current_met,
+                AcToggleTarget::Roadmap {
+                    slug: slug.clone(),
+                    ac_id: ac_id.clone(),
+                },
+                window,
+                cx,
+            );
+        }
+    };
     let dialog_next_label =
-        crate::common::labels::ac_status_label(if dialog_next_met { "met" } else { "unmet" }).label;
+        crate::common::labels::ac_status_label(if ac.met { "unmet" } else { "met" }).label;
+    let dialog_confirm = open_confirm(true);
     dialog_data.action = Some(crate::common::dialogs::DetailAction {
         id: "ms-rm-ac-toggle",
         label: format!("标记为{dialog_next_label}").into(),
-        on_click: Rc::new(move |_, window, cx| {
-            window.close_dialog(cx);
-            let _ = dialog_page.update(cx, |page: &mut MilestonePage, cx| {
-                page.toggle_roadmap_ac_met(
-                    dialog_slug.clone(),
-                    dialog_ac_id.clone(),
-                    dialog_next_met,
-                    window,
-                    cx,
-                );
-            });
-        }),
+        on_click: Rc::new(move |_, window, cx| dialog_confirm(window, cx)),
     });
     let dialog = Rc::new(dialog_data);
-    let row_page = page.clone();
-    let row_slug = roadmap_slug.to_owned();
-    let row_ac_id = ac.id.clone();
-    let row_next_met = !ac.met;
+    let row_confirm = open_confirm(false);
     h_flex()
         .id(named(format!("ms-rm-row-{index}")))
         .test_support()
@@ -1245,15 +1304,7 @@ fn roadmap_ac_row(
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    let _ = row_page.update(cx, |page: &mut MilestonePage, cx| {
-                        page.toggle_roadmap_ac_met(
-                            row_slug.clone(),
-                            row_ac_id.clone(),
-                            row_next_met,
-                            window,
-                            cx,
-                        );
-                    });
+                    row_confirm(window, cx);
                 })
                 .child(pill(cx, variant, word)),
         )
