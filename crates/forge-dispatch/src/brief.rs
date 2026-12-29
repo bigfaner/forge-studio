@@ -474,7 +474,7 @@ pub fn compose_triage_prompt(input: &TriagePromptInput) -> String {
         );
         lines.push(failure.to_owned());
         lines.push("决策契约重申：只允许封闭四动作枚举 add-fix / wait-external / escalate / split-remainder，输出唯一一行 JSON；".to_owned());
-        lines.push("add-fix / split-remainder 必带 acceptanceCriteria（非空验收判据字符串数组——缺省/空数组/空白条目即无效）。".to_owned());
+        lines.push("add-fix / split-remainder 必带 acceptance_criteria（非空验收判据字符串数组——缺省/空数组/空白条目即无效）。".to_owned());
         lines.push("</last-failure>".to_owned());
         lines.push(String::new());
     }
@@ -504,26 +504,26 @@ fn record_line(record: &TriageRecordLine) -> String {
 const DECISION_RULES: [&str; 22] = [
     "决策规则（四选一，封闭枚举，无第五种）：",
     r#"1. "add-fix" —— 阻塞可由一个修复任务解决（依赖安装、脚本修正、配置修补、测试修复等）。提供："#,
-    "   title（修复任务标题）、taskDesc（可选，修复说明）、",
-    "   acceptanceCriteria（必填非空，验收判据字符串数组——缺省/空数组/空白条目即无效决策，建卡门拒绝）、",
-    "   note（可选，一句话修复内容摘要——给用户看）。",
-    r#"2. "wait-external" —— 阻塞原因在其它任务源（另一个 feature/proposal 的工作需先落地，此刻建修复任务无意义）。提供：externalSlug（外部任务源 slug）。"#,
-    r#"3. "escalate" —— 上浮主会话处置（任务自身矛盾或无法自动处置、自判高危不盲试）。可选载荷四节（建议携带——上浮必须带专业且充分的建议，不是裸转交；各文本节 ≤ 2000 字符，证据指针 ≤ 8 条且指针化引用）：classification（问题归类）、disposition（建议处置与理由）、delegateTarget（建议委派目标描述）、evidencePointers（证据指针数组，不搬运全文）。"#,
-    r#"4. "split-remainder" —— 剩余范围是结构性独立范围（已完成部分应保留、不应重跑整个任务）。提供：title（继任任务标题）、taskDesc（可选，剩余范围说明）、acceptanceCriteria（必填非空）、note（可选）。"#,
+    "   title（修复任务标题）、brief（必填，修复说明）、",
+    "   acceptance_criteria（必填非空，验收判据字符串数组——缺省/空数组/空白条目即无效决策，建卡门拒绝）、",
+    "   expert（可选，专家覆盖）、tiers（可选，交付档位覆盖）。",
+    r#"2. "wait-external" —— 阻塞原因在其它任务源（另一个容器的工作需先落地，此刻建修复任务无意义）。提供：external_container（外部容器 slug）。"#,
+    r#"3. "escalate" —— 上浮主会话处置（任务自身矛盾或无法自动处置、自判高危不盲试）。提供：escalation_note（必填，包含问题归类、建议处置与理由、建议委派目标、证据指针——bug_id 或路径，不搬运全文）。"#,
+    r#"4. "split-remainder" —— 剩余范围是结构性独立范围（已完成部分应保留、不应重跑整个任务）。提供：title（继任任务标题）、brief（必填，剩余范围说明）、acceptance_criteria（必填非空）、expert（可选）、tiers（可选）。"#,
     "   分界指引：窄因可解整个源任务（修好即可继续原范围）→ 选 add-fix（源任务恢复后续跑）；",
     "   剩余是结构性独立范围（已完成部分有价值且不应重做）→ 选 split-remainder。",
     "",
     "防盲试条款：你自判为可形式化形态（状态机无不变式、并发竞态/时序、修复只堵单点必复发类）时主动 escalate，",
     "不要用 add-fix 盲试——盲试的单点修复是家族复发链的成因本身。",
     "",
-    "输出契约（严格）：分析结束后，输出唯一一行 JSON（不带代码围栏、其后不得有任何文字）：",
-    r#"{"action":"add-fix","title":"...","taskDesc":"...","acceptanceCriteria":["判据 1","判据 2"],"note":"..."}"#,
-    r#"{"action":"wait-external","externalSlug":"..."}"#,
-    r#"{"action":"escalate"}"#,
-    r#"{"action":"escalate","classification":"...","disposition":"...","delegateTarget":"...","evidencePointers":["<bug-id 或 路径>"]}"#,
-    r#"{"action":"split-remainder","title":"...","taskDesc":"...","acceptanceCriteria":["判据 1","判据 2"],"note":"..."}"#,
+    "输出契约（严格）：分析结束后，输出唯一一行 JSON（不带代码围栏、其后不得有任何文字），字段名与 submit_triage 的 decision 对齐：",
+    r#"{"action":"add-fix","title":"...","brief":"...","acceptance_criteria":["判据 1","判据 2"]}"#,
+    r#"{"action":"wait-external","external_container":"..."}"#,
+    r#"{"action":"escalate","escalation_note":"问题归类：...；建议处置：...；建议委派：...；证据指针：..."}"#,
+    r#"{"action":"split-remainder","title":"...","brief":"...","acceptance_criteria":["判据 1","判据 2"]}"#,
     "",
-    "注意：bug 台账尚未交付，本提示词不携带复发链信号；如需缺陷背景，请在报告正文说明并交由主会话排查。",
+    "缺陷台账：可使用只读工具 list_bugs / get_bug 排查同族复发链与历史缺陷背景，在报告正文给出 bug_id 指针。",
+    "提示：你只做分析与决策输出，不直接调用 submit_triage；由主会话汇总你的报告与 JSON 后提交。",
 ];
 
 /// `no_claimable_tasks` 回执的内联收尾指引三步（交叉评审 → 返工重跑 → 复盘与收尾）。

@@ -727,7 +727,7 @@ fn validate_decision(decision: &RawTriageDecision) -> Result<TriageAction, Dispa
                     .any(|criterion| criterion.trim().is_empty())
             {
                 return Err(DispatchError::TriageDecisionInvalid(
-                    "acceptanceCriteria 必填且须为无空白条目的非空数组".to_owned(),
+                    "acceptance_criteria 必填且须为无空白条目的非空数组".to_owned(),
                 ));
             }
         }

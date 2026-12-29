@@ -302,7 +302,10 @@ fn triage_prompt_carries_context_reason_pool_records_chain_and_output_contract()
         "决策规则（四选一，封闭枚举，无第五种）：",
         "\"wait-external\"",
         "输出契约（严格）",
-        "{\"action\":\"escalate\"}",
+        "\"acceptance_criteria\"",
+        "\"external_container\"",
+        "\"escalation_note\"",
+        "list_bugs / get_bug",
     ] {
         assert!(
             prompt.contains(section),
@@ -311,11 +314,11 @@ fn triage_prompt_carries_context_reason_pool_records_chain_and_output_contract()
     }
     assert!(
         !prompt.contains("<signals>") && !prompt.contains("<ledger-tools>"),
-        "bug 台账未交付，复发链信号与台账指引留空：{prompt}"
+        "复发链信号节仍留空：{prompt}"
     );
     assert!(
         !prompt.contains("getBug") && !prompt.contains("listBugs"),
-        "台账工具指引不渲染：{prompt}"
+        "不应残留旧驼峰台账工具名：{prompt}"
     );
 }
 
