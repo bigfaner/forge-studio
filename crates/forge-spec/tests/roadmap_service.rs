@@ -489,9 +489,8 @@ fn get_and_list_roadmaps() {
     assert_eq!(other, Vec::new());
 }
 
-#[test]
-fn query_roadmap_achievement_derives_per_milestone() {
-    let h = Harness::new();
+#[cfg(test)]
+fn seed_roadmap_achievement_fixture(h: &Harness) {
     let repos = h.repos();
     repos
         .roadmaps
@@ -526,7 +525,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
         ("sp-2", "spec-b", "ms-1", SpecStatus::Completed),
         ("sp-3", "spec-c", "ms-2", SpecStatus::InProgress),
     ] {
-        seed_spec(&h, id, slug, ms);
+        seed_spec(h, id, slug, ms);
         seed_spec_status(&h.conn, id, status, TS).expect("spec status");
     }
     // roadmap 侧挂 AC（与种子 roadmap 行同步写 ac_json，含生成 id 与 ac-1）。
@@ -552,6 +551,12 @@ fn query_roadmap_achievement_derives_per_milestone() {
             ],
         )
         .expect("roadmap ac_json");
+}
+
+#[test]
+fn query_roadmap_achievement_derives_per_milestone() {
+    let h = Harness::new();
+    seed_roadmap_achievement_fixture(&h);
 
     let dto = h
         .service()
@@ -587,7 +592,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
     assert!(dto.per_milestone.iter().all(|m| m.all_completed));
 
     // 零里程碑 roadmap：completed = false（milestones.length > 0 门）。
-    repos
+    h.repos()
         .roadmaps
         .insert_seed("rm-2", KEY, "empty", "空路线图", TS)
         .expect("seed empty roadmap");
