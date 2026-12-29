@@ -252,7 +252,7 @@ fn has_unsatisfied_prerequisite(conn: &Connection, task_id: &str) -> Result<bool
             SELECT 1 FROM task_edges e \
             LEFT JOIN task_tasks p ON p.id = e.prerequisite_id \
             WHERE e.task_id = ?1 \
-              AND (p.id IS NULL OR p.task_status NOT IN ('completed', 'skipped'))\
+              AND (p.id IS NULL OR p.task_status NOT IN ('completed', 'skipped', 'rejected'))\
         )",
         params![task_id],
         |row| row.get(0),
@@ -1747,5 +1747,46 @@ mod tests {
         )
         .expect("triage_branch");
         assert_eq!(branch, None);
+    }
+
+    #[test]
+    fn blocked_source_with_rejected_fix_card_is_triage_candidate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = open_test_db(&dir.path().join("forge.db"));
+        let clock = TestClock(
+            DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+                .expect("t0")
+                .with_timezone(&Utc),
+        );
+        let slug = "rejected-fix";
+        let mut conn = shared.lock().expect("lock");
+        let source = add_test_task(&conn, &clock, slug, "源卡", None, false);
+        let fix = add_test_task(&conn, &clock, slug, "修复卡", Some(&source.local_id), true);
+        conn.execute(
+            "UPDATE task_tasks SET task_status = 'rejected' WHERE id = ?1",
+            params![fix.task_id],
+        )
+        .expect("reject fix card");
+
+        assert!(!has_live_successor(&conn, &source.task_id).expect("no live successor"));
+        assert!(
+            !has_unsatisfied_prerequisite(&conn, &source.task_id)
+                .expect("rejected prereq satisfied")
+        );
+        let branch = triage_branch(
+            &mut conn,
+            &clock,
+            &ClaimStepInput {
+                project_key: "proj",
+                slug,
+                session_id: "claude-code:s1",
+            },
+        )
+        .expect("triage_branch");
+        let Some(ClaimReceipt::TriageRequired(receipt)) = branch else {
+            panic!("被拒绝的修复卡不应挡住处置候选：{branch:?}");
+        };
+        assert_eq!(receipt.task_id, source.task_id);
+        assert_eq!(receipt.slug, slug);
     }
 }
