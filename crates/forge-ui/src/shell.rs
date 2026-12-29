@@ -2149,9 +2149,15 @@ impl Studio {
         } else {
             Button::new("toggle-nav")
                 .ghost()
-                .small()
-                .icon(Icon::new(NavIcon::Collapse))
-                .label("收起")
+                .w_full()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(Icon::new(NavIcon::Collapse).size(px(15.)))
+                        .child("收起"),
+                )
                 .on_click(cx.listener(|studio, _, _, _| studio.nav_collapsed = true))
         };
         let groups = grouped_pages();

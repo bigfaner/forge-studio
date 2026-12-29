@@ -71,8 +71,8 @@ use gpui_kit::{
 };
 
 const COLUMN_LABELS: [&str; 4] = ["Roadmap", "Milestone", "Spec", "Task"];
-const COLUMN_MIN_WIDTH: f32 = 190.;
-const COLUMN_GAP: f32 = 28.;
+const COLUMN_MIN_WIDTH: f32 = 176.;
+const COLUMN_GAP: f32 = 20.;
 const BOARD_MIN_WIDTH: f32 = COLUMN_MIN_WIDTH * 4. + COLUMN_GAP * 3.;
 
 type StatusSpec<'a> = Option<(&'a str, StatusRender)>;
@@ -1570,8 +1570,10 @@ impl RoadmapXrayPage {
 
         v_flex()
             .on_children_prepainted(capture)
-            .min_w(px(COLUMN_MIN_WIDTH))
             .flex_1()
+            .w_0()
+            .min_w(px(COLUMN_MIN_WIDTH))
+            .overflow_hidden()
             .gap(px(8.))
             .child(
                 h_flex()
@@ -1656,6 +1658,8 @@ impl RoadmapXrayPage {
                     .child(wire_layer(&graph.edges, &classes, &frame.anchors))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_start()
                             .gap(px(COLUMN_GAP))
                             .child(self.column(app, theme, page, XrayColumn::Roadmap, frame))
