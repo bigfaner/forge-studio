@@ -752,9 +752,12 @@ impl RenderOnce for Dialog {
         let requested_width = entry_of(cx, self.id)
             .and_then(|entry| entry.width)
             .unwrap_or(self.props.width);
-        let width = requested_width
-            .min(self.props.max_width.unwrap_or(self.props.width))
+        let max_width = self
+            .props
+            .max_width
+            .unwrap_or(self.props.width)
             .min((view_size.width - margin * 2.).max(px(0.)));
+        let width = requested_width.min(max_width);
         let x = (view_size.width - width) / 2. + surface_offset.x;
         let max_height = (view_size.height - margin * 2. - layer_offset).max(px(0.));
         let surface_height = entry_of(cx, self.id).and_then(|entry| entry.height);
@@ -1034,6 +1037,7 @@ impl RenderOnce for Dialog {
                                                     dialog_id,
                                                     event.event.position,
                                                     min_width(cx),
+                                                    max_width,
                                                 )
                                                 .is_some()
                                                 {

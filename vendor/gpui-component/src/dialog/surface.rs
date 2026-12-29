@@ -280,6 +280,7 @@ pub(crate) fn move_edge(
     dialog: usize,
     position: Point<Pixels>,
     min_width: Pixels,
+    max_width: Pixels,
 ) -> Option<(Pixels, Point<Pixels>)> {
     let DragKind::Resize(edge) = state_edge(cx, dialog)? else {
         return None;
@@ -291,18 +292,18 @@ pub(crate) fn move_edge(
     let entry = state.entries.get_mut(&dialog)?;
     let origin = gesture_origin(entry, position);
     let dx = position.x - origin.x;
-    let mut width = entry.start_width.unwrap_or_default();
+    let start_width = entry.start_width.unwrap_or_default();
+    let mut width = start_width;
     let mut offset = entry.start_offset;
     match edge {
         HandleEdge::Trailing => width += dx,
         HandleEdge::Leading => width -= dx,
     }
-    width = width.max(min_width);
-    // 表面锚定后水平居中：宽度变化会把左右各推 Δwidth/2，补偿回来
-    // 才能让拖动侧随指针、对边固定。
+    width = width.clamp(min_width, max_width.max(min_width));
+    let actual_dw = width - start_width;
     match edge {
-        HandleEdge::Trailing => offset.x -= dx / 2.,
-        HandleEdge::Leading => offset.x += dx / 2.,
+        HandleEdge::Trailing => offset.x += actual_dw / 2.,
+        HandleEdge::Leading => offset.x -= actual_dw / 2.,
     }
     entry.width = Some(width);
     entry.offset = offset;
