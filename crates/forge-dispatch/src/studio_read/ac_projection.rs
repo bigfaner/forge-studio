@@ -177,7 +177,8 @@ pub(crate) fn latest_settlements(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
+    let mut map: HashMap<String, LatestSettlement> = rows
+        .into_iter()
         .map(
             |(task_id, (seq, result, commit_hash, evidence_json, ac_results_json))| {
                 let (ac_results, ac_evidences) = parse_ac_results(&ac_results_json)?;
@@ -194,7 +195,71 @@ pub(crate) fn latest_settlements(
                 ))
             },
         )
-        .collect()
+        .collect::<Result<_, ReadError>>()?;
+
+    let review_ids: Vec<String> = map
+        .iter()
+        .filter(|(_, s)| s.result == "success" && is_review_settlement(s.evidence_json.as_deref()))
+        .map(|(task_id, _)| task_id.clone())
+        .collect();
+    if !review_ids.is_empty() {
+        for (task_id, (commit_hash, evidence_json)) in latest_worker_deliveries(conn, &review_ids)?
+        {
+            if let Some(latest) = map.get_mut(&task_id) {
+                if latest.commit_hash.as_deref().is_none_or(str::is_empty) {
+                    latest.commit_hash = commit_hash;
+                }
+                if evidence_json.is_some() {
+                    latest.evidence_json = evidence_json;
+                }
+            }
+        }
+    }
+    Ok(map)
+}
+
+fn is_review_settlement(evidence_json: Option<&str>) -> bool {
+    let Some(raw) = evidence_json else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|value| value.get("source")?.as_str().map(|s| s == "review"))
+        .unwrap_or(false)
+}
+
+type WorkerDelivery = (Option<String>, Option<String>);
+
+fn latest_worker_deliveries(
+    conn: &Connection,
+    task_ids: &[String],
+) -> Result<HashMap<String, WorkerDelivery>, ReadError> {
+    let sql = format!(
+        "SELECT s.task_id, s.commit_hash, s.evidence_json
+         FROM task_settlements s
+         JOIN (
+             SELECT task_id, MAX(seq) AS seq
+             FROM task_settlements
+             WHERE task_id IN ({ids})
+               AND result = 'success'
+               AND COALESCE(json_extract(evidence_json, '$.source'), '') != 'review'
+             GROUP BY task_id
+         ) m ON m.task_id = s.task_id AND m.seq = s.seq",
+        ids = sql_placeholders(task_ids.len()),
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement
+        .query_map(params_from_iter(task_ids), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ),
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows.into_iter().collect())
 }
 
 type ParsedAcResults = (Vec<(String, bool)>, Vec<Option<String>>);
@@ -667,5 +732,74 @@ mod tests {
             aggregate(std::slice::from_ref(&task), "判据"),
             AcAggregate::Unmet
         );
+    }
+
+    #[test]
+    fn latest_settlements_merges_worker_commit_and_evidence_under_review_row() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        conn.execute_batch(
+            "CREATE TABLE task_settlements (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                result TEXT NOT NULL,
+                ac_results_json TEXT NOT NULL,
+                commit_hash TEXT,
+                evidence_json TEXT,
+                created_at TEXT NOT NULL
+            );",
+        )
+        .expect("create table");
+        let worker_evidence = evidence(Some("fmt,lint,test"), &["shots/001.png"], None);
+        conn.execute(
+            "INSERT INTO task_settlements VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                "s1",
+                "t1",
+                1,
+                "success",
+                r#"[{"criterion":"判据一","met":true,"evidence":"worker proof"}]"#,
+                "9e09c97f6a91e5d1f3d6ea9bf6999e02c872975b",
+                worker_evidence,
+                "2026-12-28T11:37:49.843Z"
+            ],
+        )
+        .expect("insert worker settlement");
+        conn.execute(
+            "INSERT INTO task_settlements VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                "s2",
+                "t1",
+                2,
+                "success",
+                r#"[{"criterion":"判据一","met":true,"evidence":"review proof"}]"#,
+                Option::<String>::None,
+                r#"{"source":"review","summary":"复核 1 条结论全部达成"}"#,
+                "2026-12-28T12:00:00.000Z"
+            ],
+        )
+        .expect("insert review settlement");
+
+        let settlements = latest_settlements(&conn, &["t1".to_owned()]).expect("query");
+        let latest = settlements.get("t1").expect("t1 settlement");
+        assert_eq!(latest.seq, 2);
+        assert_eq!(
+            latest.commit_hash.as_deref(),
+            Some("9e09c97f6a91e5d1f3d6ea9bf6999e02c872975b")
+        );
+
+        let task = task_with(&["判据一"], "completed", Some(latest.clone()));
+        let refs = ac_refs(&[task], "判据一");
+        assert_eq!(refs.len(), 1);
+        assert_eq!(
+            refs[0].commit.as_deref(),
+            Some("9e09c97f6a91e5d1f3d6ea9bf6999e02c872975b")
+        );
+        assert_eq!(
+            refs[0].gate.as_deref(),
+            Some("compile:1 fmt:1 lint:1 test:1")
+        );
+        assert_eq!(refs[0].artifacts, vec!["shots/001.png".to_owned()]);
+        assert_eq!(refs[0].evidence.as_deref(), Some("review proof"));
     }
 }

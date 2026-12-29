@@ -118,6 +118,17 @@ impl Harness {
 
     fn append_attempt(&self, attempt_id: &str, task_id: &str) {
         let guard = lock(&self.shared);
+        let _ = transition_programmatic(
+            &guard,
+            &clock(),
+            &TransitionInput {
+                project_key: KEY,
+                task_id,
+                to_status: TaskStatus::InProgress,
+                reason: "夹具认领进入执行",
+            },
+            TaskAction::ClaimTask,
+        );
         EventLog::new(&guard, &clock())
             .append(&DispatchAppend {
                 project_key: KEY.to_owned(),
@@ -485,7 +496,7 @@ fn four_rows_each_catch_their_items_with_complete_fields() {
         "提交分支校验回退失败",
     );
 
-    assert_eq!(h.decisions(KEY).len(), 9, "四行合计 2+1+3+3");
+    assert_eq!(h.decisions(KEY).len(), 8, "四行合计 1+1+3+3");
     assert_input_row(&h, "输入未送达任务");
     assert_answer_row(&h, &asked);
     assert_acceptance_row(&h, &awaiting);
@@ -502,8 +513,8 @@ fn assert_input_row(h: &Harness, title: &str) {
     let row = h.row(KEY, PendingKind::InputUndelivered);
     assert_eq!(
         row.len(),
-        2,
-        "未送达尝试两条：手工认领桩 + 超限路径的领取桩"
+        1,
+        "仅仍在 in_progress 的未送达尝试命中；已 blocked 的超限任务不再重复计入"
     );
     let a1 = row
         .iter()

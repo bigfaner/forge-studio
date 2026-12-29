@@ -63,7 +63,8 @@ pub fn list_projects(
     counters: &ProjectCounters<'_>,
 ) -> rusqlite::Result<Vec<ProjectSummary>> {
     let mut statement = conn.prepare(
-        "SELECT p.project_key, p.title, w.ws_path
+        "SELECT p.project_key, p.title,
+                COALESCE(NULLIF(w.ws_path, ''), NULLIF(p.worktree_dir, '')) AS ws_path
          FROM project_projects p
          LEFT JOIN project_workspaces w
            ON w.project_id = p.id AND w.member_role = 'main'
@@ -140,5 +141,27 @@ mod tests {
             })
         );
         assert_eq!(project_paths(&conn, "absent").expect("query absent"), None);
+    }
+
+    #[test]
+    fn list_projects_falls_back_to_worktree_dir_when_workspace_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = open_database(
+            &dir.path().join("project.db"),
+            PROJECT_DOMAIN,
+            &project_migrations(),
+            "2026-01-15",
+        )
+        .expect("open db");
+        conn.execute(
+            "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+             VALUES ('id-1', 'proj-a', 'Project A', '/ws/a/.forge', 0, '/ws/a', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [],
+        )
+        .expect("insert project");
+
+        let rows = list_projects(&conn, &ProjectCounters::default()).expect("list projects");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].workdir.as_deref(), Some("/ws/a"));
     }
 }

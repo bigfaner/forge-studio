@@ -111,6 +111,7 @@ fn input_undelivered(events: &[DispatchEvent], tasks: &TaskIndex) -> Vec<Pending
     let mut rows: Vec<_> = attempts::fold(events)
         .iter()
         .filter(|record| record.terminal_status.is_none() && !record.released)
+        .filter(|record| tasks.status_of(&record.claim.task_id).as_deref() == Some("in_progress"))
         .filter(|record| !worker_signal_received(events, &record.attempt_id))
         .map(|record| PendingDecision {
             kind: PendingKind::InputUndelivered,
