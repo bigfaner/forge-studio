@@ -14,6 +14,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::Arc;
 
@@ -21,6 +22,7 @@ use forge_agents::views::McpRegistered;
 use forge_agents::{AGENTS, Agent, McpFormat, Scope};
 use forge_ui::Studio;
 use forge_ui::mcp_page::McpPage;
+#[cfg(unix)]
 use forge_ui::mcp_page::{McpStatus, card_status, detail_reason};
 use forge_ui::pages::project::tree_source::load_tree_rail;
 use forge_ui::pages::{NavTarget, PageId};
@@ -32,12 +34,14 @@ use gpui_kit::{AppContext as _, ElementId, Entity, TestAppContext, Window, Windo
 const ISOLATION_MARKER: &str = "FORGE_MCP_PAGE_ISOLATED";
 const SERVICE: &str = "forge";
 const CARD: &str = "mcp-card";
+#[cfg(unix)]
 const STALE_PILL: &str = "tag-用户级 · 待更新";
 const REGISTERED_PILL: &str = "tag-用户级 · 已登记";
 const REASON_ROW: &str = "mcp-user-reason";
 const SNIPPET_MISSING: &str = "mcp-snippet-missing";
 const SNIPPET_COPY: &str = "mcp-copy-snippet";
 
+#[cfg(unix)]
 const INNER_TESTS: [&str; 3] = [
     "stale_entry_shows_amber_pill_and_registered_facts",
     "current_entry_shows_registered_without_reason",
@@ -82,6 +86,7 @@ fn seed_entry(file: &Path, command: Option<&str>, forge_home: Option<&str>) {
     .expect("写 MCP 配置夹具");
 }
 
+#[cfg(unix)]
 fn write_executable(path: &Path) {
     std::fs::create_dir_all(path.parent().expect("父目录")).expect("建目录");
     std::fs::write(path, "#!/bin/sh\n").expect("写可执行文件");
@@ -218,6 +223,7 @@ fn in_card(window: WindowHandle<Root>, cx: &mut TestAppContext, id: &'static str
     })
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn stale_entry_shows_amber_pill_and_registered_facts(cx: &mut TestAppContext) {
     if !require_isolated() {
@@ -255,6 +261,7 @@ fn stale_entry_shows_amber_pill_and_registered_facts(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
 fn current_entry_shows_registered_without_reason(cx: &mut TestAppContext) {
     if !require_isolated() {
@@ -337,6 +344,8 @@ fn missing_forge_cli_renders_snippet_hint_instead_of_commands(cx: &mut TestAppCo
     );
 }
 
+/// Windows 无合法假 CLI：文本 forge.exe 过不了 version 身份探针，隔离进程组只在 Unix 跑。
+#[cfg(unix)]
 #[test]
 fn mcp_page_runs_in_isolated_process() {
     let exe = std::env::current_exe().expect("定位测试可执行文件");
@@ -352,6 +361,7 @@ fn mcp_page_runs_in_isolated_process() {
             .env("FORGE_HOME", home.path())
             .env("USERPROFILE", home.path())
             .env("HOME", home.path())
+            .env("CARGO_HOME", home.path())
             .env("PATH", &empty_path)
             .env_remove("FORGE_CLI_PATH")
             .status()
