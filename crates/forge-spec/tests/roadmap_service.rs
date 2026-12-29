@@ -514,6 +514,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
                     id: "ms-ac-1".to_owned(),
                     criterion: "里程碑二判据".to_owned(),
                     address: Some("ac-1".to_owned()),
+                    met: None,
                 }])
                 .expect("ac json")
             ],
@@ -538,11 +539,13 @@ fn query_roadmap_achievement_derives_per_milestone() {
                         id: "ac-1".to_owned(),
                         criterion: "路线图可创建".to_owned(),
                         address: None,
+                        met: None,
                     },
                     AcEntry {
                         id: "ac-2".to_owned(),
                         criterion: "零承载判据".to_owned(),
                         address: None,
+                        met: None,
                     },
                 ])
                 .expect("ac json")

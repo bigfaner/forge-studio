@@ -117,6 +117,50 @@ impl<'a> MilestoneService<'a> {
             .ok_or_else(|| milestone_lost(&milestone.id))
     }
 
+    pub fn set_milestone_ac_met(
+        &self,
+        milestone_id: &str,
+        ac_id: &str,
+        met: bool,
+        now: DateTime<Utc>,
+    ) -> Result<MilestoneRow, SpecError> {
+        let ts = ts_str(now);
+        with_tx(self.conn, |tx| {
+            let repos = Repos::new(tx);
+            let mut milestone = repos
+                .milestones
+                .find_by_id(milestone_id)
+                .map_err(|e| db(&e))?
+                .ok_or_else(|| {
+                    SpecError::new(
+                        SpecErrorCode::MilestoneUnknown,
+                        format!("milestone 缺席：{milestone_id}"),
+                    )
+                })?;
+            let Some(entry) = milestone.ac_json.iter_mut().find(|e| e.id == ac_id) else {
+                return Err(SpecError::new(
+                    SpecErrorCode::AcInvalid,
+                    format!("milestone AC 缺席：{ac_id}"),
+                ));
+            };
+            entry.met = Some(met);
+            let patch = MilestonePatch {
+                title: None,
+                brief: None,
+                ac_json: Some(&milestone.ac_json),
+            };
+            repos
+                .milestones
+                .update_fields(&milestone.id, &patch, &ts)
+                .map_err(|e| db(&e))
+        })?;
+        Repos::new(self.conn)
+            .milestones
+            .find_by_id(milestone_id)
+            .map_err(|e| db(&e))?
+            .ok_or_else(|| milestone_lost(milestone_id))
+    }
+
     pub fn move_milestone(
         &self,
         input: &MoveMilestoneInput,
@@ -264,6 +308,7 @@ fn parse_ac_entries(raw: &[AcEntryInput]) -> Result<Vec<AcEntry>, SpecError> {
                 id,
                 criterion: item.criterion.clone(),
                 address: item.address.clone(),
+                met: None,
             })
         })
         .collect()

@@ -165,6 +165,23 @@ impl SpecService {
         RoadmapService::new(&*self.lock_conn()?).update_roadmap(input, now)
     }
 
+    pub fn set_roadmap_ac_met(
+        &self,
+        project_key: &str,
+        slug: &str,
+        ac_id: &str,
+        met: bool,
+        now: DateTime<Utc>,
+    ) -> Result<RoadmapRow, SpecError> {
+        RoadmapService::new(&*self.lock_conn()?).set_roadmap_ac_met(
+            project_key,
+            slug,
+            ac_id,
+            met,
+            now,
+        )
+    }
+
     pub fn transition_roadmap(
         &self,
         input: &TransitionRoadmapInput,
@@ -207,6 +224,21 @@ impl SpecService {
         now: DateTime<Utc>,
     ) -> Result<MilestoneRow, SpecError> {
         MilestoneService::new(&*self.lock_conn()?).update_milestone(input, now)
+    }
+
+    pub fn set_milestone_ac_met(
+        &self,
+        milestone_id: &str,
+        ac_id: &str,
+        met: bool,
+        now: DateTime<Utc>,
+    ) -> Result<MilestoneRow, SpecError> {
+        MilestoneService::new(&*self.lock_conn()?).set_milestone_ac_met(
+            milestone_id,
+            ac_id,
+            met,
+            now,
+        )
     }
 
     pub fn move_milestone(

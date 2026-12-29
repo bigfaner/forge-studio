@@ -147,6 +147,52 @@ impl<'a> RoadmapService<'a> {
             .ok_or_else(|| roadmap_lost(&roadmap.id))
     }
 
+    pub fn set_roadmap_ac_met(
+        &self,
+        project_key: &str,
+        slug: &str,
+        ac_id: &str,
+        met: bool,
+        now: DateTime<Utc>,
+    ) -> Result<RoadmapRow, SpecError> {
+        let ts = ts_str(now);
+        let roadmap_id = with_tx(self.conn, |tx| {
+            let repos = Repos::new(tx);
+            let mut roadmap = repos
+                .roadmaps
+                .get_by_slug(project_key, slug)
+                .map_err(|e| db(&e))?
+                .ok_or_else(|| {
+                    SpecError::new(
+                        SpecErrorCode::RoadmapUnknown,
+                        format!("roadmap 缺席：{slug}"),
+                    )
+                })?;
+            let Some(entry) = roadmap.ac_json.iter_mut().find(|e| e.id == ac_id) else {
+                return Err(SpecError::new(
+                    SpecErrorCode::AcInvalid,
+                    format!("roadmap AC 缺席：{ac_id}"),
+                ));
+            };
+            entry.met = Some(met);
+            let patch = RoadmapPatch {
+                title: None,
+                brief: None,
+                ac_json: Some(&roadmap.ac_json),
+            };
+            repos
+                .roadmaps
+                .update_fields(&roadmap.id, &patch, &ts)
+                .map_err(|e| db(&e))?;
+            Ok(roadmap.id)
+        })?;
+        Repos::new(self.conn)
+            .roadmaps
+            .find_by_id(&roadmap_id)
+            .map_err(|e| db(&e))?
+            .ok_or_else(|| roadmap_lost(&roadmap_id))
+    }
+
     // 现值读取、边表校验与带旧状态条件的 UPDATE 须同事务，收口共库并发竞窗。
     pub fn transition_roadmap(
         &self,
@@ -346,6 +392,7 @@ fn parse_ac_entries(raw: &[AcEntryInput]) -> Result<Vec<AcEntry>, SpecError> {
                 id,
                 criterion: item.criterion.clone(),
                 address: None,
+                met: None,
             })
         })
         .collect()

@@ -31,7 +31,9 @@ pub fn milestone_view(conn: &Connection, milestone_id: &str) -> Result<Milestone
         .map(|entry| AcNode {
             id: entry.id.clone(),
             text: entry.criterion.clone(),
-            met: ac_projection::objective_met(&states, &spec_slugs(&specs), &entry.criterion),
+            met: entry.met.unwrap_or_else(|| {
+                ac_projection::objective_met(&states, &spec_slugs(&specs), &entry.criterion)
+            }),
         })
         .collect();
     let module_acs: Vec<MilestoneModuleAc> = milestone
@@ -158,14 +160,38 @@ fn spec_ids(specs: &[(String, SpecMeta)]) -> Vec<String> {
     specs.iter().map(|(id, _)| id.clone()).collect()
 }
 
+fn specs_all_delivered(
+    specs: &[(String, SpecMeta)],
+    states: &HashMap<String, SpecAcState>,
+) -> bool {
+    !specs.is_empty()
+        && specs.iter().all(|(_, meta)| {
+            meta.status == "completed"
+                || states.get(&meta.slug).is_some_and(|state| {
+                    state.totals.total > 0 && state.totals.met == state.totals.total
+                })
+        })
+}
+
 fn module_ac(
     entry: &AcEntry,
     specs: &[(String, SpecMeta)],
     tasks_by_slug: &HashMap<String, Vec<ac_projection::ContainerTask>>,
     states: &HashMap<String, SpecAcState>,
 ) -> MilestoneModuleAc {
-    let spec_slugs = ac_projection::aligned_specs(states, &spec_slugs(specs), &entry.criterion);
-    let spec_progress = spec_slugs
+    let all_slugs = spec_slugs(specs);
+    let aligned = ac_projection::aligned_specs(states, &all_slugs, &entry.criterion);
+    let display_slugs = if aligned.is_empty() {
+        all_slugs
+    } else {
+        aligned.clone()
+    };
+    let auto_met = if aligned.is_empty() {
+        specs_all_delivered(specs, states)
+    } else {
+        ac_projection::objective_met(states, &aligned, &entry.criterion)
+    };
+    let spec_progress = display_slugs
         .iter()
         .filter_map(|slug| {
             let state = states.get(slug)?;
@@ -195,8 +221,8 @@ fn module_ac(
         id: entry.id.clone(),
         text: entry.criterion.clone(),
         address: entry.address.clone().unwrap_or_default(),
-        met: ac_projection::objective_met(states, &spec_slugs, &entry.criterion),
-        spec_slugs,
+        met: entry.met.unwrap_or(auto_met),
+        spec_slugs: display_slugs,
         spec_progress,
     }
 }

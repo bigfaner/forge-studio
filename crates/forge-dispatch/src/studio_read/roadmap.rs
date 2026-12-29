@@ -242,7 +242,7 @@ fn spec_ids(specs: &[(String, SpecMeta)]) -> Vec<String> {
     specs.iter().map(|(id, _)| id.clone()).collect()
 }
 
-/// 目标 AC（roadmap 层）现态：对齐 spec 判据集全 met 且命中非空才达标。
+/// 目标 AC（roadmap 层）现态：人工覆写优先，否则对齐 spec 判据集全 met 且命中非空才达标。
 fn ac_nodes(
     entries: &[AcEntry],
     specs: &[(String, SpecMeta)],
@@ -253,9 +253,30 @@ fn ac_nodes(
         .map(|entry| AcNode {
             id: entry.id.clone(),
             text: entry.criterion.clone(),
-            met: ac_projection::objective_met(states, &spec_slugs(specs), &entry.criterion),
+            met: entry.met.unwrap_or_else(|| {
+                ac_projection::objective_met(states, &spec_slugs(specs), &entry.criterion)
+            }),
         })
         .collect()
+}
+
+fn milestone_specs_all_delivered(
+    milestone_id: &str,
+    specs: &[(String, SpecMeta)],
+    states: &HashMap<String, SpecAcState>,
+) -> bool {
+    let linked: Vec<&SpecMeta> = specs
+        .iter()
+        .filter(|(_, spec)| spec.milestone_id.as_deref() == Some(milestone_id))
+        .map(|(_, spec)| spec)
+        .collect();
+    !linked.is_empty()
+        && linked.iter().all(|meta| {
+            meta.status == "completed"
+                || states.get(&meta.slug).is_some_and(|state| {
+                    state.totals.total > 0 && state.totals.met == state.totals.total
+                })
+        })
 }
 
 fn milestone_xray(
@@ -271,12 +292,25 @@ fn milestone_xray(
     let module_acs = milestone
         .ac_entries
         .iter()
-        .map(|entry| ModuleAc {
-            id: entry.id.clone(),
-            text: entry.criterion.clone(),
-            address: entry.address.clone().unwrap_or_default(),
-            met: ac_projection::objective_met(states, &milestone_specs, &entry.criterion),
-            spec_slugs: ac_projection::aligned_specs(states, &milestone_specs, &entry.criterion),
+        .map(|entry| {
+            let aligned = ac_projection::aligned_specs(states, &milestone_specs, &entry.criterion);
+            let display_slugs = if aligned.is_empty() {
+                milestone_specs.clone()
+            } else {
+                aligned.clone()
+            };
+            let auto_met = if aligned.is_empty() {
+                milestone_specs_all_delivered(&milestone.id, specs, states)
+            } else {
+                ac_projection::objective_met(states, &aligned, &entry.criterion)
+            };
+            ModuleAc {
+                id: entry.id.clone(),
+                text: entry.criterion.clone(),
+                address: entry.address.clone().unwrap_or_default(),
+                met: entry.met.unwrap_or(auto_met),
+                spec_slugs: display_slugs,
+            }
         })
         .collect();
     MilestoneXray {
