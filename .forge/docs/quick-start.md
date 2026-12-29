@@ -19,6 +19,7 @@
   - macOS / Linux 产物：`target/release/forge`
   - Windows 产物：`target\release\forge.exe`
   - 若需直接在终端调用，将二进制所在目录加入系统 `PATH`。
+- **下载预编译二进制**：GitHub Releases 的 `forge-<v>-<os>-<arch>[.exe]`（Studio 安装包在同一页），放入 `PATH` 即可。
 
 验证安装成功：
 

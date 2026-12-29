@@ -1,0 +1,125 @@
+name: Release forge-studio
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUNDLE_VERSION: 0.12.0
+  # 覆盖 .cargo/config.toml 的 jobs = 2：那是给 Windows 开发机内存封顶的，runner 上放开。
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  build:
+    name: build ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows, arch: amd64, runner: windows-latest }
+          - { os: windows, arch: arm64, runner: windows-11-arm }
+          - { os: macos, arch: arm64, runner: macos-latest }
+          - { os: macos, arch: amd64, runner: macos-15-intel }
+          - { os: linux, arch: amd64, runner: ubuntu-latest }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}-${{ matrix.arch }}
+
+      - uses: actions/cache@v4
+        id: cargo-bundle
+        with:
+          path: ~/.cargo/bin/cargo-bundle*
+          key: cargo-bundle-${{ runner.os }}-${{ matrix.arch }}-${{ env.CARGO_BUNDLE_VERSION }}
+
+      - name: Install cargo-bundle
+        if: steps.cargo-bundle.outputs.cache-hit != 'true'
+        run: cargo install cargo-bundle --version ${{ env.CARGO_BUNDLE_VERSION }} --locked
+
+      - name: Install Linux system libraries
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
+
+      - name: Bundle (Windows)
+        if: matrix.os == 'windows'
+        run: ./scripts/bundle-windows.ps1
+
+      - name: Collect (Windows)
+        if: matrix.os == 'windows'
+        run: |
+          $bundle = "target/release/bundle/exe"
+          $arch = "${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "$bundle/forge-studio.exe", "$bundle/forge.exe" -DestinationPath "dist/forge-studio-$env:VERSION-windows-$arch.zip"
+          Copy-Item "$bundle/forge.exe" "dist/forge-$env:VERSION-windows-$arch.exe"
+
+      - name: Bundle (macOS)
+        if: matrix.os == 'macos'
+        run: |
+          bash scripts/bundle-macos.sh --format osx
+          app="target/release/bundle/osx/Forge Studio.app"
+          codesign --force --deep --sign - "$app"
+          stage="$(mktemp -d)"
+          cp -R "$app" "$stage/"
+          ln -s /Applications "$stage/Applications"
+          mkdir dist
+          hdiutil create -quiet -ov -format UDZO -volname "Forge Studio" -srcfolder "$stage" "dist/forge-studio-$VERSION-macos-${{ matrix.arch }}.dmg"
+
+      - name: Bundle (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          bash scripts/bundle-linux.sh
+          mkdir dist
+          mv target/release/bundle/deb/*.deb "dist/forge-studio-$VERSION-linux-${{ matrix.arch }}.deb"
+
+      - name: Collect forge CLI
+        if: matrix.os != 'windows'
+        run: cp target/release/forge "dist/forge-$VERSION-${{ matrix.os }}-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-studio-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: cd dist && sha256sum forge-* > checksums.txt
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/forge-*
+            dist/checksums.txt
+          generate_release_notes: true
