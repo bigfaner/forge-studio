@@ -28,7 +28,10 @@ const ORIGIN_PREFIX: &str = "origin/";
 fn origin_short_names(origin_branches: &[String]) -> Vec<String> {
     origin_branches
         .iter()
-        .map(|b| b.strip_prefix(ORIGIN_PREFIX).unwrap_or(b).to_owned())
+        .filter_map(|b| {
+            let short = b.strip_prefix(ORIGIN_PREFIX)?;
+            (!short.is_empty() && short != "HEAD").then(|| short.to_owned())
+        })
         .collect()
 }
 
@@ -254,6 +257,24 @@ mod tests {
         assert_eq!(
             collect_candidates(&i, CompletionRole::RemoveTarget),
             vec!["wt".to_owned()]
+        );
+    }
+
+    #[test]
+    fn origin_symbolic_head_refs_are_excluded_from_candidates() {
+        let i = inputs(
+            &["spec-a"],
+            vec![],
+            &["main"],
+            &["origin/HEAD", "origin", "origin/main", "origin/feat"],
+        );
+        assert_eq!(
+            collect_candidates(&i, CompletionRole::CreateName),
+            vec!["feat".to_owned(), "main".to_owned(), "spec-a".to_owned()]
+        );
+        assert_eq!(
+            collect_candidates(&i, CompletionRole::BranchRef),
+            vec!["feat".to_owned(), "main".to_owned()]
         );
     }
 
