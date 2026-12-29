@@ -201,6 +201,7 @@ fn concurrency_limit_reached_matches_the_api_usage_sample() {
 fn schedule_blocked_matches_the_api_usage_sample() {
     let text = render_claim_receipt(
         &ClaimReceipt::ScheduleBlocked(ScheduleBlockedReceipt {
+            chain_id: "ch-1".to_owned(),
             slug: "spec-slug".to_owned(),
             reason_code: "prev_not_completed".to_owned(),
             reason: "上一节点 task-kernel 尚未登记 retro-done 收口".to_owned(),

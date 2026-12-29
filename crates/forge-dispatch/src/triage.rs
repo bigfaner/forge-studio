@@ -1507,6 +1507,7 @@ mod tests {
             project_key: "proj",
             slug,
             session_id: session,
+            worktree: None,
         };
         let _ = crate::claim::claim_step(&mut conn, clock, &input).expect("claim");
         transition_programmatic(
@@ -1546,6 +1547,7 @@ mod tests {
             project_key: "proj",
             slug,
             session_id: session,
+            worktree: None,
         };
         let pending = pending_of(&conn, &at_boundary, "proj", &task.task_id)
             .expect("pending_of")
@@ -1599,6 +1601,7 @@ mod tests {
             project_key: "proj",
             slug,
             session_id: session,
+            worktree: None,
         };
         let step = Duration::seconds(TRIAGE_TIMEOUT_SECS + 1);
         let t1 = TestClock(t0 + step);
@@ -1690,6 +1693,7 @@ mod tests {
                 project_key: "proj",
                 slug,
                 session_id: "claude-code:s1",
+                worktree: None,
             },
         )
         .expect("triage_branch");
@@ -1743,6 +1747,7 @@ mod tests {
                 project_key: "proj",
                 slug,
                 session_id: "claude-code:s1",
+                worktree: None,
             },
         )
         .expect("triage_branch");
@@ -1780,6 +1785,7 @@ mod tests {
                 project_key: "proj",
                 slug,
                 session_id: "claude-code:s1",
+                worktree: None,
             },
         )
         .expect("triage_branch");

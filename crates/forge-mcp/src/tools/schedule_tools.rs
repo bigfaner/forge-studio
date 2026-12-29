@@ -1,4 +1,4 @@
-use forge_dispatch::schedule::{ScheduleLog, ScheduleState, ScheduleUpdate, chain_head_of};
+use forge_dispatch::schedule::{ScheduleLog, ScheduleUpdate, active_head_of, chain_head_of};
 use rmcp::handler::server::router::tool::ToolRoute;
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
@@ -43,25 +43,21 @@ fn route_stop_schedule() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     )
 }
 
-fn chain_lines(state: &ScheduleState) -> Vec<String> {
-    let head = match chain_head_of(state) {
+fn chain_lines(slugs: &[String], done: &[String], head: Option<&str>) -> Vec<String> {
+    let head = match head {
         Some(head) => format!("- 当前链头：{head}"),
         None => "- 当前链头：无（全部节点已收口）".to_owned(),
     };
-    let done = if state.done.is_empty() {
+    let done = if done.is_empty() {
         "- 已完成节点：无".to_owned()
     } else {
-        format!("- 已完成节点：{}", state.done.join("、"))
+        format!("- 已完成节点：{}", done.join("、"))
     };
-    vec![
-        format!("- 执行顺序：{}", state.slugs.join(" → ")),
-        done,
-        head,
-    ]
+    vec![format!("- 执行顺序：{}", slugs.join(" → ")), done, head]
 }
 
-fn chain_next_step(state: &ScheduleState) -> String {
-    match chain_head_of(state) {
+fn chain_next_step(head: Option<&str>) -> String {
+    match head {
         Some(head) => format!("调用 claim_task(slug=\"{head}\") 推进当前链头容器"),
         None => "链内容器已全部收口；可调用 stop_schedule 关闭编排链，或 create_schedule 重建"
             .to_owned(),
@@ -81,10 +77,11 @@ async fn handle_create_schedule(
             .create_chain(&project_key, &slugs)
             .map_err(|err| ForgeMcpError::from_dispatch(&err))
     })?;
+    let head = active_head_of(&state);
     Ok(render::task_write_receipt(
         format!("✓ 编排链已创建（共 {} 个容器）", state.slugs.len()),
-        chain_lines(&state),
-        &[chain_next_step(&state)],
+        chain_lines(&state.slugs, &state.done, head),
+        &[chain_next_step(head)],
     ))
 }
 
@@ -104,13 +101,14 @@ async fn handle_update_schedule(
     let clock = std::sync::Arc::clone(&ctx.clock);
     let state = task_db_call!(ctx, |conn| {
         ScheduleLog::new(&conn, clock.as_ref())
-            .update_chain(&project_key, &ScheduleUpdate { append, remove })
+            .update_chain(&project_key, None, &ScheduleUpdate { append, remove })
             .map_err(|err| ForgeMcpError::from_dispatch(&err))
     })?;
+    let head = chain_head_of(&state);
     Ok(render::task_write_receipt(
         format!("✓ 编排链已更新（共 {} 个容器）", state.slugs.len()),
-        chain_lines(&state),
-        &[chain_next_step(&state)],
+        chain_lines(&state.slugs, &state.done, head),
+        &[chain_next_step(head)],
     ))
 }
 
@@ -125,7 +123,7 @@ async fn handle_stop_schedule(
     let clock = std::sync::Arc::clone(&ctx.clock);
     task_db_call!(ctx, |conn| {
         ScheduleLog::new(&conn, clock.as_ref())
-            .stop_chain(&project_key, &reason_for_call, false)
+            .stop_chain(&project_key, None, &reason_for_call, false)
             .map_err(|err| ForgeMcpError::from_dispatch(&err))
     })?;
     Ok(render::task_write_receipt(

@@ -119,6 +119,7 @@ fn claim_step_of(fx: &Fixture, clock: &FixedClock, session: &str) -> ClaimReceip
             project_key: PROJECT_KEY,
             slug: SLUG,
             session_id: session,
+            worktree: None,
         },
     )
     .expect("claim step")
@@ -1419,6 +1420,7 @@ fn add_and_claim_in_container(
             project_key: PROJECT_KEY,
             slug,
             session_id: session,
+            worktree: None,
         },
     )
     .expect("claim container task")

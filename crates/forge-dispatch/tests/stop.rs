@@ -110,6 +110,7 @@ fn claim_step_of(fx: &Fixture, clock: &FixedClock, session: &str) -> ClaimReceip
             project_key: PROJECT_KEY,
             slug: SLUG,
             session_id: session,
+            worktree: None,
         },
     )
     .expect("claim step")
@@ -502,6 +503,7 @@ fn schedule_blocked_counts_to_eight_then_resets_after_new_progress() {
             ScheduleLog::new(&guard, &clock)
                 .update_chain(
                     PROJECT_KEY,
+                    None,
                     &ScheduleUpdate {
                         append: vec![format!("extra-{round}")],
                         remove: vec![],
@@ -524,6 +526,7 @@ fn schedule_blocked_counts_to_eight_then_resets_after_new_progress() {
         ScheduleLog::new(&guard, &clock)
             .update_chain(
                 PROJECT_KEY,
+                None,
                 &ScheduleUpdate {
                     append: vec!["extra-9".to_owned()],
                     remove: vec![],
@@ -540,7 +543,7 @@ fn schedule_blocked_counts_to_eight_then_resets_after_new_progress() {
         let guard = lock(&fx.shared);
         assert_eq!(event_count(&guard, "run", "run.non_progress_stop"), 8);
         ScheduleLog::new(&guard, &clock)
-            .stop_chain(PROJECT_KEY, "测试开闸", false)
+            .stop_chain(PROJECT_KEY, None, "测试开闸", false)
             .expect("stop chain");
     }
     let decision = stop(&fx, &clock, SESSION);

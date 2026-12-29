@@ -94,6 +94,7 @@ fn claim_step_at(shared: &forge_db::SharedConn, clock: &FixedClock) -> ClaimRece
             project_key: PROJECT_KEY,
             slug: SLUG,
             session_id: SESSION,
+            worktree: None,
         },
     )
     .expect("claim step")

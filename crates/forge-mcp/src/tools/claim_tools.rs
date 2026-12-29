@@ -86,6 +86,7 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
                 project_key: &project_key,
                 slug: &slug,
                 session_id: &claim_session_id,
+                worktree: None,
             },
         )
         .map_err(|error| ForgeMcpError::from_dispatch(&error))

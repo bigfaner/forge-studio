@@ -414,6 +414,7 @@ fn claim(
             project_key: KEY,
             slug,
             session_id: SESSION,
+            worktree: None,
         },
     )
     .expect("claim step");

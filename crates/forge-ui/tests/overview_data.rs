@@ -297,6 +297,7 @@ fn worker_chain(env: &FixtureEnv) -> forge_dispatch::claim::ClaimedReceipt {
             project_key: FIX_PROJECT_KEY,
             slug: "fx-worker",
             session_id: WORKER_SESSION,
+            worktree: None,
         },
     )
     .expect("夹具领取任务")

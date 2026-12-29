@@ -250,6 +250,7 @@ impl Harness {
                 project_key: KEY,
                 slug: SLUG,
                 session_id: SESSION,
+                worktree: None,
             },
         )
         .expect("claim step")
