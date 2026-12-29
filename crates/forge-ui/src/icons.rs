@@ -107,15 +107,32 @@ const NAV_ICON_ASSETS: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// 组件 chip 用的分支图标；gpui-kit 默认资源包未带，按 Lucide 原样补入。
+pub const BRANCH_ICON: &str = "icons/git-branch.svg";
+
+const WIDGET_ICON_ASSETS: &[(&str, &[u8])] = &[(
+    BRANCH_ICON,
+    include_bytes!("../assets/icons/git-branch.svg"),
+)];
+
+#[must_use]
+pub fn branch_icon() -> Icon {
+    Icon::default().path(BRANCH_ICON).size(px(12.))
+}
+
 #[derive(Debug)]
 pub struct StudioAssets;
 
 impl AssetSource for StudioAssets {
     fn load(&self, path: &str) -> AssetResult<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = NAV_ICON_ASSETS.iter().find(|(name, _)| *name == path) {
-            return Ok(Some(Cow::Borrowed(*bytes)));
-        }
-        gpui_kit::assets::Assets.load(path)
+        NAV_ICON_ASSETS
+            .iter()
+            .chain(WIDGET_ICON_ASSETS)
+            .find(|(name, _)| *name == path)
+            .map_or_else(
+                || gpui_kit::assets::Assets.load(path),
+                |(_, bytes)| Ok(Some(Cow::Borrowed(*bytes))),
+            )
     }
 
     fn list(&self, path: &str) -> AssetResult<Vec<SharedString>> {
@@ -144,6 +161,22 @@ mod tests {
         paths.sort_unstable();
         paths.dedup();
         assert_eq!(paths.len(), NavIcon::ALL.len());
+    }
+
+    #[test]
+    fn branch_icon_resolves_from_project_assets_at_twelve_px() {
+        let mut icon = branch_icon();
+        assert_eq!(icon.style().size.width, Some(px(12.).into()));
+        assert_eq!(icon.style().size.height, Some(px(12.).into()));
+        let svg: &[u8] = include_bytes!("../assets/icons/git-branch.svg");
+        assert_eq!(
+            StudioAssets
+                .load(BRANCH_ICON)
+                .expect("项目资源加载失败")
+                .as_deref(),
+            Some(svg),
+            "{BRANCH_ICON} 未登记为项目资源"
+        );
     }
 
     #[test]

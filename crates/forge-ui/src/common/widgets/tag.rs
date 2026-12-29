@@ -15,12 +15,13 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 
-fn tagged(id: SharedString, tag: Tag) -> AnyElement {
-    div()
+// Tag 是块级 flex 盒，放进块级或列向父容器会撑满；行容器 + flex_none 让 chip 在任何父布局下都收缩到内容。
+pub(crate) fn tagged(id: SharedString, tag: Tag) -> AnyElement {
+    h_flex()
         .id(ElementId::Name(id))
         .test_support()
         .flex_shrink_0()
-        .child(tag)
+        .child(tag.flex_none())
         .into_any_element()
 }
 
@@ -126,6 +127,36 @@ pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> A
     tagged(
         SharedString::from(format!("tag-{text}")),
         pill_preset(variant).tag().child(text),
+    )
+}
+
+#[must_use]
+pub fn branch_pill(branch: &str) -> AnyElement {
+    let branch = SharedString::from(branch.to_owned());
+    tagged(
+        SharedString::from(format!("tag-{branch}")),
+        pill_preset(PillVariant::Gray).tag().child(
+            h_flex()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "tag-{branch}-icon"
+                        ))))
+                        .test_support()
+                        .flex_shrink_0()
+                        .child(crate::icons::branch_icon()),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "tag-{branch}-text"
+                        ))))
+                        .test_support()
+                        .test_text(branch.clone())
+                        .child(branch),
+                ),
+        ),
     )
 }
 

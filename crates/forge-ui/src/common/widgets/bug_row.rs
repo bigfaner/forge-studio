@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::clipboard::copy_button_with_tooltip;
-use super::tag::{PillVariant, commit_pill, pill, pill_preset};
+use super::tag::{PillVariant, branch_pill, commit_pill, pill, pill_preset};
 use crate::common::labels::{actor_label, bug_status_pill, short_id, time_label};
 
 pub type BugRowAction = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -441,9 +441,7 @@ fn meta_line(
         );
 
     if let Some(branch) = branch.map(str::trim).filter(|b| !b.is_empty()) {
-        line = line
-            .child(meta_sep())
-            .child(pill(cx, PillVariant::Gray, format!("⑂ {branch}")));
+        line = line.child(meta_sep()).child(branch_pill(branch));
     }
 
     if let Some(hash) = commit_hash.map(str::trim).filter(|h| !h.is_empty()) {
@@ -675,8 +673,8 @@ mod tests {
             assert!(commit_pill.bounds().size.width > px(0.));
 
             let branch_chip = window
-                .try_find(ElementId::from("tag-⑂ feat/bug-row"))
-                .expect("branch chip with ⑂ should exist");
+                .try_find(ElementId::from("tag-feat/bug-row"))
+                .expect("branch chip should exist");
             assert!(branch_chip.bounds().size.width > px(0.));
 
             let error_type = window

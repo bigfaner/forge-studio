@@ -1290,6 +1290,8 @@ pub enum DetailValue {
         full_hash: SharedString,
         on_click: DetailLinkAction,
     },
+    /// 分支 chip：GitBranch 图标 + 分支名。
+    BranchPill(SharedString),
     /// pill 列表单行（ui-usage §3.4：值不折行、pill 列表单行）；可点击项的
     /// 回调只发导航 / 换弹窗请求，不在弹窗内消化。
     Pills(Vec<DetailPill>),
@@ -1350,6 +1352,7 @@ impl std::fmt::Debug for DetailValue {
                 .field("project_key", project_key)
                 .field("full_hash", full_hash)
                 .finish_non_exhaustive(),
+            Self::BranchPill(branch) => f.debug_tuple("BranchPill").field(branch).finish(),
         }
     }
 }
@@ -1388,7 +1391,14 @@ impl DetailValue {
         let id = SharedString::from(format!("detail-link-{ix}"));
         match self {
             Self::Text(text) => div().child(text.clone()).into_any_element(),
-            Self::Pill(variant, text) => crate::common::widgets::pill(cx, *variant, text.clone()),
+            Self::Pill(variant, text) => h_flex()
+                .items_center()
+                .child(crate::common::widgets::pill(cx, *variant, text.clone()))
+                .into_any_element(),
+            Self::BranchPill(branch) => h_flex()
+                .items_center()
+                .child(crate::common::widgets::branch_pill(branch))
+                .into_any_element(),
             Self::Pills(pills) => div()
                 .flex()
                 .items_center()
@@ -2576,9 +2586,7 @@ fn bug_meta_rows(
             label: "分支".into(),
             value: row.branch.clone().map_or_else(
                 || bug_meta_text(None),
-                |branch| {
-                    DetailValue::Pill(PillVariant::Gray, SharedString::from(format!("⑂ {branch}")))
-                },
+                |branch| DetailValue::BranchPill(SharedString::from(branch)),
             ),
         },
         DetailRow {
@@ -4176,6 +4184,132 @@ mod tests {
             DetailValue::Text(text) => assert_eq!(text.as_ref(), "—"),
             _ => panic!("无首发任务应渲染占位符"),
         }
+    }
+
+    #[gpui_kit::test]
+    fn detail_dialog_pill_value_hugs_content_in_description_cell(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let data = DetailDialogData {
+            title: SharedString::from("分支胶囊宽度"),
+            badge: None,
+            desc: None,
+            kind: DetailDialogKind::Wide,
+            rows: vec![
+                DetailRow::pill("分支", PillVariant::Gray, "main"),
+                DetailRow::text("登记时间", "2026-12-29 22:57"),
+            ],
+            markdown: None,
+            action: None,
+            status: None,
+            copy_value: None,
+            headline: None,
+            sections: Vec::new(),
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
+        })
+        .expect("打开详情弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let chip = window.find(ElementId::from("tag-main")).bounds();
+            let cell = window.find(ElementId::from("detail-value-0")).bounds();
+            assert!(
+                cell.size.width > px(200.),
+                "值单元格应足够宽以暴露拉伸：{cell:?}"
+            );
+            assert!(
+                chip.size.width <= px(120.),
+                "单值 pill 应收缩到内容宽度而非撑满值单元格：chip={chip:?} cell={cell:?}"
+            );
+            assert!(
+                chip.right() <= cell.right() && chip.left() >= cell.left(),
+                "pill 应落在值单元格内：chip={chip:?} cell={cell:?}"
+            );
+        })
+        .expect("断言单值 pill 宽度");
+    }
+
+    #[gpui_kit::test]
+    fn bug_dialog_branch_chip_leads_with_branch_icon(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let row = BugRow {
+            id: "e0c9e6dc-0000-0000-0000-000000000000".to_owned(),
+            project_key: "proj".to_owned(),
+            summary: "forge_home 未命中断言漏 cargo-bin 探测层".to_owned(),
+            bug_desc: String::new(),
+            trigger_desc: String::new(),
+            expected: String::new(),
+            actual: String::new(),
+            suspected: None,
+            error_type: None,
+            bug_status: BugStatus::Open,
+            recurrence_of: None,
+            source_task_id: None,
+            container_slug: None,
+            reporter: "agent".to_owned(),
+            fixer: None,
+            commit_hash: None,
+            worktree: None,
+            branch: Some("main".to_owned()),
+            unresolved_reason: None,
+            fix_approach: None,
+            close_kind: None,
+            close_reason: None,
+            duplicate_of: None,
+            report_session_id: None,
+            fix_session_id: None,
+            created_at: "2026-12-29T14:57:00+00:00".to_owned(),
+            updated_at: "2026-12-29T14:57:00+00:00".to_owned(),
+        };
+        let data = bug_dialog_data(&row, "proj", None, None, None, None);
+        let branch_row = data
+            .rows
+            .iter()
+            .position(|row| row.label == "分支")
+            .expect("分支行");
+        let value_id = ElementId::from(SharedString::from(format!("detail-value-{branch_row}")));
+        let chip_id = ElementId::from("tag-main");
+        let icon_id = ElementId::from("tag-main-icon");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
+        })
+        .expect("打开 Bug 详情弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let chip = window.find(chip_id.clone()).bounds();
+            let cell = window.find(value_id).bounds();
+            assert!(
+                chip.right() <= cell.right() && chip.left() >= cell.left(),
+                "分支 chip 应落在值单元格内：chip={chip:?} cell={cell:?}"
+            );
+            let icon = window.find(icon_id).bounds();
+            assert_eq!(
+                (icon.size.width, icon.size.height),
+                (px(12.), px(12.)),
+                "分支图标应为 12px 方形"
+            );
+            assert!(icon.right() <= chip.right(), "图标应落在 chip 内");
+            let chip_text: Vec<String> = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .filter(|text| text.path().contains(&chip_id))
+                .map(|text| text.text().to_owned())
+                .collect();
+            assert_eq!(
+                chip_text,
+                Vec::from(["main".to_owned()]),
+                "chip 文本只含分支名"
+            );
+        })
+        .expect("断言分支 chip 图标");
     }
 
     #[gpui_kit::test]

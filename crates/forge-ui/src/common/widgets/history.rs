@@ -14,6 +14,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, div, px,
 };
 
+use super::tag::tagged;
 use super::{PillVariant, head_count, pill_preset, section_block};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,17 +43,6 @@ pub struct HistoryEntry {
     pub time: SharedString,
 }
 
-/// 一条记录行：左 pills（+备注行），右操作者 pill + 时间。
-#[must_use]
-fn anchored(id: SharedString, tag: gpui_kit::component::tag::Tag) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .flex_shrink_0()
-        .child(tag)
-        .into_any_element()
-}
-
 #[must_use]
 fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElement {
     let mono = cx.theme().mono_font_family.clone();
@@ -63,19 +53,19 @@ fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElem
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(anchored(
+            .child(tagged(
                 SharedString::from(format!("history-from-{ix}")),
                 pill_preset(from.variant).tag().child(from.label.clone()),
             ))
             .child(div().text_size(px(12.5)).text_color(tx4).child("→"))
-            .child(anchored(
+            .child(tagged(
                 SharedString::from(format!("history-to-{ix}")),
                 pill_preset(to.variant).tag().child(to.label.clone()),
             )),
         HistoryLine::Review { verdict } => {
             let status =
                 crate::common::labels::review_verdict_label(*verdict == HistoryVerdict::Passed);
-            h_flex().items_center().child(anchored(
+            h_flex().items_center().child(tagged(
                 SharedString::from(format!("history-verdict-{ix}")),
                 pill_preset(status.variant).tag().child(status.label),
             ))
@@ -111,7 +101,7 @@ fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElem
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    div().font_family(mono.clone()).child(anchored(
+                    div().font_family(mono.clone()).child(tagged(
                         SharedString::from(format!("history-actor-{ix}")),
                         pill_preset(PillVariant::Gray)
                             .tag()

@@ -490,8 +490,9 @@ fn bug_card_pill_scenario() -> Scenario {
                 "bug 卡 pill 文本应为完整哈希前 8 位"
             );
             assert!(
-                visible_snapshot_bounds(window, &format!("tag-⑂ {BUG_BRANCH}")).is_some(),
-                "登记现场分支应以带 ⑂ 的 chip 展示：{BUG_BRANCH}"
+                visible_snapshot_bounds(window, &format!("tag-{BUG_BRANCH}")).is_some()
+                    && visible_snapshot_bounds(window, &format!("tag-{BUG_BRANCH}-icon")).is_some(),
+                "登记现场分支应以带分支图标的 chip 展示：{BUG_BRANCH}"
             );
         })),
         crate::harness::settle_stable("弹窗入场动画收敛（提交 pill 位置稳定）", "bug-commit-pill"),

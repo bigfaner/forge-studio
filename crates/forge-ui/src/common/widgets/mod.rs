@@ -74,10 +74,10 @@ pub use scroll_area::vertical_scroll_area;
 pub use section::{command_row, head_count, kv_row, kv_row_w, section_block, segmented};
 pub use states::{empty_next, failure_bar, failure_reason, loading_skeleton, next_step_button};
 pub use tag::{
-    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, commit_pill,
-    image_format, install_badges, is_image_artifact, mini_badge, mini_badge_preset, pill,
-    pill_preset, status_badges, status_pill_variant, status_pills, status_tag, status_tag_preset,
-    status_word, tier_chip, user_badge,
+    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, branch_pill, chip_file,
+    commit_pill, image_format, install_badges, is_image_artifact, mini_badge, mini_badge_preset,
+    pill, pill_preset, status_badges, status_pill_variant, status_pills, status_tag,
+    status_tag_preset, status_word, tier_chip, user_badge,
 };
 pub use task_detail::{
     META_LABELS, MetaValue, TaskDialogLinks, TaskDialogState, ac_marks, ac_summary_line, gate_line,
