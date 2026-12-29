@@ -211,32 +211,50 @@ fn ensure_explicit_root(
 }
 
 pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error> {
-    if let Some(root) = non_empty_env(probe, "FORGE_HOME").map(PathBuf::from) {
-        return ensure_explicit_root(probe, root, FoundLevel::EnvForgeHome);
-    }
-    if let Some(root) = read_global_pointer(probe).ok().flatten() {
-        return ensure_explicit_root(probe, root, FoundLevel::GlobalPointer);
-    }
-    for (level, root) in [
-        (FoundLevel::UserDefault, Some(user_default_root(probe))),
-        (FoundLevel::AppData, app_data_root(probe)),
-    ] {
-        if let Some(root) = root
-            && probe.path_exists(&forge_db_path(&root))
-        {
-            return Ok(ForgeHome {
+    match resolve_forge_home_root(probe) {
+        Some((root, level @ (FoundLevel::EnvForgeHome | FoundLevel::GlobalPointer))) => {
+            ensure_explicit_root(probe, root, level)
+        }
+        Some((root, level)) => Ok(ForgeHome {
+            root,
+            level,
+            created: false,
+        }),
+        None => {
+            let root = user_default_root(probe);
+            create_db_dir(&root)?;
+            Ok(ForgeHome {
                 root,
-                level,
-                created: false,
-            });
+                level: FoundLevel::UserDefault,
+                created: true,
+            })
         }
     }
+}
 
-    let root = user_default_root(probe);
-    create_db_dir(&root)?;
-    Ok(ForgeHome {
-        root,
-        level: FoundLevel::UserDefault,
-        created: true,
+/// 重启后将生效的根：与 `discover_forge_home` 同一解析顺序，只读不建目录，
+/// 供设置页在保存根指针后显示待生效值。
+#[must_use]
+pub fn preview_forge_home_root(probe: &impl EnvProbe) -> PathBuf {
+    resolve_forge_home_root(probe).map_or_else(|| user_default_root(probe), |(root, _)| root)
+}
+
+fn resolve_forge_home_root(probe: &impl EnvProbe) -> Option<(PathBuf, FoundLevel)> {
+    if let Some(root) = non_empty_env(probe, "FORGE_HOME").map(PathBuf::from) {
+        return Some((root, FoundLevel::EnvForgeHome));
+    }
+    if let Some(root) = read_global_pointer(probe).ok().flatten() {
+        return Some((root, FoundLevel::GlobalPointer));
+    }
+    [
+        (FoundLevel::UserDefault, Some(user_default_root(probe))),
+        (FoundLevel::AppData, app_data_root(probe)),
+    ]
+    .into_iter()
+    .find_map(|(level, root)| {
+        let root = root?;
+        probe
+            .path_exists(&forge_db_path(&root))
+            .then_some((root, level))
     })
 }

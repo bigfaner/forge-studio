@@ -18,8 +18,8 @@ use forge_infra::forge_home::{
     ForgeCliLevel, ForgeDbCandidate, FoundLevel, PlaceErrorCode, PlacementState,
     clear_global_pointer, detect_forge_db_candidates, discover_forge_home, forge_cli_path,
     forge_cli_sibling, forge_db_path, global_pointer_path, locate_forge_cli, pathext_candidates,
-    place_forge_cli, read_global_pointer, user_default_root, validate_explicit,
-    write_global_pointer,
+    place_forge_cli, preview_forge_home_root, read_global_pointer, user_default_root,
+    validate_explicit, write_global_pointer,
 };
 use forge_infra::ports::EnvProbe;
 use serde_json::json;
@@ -1334,7 +1334,7 @@ fn zshrc_enable_appends_marker_line() -> Result<(), Box<dyn Error>> {
     zshrc::enable(&probe, tmp.path())?;
     let line = format!(
         "export PATH=\"{}:$PATH\" # forge-studio",
-        tmp.path().join("bin").display()
+        tmp.path().display()
     );
     assert_eq!(zshrc::path_line(tmp.path()), line);
     assert_eq!(MARKER, "# forge-studio");
@@ -1348,21 +1348,24 @@ fn zshrc_enable_appends_marker_line() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn zshrc_enable_twice_keeps_existing_marker_line() -> Result<(), Box<dyn Error>> {
+fn zshrc_enable_replaces_stale_marker_line_and_stays_idempotent() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let probe = zshrc_probe(tmp.path());
-    let original = "# user\nexport PATH=\"/old/forge/bin:$PATH\" # forge-studio\n";
-    fs::write(zshrc_file(tmp.path()), original)?;
+    fs::write(
+        zshrc_file(tmp.path()),
+        "# user\nexport PATH=\"/old/forge/bin:$PATH\" # forge-studio\n",
+    )?;
     zshrc::enable(&probe, tmp.path())?;
+    let replaced = format!("# user\n{}\n", zshrc::path_line(tmp.path()));
     assert_eq!(
         fs::read_to_string(zshrc_file(tmp.path()))?,
-        original,
-        "已有标记行则不动，不按新 forge 根改写"
+        replaced,
+        "指向旧 CLI 目录的标记行应替换为当前生效 CLI 目录"
     );
     zshrc::enable(&probe, tmp.path())?;
     assert_eq!(
         fs::read_to_string(zshrc_file(tmp.path()))?,
-        original,
+        replaced,
         "重复开启不得重复追加"
     );
     assert_eq!(
@@ -1398,5 +1401,34 @@ fn zshrc_disable_removes_marker_line_with_its_newline() -> Result<(), Box<dyn Er
         without_marker,
         "无标记行时关闭不改写"
     );
+    Ok(())
+}
+
+#[test]
+fn preview_forge_home_root_follows_env_pointer_then_existing_db_without_creating()
+-> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let pointer_root = build_pointer_root(&probe, tmp.path())?;
+    assert_eq!(
+        preview_forge_home_root(&probe),
+        pointer_root,
+        "已写入的全局根指针即重启后生效的根"
+    );
+    let env_root = build_env_forge_home(&mut probe, tmp.path());
+    assert_eq!(
+        preview_forge_home_root(&probe),
+        env_root,
+        "FORGE_HOME 环境变量仍优先于根指针"
+    );
+    probe.clear_var("FORGE_HOME");
+    clear_global_pointer(&probe)?;
+    let user_default = user_default_root(&probe);
+    assert_eq!(
+        preview_forge_home_root(&probe),
+        user_default,
+        "留空恢复默认时显示解析出的默认根"
+    );
+    assert!(!user_default.join("db").exists(), "预览只读，不得创建目录");
     Ok(())
 }

@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use forge_infra::forge_home::settings::{self, StudioSettings};
 use forge_infra::forge_home::{
-    ForgeDbCandidate, FoundLevel, clear_global_pointer, detect_forge_db_candidates, forge_db_path,
-    global_pointer_path, read_global_pointer, write_global_pointer,
+    ForgeCliLevel, ForgeCliLocation, ForgeDbCandidate, FoundLevel, clear_global_pointer,
+    detect_forge_db_candidates, forge_db_path, global_pointer_path, preview_forge_home_root,
+    read_global_pointer, write_global_pointer,
 };
 use forge_infra::ports::{EnvProbe, SystemProbe};
 use gpui_kit::StatefulInteractiveElement as _;
@@ -18,8 +19,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, ThemeM
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
 
 #[cfg(target_os = "macos")]
@@ -32,6 +33,7 @@ use crate::Studio;
 use crate::catalog;
 use crate::common::widgets::{copy_button, kv_row_w, section_block, warning_alert};
 use crate::pages::{NavEvent, PageSeed};
+use crate::shell::shortcuts::{self, Action, Platform};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::studio_forge_root;
 
@@ -49,6 +51,13 @@ const FORGE_HOME_ERROR_ID: &str = "settings-forge-home-error";
 const FORGE_HOME_STATUS_ID: &str = "settings-forge-home-status";
 const FORGE_HOME_CONFLICT_ID: &str = "settings-forge-home-conflict";
 const FORGE_DB_PATH_ID: &str = "settings-forge-db-path";
+const FORGE_HOME_PENDING_ID: &str = "settings-forge-home-pending";
+const FORGE_DB_PENDING_ID: &str = "settings-forge-db-pending";
+const FORGE_HOME_PENDING_NOTE_ID: &str = "settings-forge-home-pending-note";
+const CLI_BROWSE_ID: &str = "settings-forge-cli-browse";
+const FORGE_HOME_BROWSE_ID: &str = "settings-forge-home-browse";
+const PATH_NOTE_ID: &str = "settings-path-note";
+const SETTINGS_KEY_WIDTH: f32 = 180.;
 
 #[derive(Clone)]
 struct SharedEnvProbe(Arc<dyn EnvProbe>);
@@ -261,11 +270,11 @@ pub(crate) mod zshrc_toggle {
 
     pub(crate) fn write(
         probe: &impl EnvProbe,
-        forge_root: &Path,
+        cli_dir: &Path,
         enable: bool,
     ) -> Result<(), ZshrcError> {
         if enable {
-            zshrc::enable(probe, forge_root)
+            zshrc::enable(probe, cli_dir)
         } else {
             zshrc::disable(probe)
         }
@@ -377,25 +386,26 @@ fn path_line_value(cx: &App, command: &str) -> AnyElement {
     value.into_any_element()
 }
 
+/// `cli_dir` 是生效 Forge CLI 所在目录（不是 forge 根）。
 #[must_use]
-pub fn windows_path_command(forge_root: &Path) -> String {
-    format!("setx PATH \"%PATH%;{}\\bin\"", forge_root.display())
+pub fn windows_path_command(cli_dir: &Path) -> String {
+    format!("setx PATH \"%PATH%;{}\"", cli_dir.display())
 }
 
 #[must_use]
-pub fn linux_path_command(forge_root: &Path) -> String {
-    format!("export PATH=\"{}/bin:$PATH\"", forge_root.display())
+pub fn linux_path_command(cli_dir: &Path) -> String {
+    format!("export PATH=\"{}:$PATH\"", cli_dir.display())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn path_line_text(forge_root: &Path) -> String {
+fn path_line_text(cli_dir: &Path) -> String {
     #[cfg(windows)]
     {
-        windows_path_command(forge_root)
+        windows_path_command(cli_dir)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        linux_path_command(forge_root)
+        linux_path_command(cli_dir)
     }
 }
 
@@ -410,7 +420,7 @@ fn save_toast(restoring: bool) -> &'static str {
 #[derive(Debug, Default)]
 struct ForgeCliSnapshot {
     saved_path: Option<PathBuf>,
-    effective: Option<PathBuf>,
+    effective: Option<ForgeCliLocation>,
     load_warning: Option<String>,
 }
 
@@ -427,6 +437,7 @@ pub struct SettingsPage {
     forge_home_snapshot: Option<ForgeHomeSnapshot>,
     forge_home_saving: bool,
     forge_home_error: Option<PathError>,
+    pending_forge_home: Option<PathBuf>,
     _forge_home_events: Subscription,
     #[cfg(target_os = "macos")]
     path_enabled: Option<bool>,
@@ -450,7 +461,9 @@ pub fn build(
 }
 
 impl SettingsPage {
-    fn with_probe(
+    /// 以注入的环境探针装配（测试隔离 HOME / 环境变量；生产走 uild）。
+    #[must_use]
+    pub fn with_probe(
         forge_root: PathBuf,
         probe: Arc<dyn EnvProbe>,
         window: &mut Window,
@@ -490,6 +503,7 @@ impl SettingsPage {
                 forge_home_snapshot: None,
                 forge_home_saving: false,
                 forge_home_error: None,
+                pending_forge_home: None,
                 _forge_home_events: forge_home_events,
                 #[cfg(target_os = "macos")]
                 path_enabled: None,
@@ -537,6 +551,48 @@ impl SettingsPage {
         cx.notify();
     }
 
+    fn browse_forge_cli(cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择 Forge CLI 可执行文件".into()),
+        });
+        cx.spawn(async move |page, cx| {
+            let Ok(Ok(Some(mut paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.pop() else {
+                return;
+            };
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.set_path_input(&path.display().to_string(), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn browse_forge_home(cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择数据目录".into()),
+        });
+        cx.spawn(async move |page, cx| {
+            let Ok(Ok(Some(mut paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.pop() else {
+                return;
+            };
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.set_forge_home_input(&path.display().to_string(), window, cx);
+            });
+        })
+        .detach();
+    }
+
     #[must_use]
     pub fn forge_home_error(&self) -> Option<&'static str> {
         self.forge_home_error.map(PathError::text)
@@ -553,6 +609,12 @@ impl SettingsPage {
     pub fn forge_home_conflict_warning(&self) -> Option<String> {
         let snapshot = self.forge_home_snapshot.as_ref()?;
         conflict_warning_text(&self.active_db_path(), &snapshot.db_candidates)
+    }
+
+    /// 保存根指针后重启将生效的数据目录；与当前根相同（或未切换）时为 None。
+    #[must_use]
+    pub fn pending_forge_home(&self) -> Option<&Path> {
+        self.pending_forge_home.as_deref()
     }
 
     #[must_use]
@@ -616,14 +678,19 @@ impl SettingsPage {
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    save_forge_home_pointer(&probe, next_target.as_deref())
-                        .map(|()| load_forge_home_snapshot(&probe))
+                    save_forge_home_pointer(&probe, next_target.as_deref()).map(|()| {
+                        (
+                            load_forge_home_snapshot(&probe),
+                            preview_forge_home_root(&probe),
+                        )
+                    })
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.forge_home_saving = false;
                 match outcome {
-                    Ok(snapshot) => {
+                    Ok((snapshot, pending)) => {
+                        page.pending_forge_home = (pending != page.forge_root).then_some(pending);
                         page.forge_home_snapshot = Some(snapshot);
                         page.sync_forge_home_input(window, cx);
                         page.validate_forge_home(cx);
@@ -688,15 +755,9 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    fn storage_env_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let active_root = self.forge_root.display().to_string();
-        let db_path = self.active_db_path().display().to_string();
-        let theme_name = theme_label(theme.mode);
-        let window_size = default_window_size_label();
+    fn forge_home_switch_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let ready = self.forge_home_snapshot.is_some();
-
-        let mut switch_row = h_flex()
+        let mut row = h_flex()
             .w_full()
             .flex_1()
             .min_w_0()
@@ -710,40 +771,107 @@ impl SettingsPage {
                     .disabled(!ready || self.forge_home_saving),
             );
         if ready {
-            switch_row = switch_row.child(
-                Button::new(FORGE_HOME_SAVE_ID)
-                    .small()
-                    .primary()
-                    .disabled(!self.forge_home_save_enabled())
-                    .label("保存")
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.save_forge_home(cx);
-                    })),
-            );
+            row = row
+                .child(
+                    Button::new(FORGE_HOME_BROWSE_ID)
+                        .small()
+                        .label("浏览…")
+                        .disabled(self.forge_home_saving)
+                        .on_click(cx.listener(|_, _, _, cx| Self::browse_forge_home(cx))),
+                )
+                .child(
+                    Button::new(FORGE_HOME_SAVE_ID)
+                        .small()
+                        .primary()
+                        .disabled(!self.forge_home_save_enabled())
+                        .label("保存")
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.save_forge_home(cx);
+                        })),
+                );
         }
+        row.into_any_element()
+    }
+
+    fn storage_env_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let active_root = self.forge_root.display().to_string();
+        let db_path = self.active_db_path().display().to_string();
+        let theme_name = theme_label(theme.mode);
+        let window_size = default_window_size_label();
+        let switch_row = self.forge_home_switch_row(cx);
 
         let mut body = v_flex().gap(px(4.));
         if let Some(warning) = self.forge_home_conflict_warning() {
             body = body.child(warning_alert(FORGE_HOME_CONFLICT_ID, warning));
         }
-        body.child(kv_row_w(
+        let mut body = body.child(kv_row_w(
             cx,
-            108.,
+            SETTINGS_KEY_WIDTH,
             "当前数据目录",
             mono_value_with_id(cx, FORGE_HOME_ACTIVE_ID, active_root),
+        ));
+        if let Some(pending) = self.pending_forge_home.as_ref() {
+            body = body
+                .child(kv_row_w(
+                    cx,
+                    SETTINGS_KEY_WIDTH,
+                    "",
+                    pending_value(
+                        cx,
+                        FORGE_HOME_PENDING_ID,
+                        format!("重启后生效 → {}", pending.display()),
+                    ),
+                ))
+                .child(kv_row_w(
+                    cx,
+                    SETTINGS_KEY_WIDTH,
+                    "",
+                    pending_value(
+                        cx,
+                        FORGE_HOME_PENDING_NOTE_ID,
+                        format!(
+                            "显式 Forge CLI 路径设置存于数据目录下（{}），切换后随新根生效",
+                            pending.join("studio-settings.json").display()
+                        ),
+                    ),
+                ));
+        }
+        body = body
+            .child(kv_row_w(cx, SETTINGS_KEY_WIDTH, "切换数据目录", switch_row))
+            .child(kv_row_w(
+                cx,
+                SETTINGS_KEY_WIDTH,
+                "",
+                self.forge_home_status_value(cx),
+            ))
+            .child(kv_row_w(
+                cx,
+                SETTINGS_KEY_WIDTH,
+                "共享库路径",
+                mono_value_with_id(cx, FORGE_DB_PATH_ID, db_path),
+            ));
+        if let Some(pending) = self.pending_forge_home.as_ref() {
+            body = body.child(kv_row_w(
+                cx,
+                SETTINGS_KEY_WIDTH,
+                "",
+                pending_value(
+                    cx,
+                    FORGE_DB_PENDING_ID,
+                    format!("重启后生效 → {}", forge_db_path(pending).display()),
+                ),
+            ));
+        }
+        body.child(kv_row_w(
+            cx,
+            SETTINGS_KEY_WIDTH,
+            "主题",
+            plain_value(cx, theme_name),
         ))
-        .child(kv_row_w(cx, 108., "切换数据目录", switch_row))
-        .child(kv_row_w(cx, 108., "", self.forge_home_status_value(cx)))
         .child(kv_row_w(
             cx,
-            108.,
-            "共享库路径",
-            mono_value_with_id(cx, FORGE_DB_PATH_ID, db_path),
-        ))
-        .child(kv_row_w(cx, 108., "主题", plain_value(cx, theme_name)))
-        .child(kv_row_w(
-            cx,
-            108.,
+            SETTINGS_KEY_WIDTH,
             "默认窗口尺寸",
             mono_value(cx, window_size),
         ))
@@ -808,7 +936,40 @@ impl SettingsPage {
     fn effective_path(&self) -> Option<&Path> {
         self.snapshot
             .as_ref()
-            .and_then(|snapshot| snapshot.effective.as_deref())
+            .and_then(|snapshot| snapshot.effective.as_ref())
+            .map(|location| location.path.as_path())
+    }
+
+    /// 生效 CLI 所在目录；CLI 本就来自 PATH 时为 None（无需再加 PATH）。
+    #[must_use]
+    pub fn effective_cli_dir(&self) -> Option<PathBuf> {
+        let location = self.snapshot.as_ref()?.effective.as_ref()?;
+        (location.level != ForgeCliLevel::ProcessPath)
+            .then(|| location.path.parent().map(Path::to_path_buf))
+            .flatten()
+    }
+
+    /// 「加入 PATH」手抄行全文：指向生效 CLI 目录；无 CLI / 已在 PATH 中时为 None（改显说明）。
+    #[must_use]
+    pub fn path_line_command(&self) -> Option<String> {
+        let cli_dir = self.effective_cli_dir()?;
+        #[cfg(target_os = "macos")]
+        {
+            Some(zshrc::path_line(&cli_dir))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Some(path_line_text(&cli_dir))
+        }
+    }
+
+    /// 「加入 PATH」手抄行的说明：无 CLI / 已在 PATH 中时给出原因而非命令。
+    fn path_note(&self) -> Option<String> {
+        let Some(location) = self.snapshot.as_ref().and_then(|s| s.effective.as_ref()) else {
+            return Some("未找到 Forge CLI，定位后可再加入 PATH".to_owned());
+        };
+        (location.level == ForgeCliLevel::ProcessPath)
+            .then(|| format!("已在 PATH 中：{}", location.path.display()))
     }
 
     #[must_use]
@@ -829,8 +990,7 @@ impl SettingsPage {
                     let (settings, load_warning) = settings::load(&forge_root);
                     ForgeCliSnapshot {
                         saved_path: settings.forge_cli_path,
-                        effective: catalog::forge_cli_location(&forge_root)
-                            .map(|location| location.path),
+                        effective: catalog::forge_cli_location(&forge_root),
                         load_warning,
                     }
                 })
@@ -888,13 +1048,15 @@ impl SettingsPage {
         if self.path_writing || self.snapshot.is_none() || self.path_enabled.is_none() {
             return;
         }
+        let Some(cli_dir) = self.effective_cli_dir() else {
+            return;
+        };
         self.path_writing = true;
         cx.notify();
         let probe = zshrc_toggle::zshrc_probe(cx);
-        let forge_root = self.forge_root.clone();
         cx.spawn(async move |page, cx| {
             let written = cx
-                .background_spawn(async move { zshrc_toggle::write(&probe, &forge_root, enable) })
+                .background_spawn(async move { zshrc_toggle::write(&probe, &cli_dir, enable) })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.path_writing = false;
@@ -962,7 +1124,7 @@ impl SettingsPage {
         let check_path = next_path.clone();
         cx.spawn(async move |page, cx| {
             enum SaveOutcome {
-                Saved(Option<PathBuf>),
+                Saved(Option<ForgeCliLocation>),
                 PathMissing,
                 StoreFailed(std::io::Error),
             }
@@ -974,9 +1136,7 @@ impl SettingsPage {
                         return SaveOutcome::PathMissing;
                     }
                     match settings::store(&forge_root, &settings) {
-                        Ok(()) => SaveOutcome::Saved(
-                            catalog::forge_cli_location(&forge_root).map(|location| location.path),
-                        ),
+                        Ok(()) => SaveOutcome::Saved(catalog::forge_cli_location(&forge_root)),
                         Err(error) => SaveOutcome::StoreFailed(error),
                     }
                 })
@@ -1009,7 +1169,7 @@ impl SettingsPage {
 
     fn finish_save(
         &mut self,
-        saved: std::io::Result<Option<PathBuf>>,
+        saved: std::io::Result<Option<ForgeCliLocation>>,
         next_path: Option<PathBuf>,
         restoring: bool,
         window: &mut Window,
@@ -1049,6 +1209,15 @@ impl SettingsPage {
             );
         if ready {
             row = row.child(
+                Button::new(CLI_BROWSE_ID)
+                    .small()
+                    .label("浏览…")
+                    .disabled(self.saving)
+                    .on_click(cx.listener(|_, _, _, cx| Self::browse_forge_cli(cx))),
+            );
+        }
+        if ready {
+            row = row.child(
                 Button::new("settings-forge-cli-save")
                     .small()
                     .primary()
@@ -1061,8 +1230,18 @@ impl SettingsPage {
         }
         let mut body = v_flex()
             .gap(px(4.))
-            .child(kv_row_w(cx, 108., "Forge CLI 可执行文件路径", row))
-            .child(kv_row_w(cx, 108., "", self.path_status_value(cx)));
+            .child(kv_row_w(
+                cx,
+                SETTINGS_KEY_WIDTH,
+                "Forge CLI 可执行文件路径",
+                row,
+            ))
+            .child(kv_row_w(
+                cx,
+                SETTINGS_KEY_WIDTH,
+                "",
+                self.path_status_value(cx),
+            ));
         if let Some(warning) = self
             .snapshot
             .as_ref()
@@ -1070,7 +1249,7 @@ impl SettingsPage {
         {
             body = body.child(kv_row_w(
                 cx,
-                108.,
+                SETTINGS_KEY_WIDTH,
                 "",
                 div()
                     .id("settings-load-warning")
@@ -1112,6 +1291,15 @@ impl SettingsPage {
     }
 
     fn path_rows(&self, cx: &mut Context<Self>, body: Div) -> Div {
+        if self.effective_cli_dir().is_none() {
+            let note = self.path_note().unwrap_or_default();
+            return body.child(kv_row_w(
+                cx,
+                SETTINGS_KEY_WIDTH,
+                PATH_ROW_LABEL,
+                path_note_value(cx, &note),
+            ));
+        }
         #[cfg(target_os = "macos")]
         {
             let enabled = self.path_enabled.unwrap_or(false);
@@ -1121,7 +1309,7 @@ impl SettingsPage {
             });
             let body = body.child(kv_row_w(
                 cx,
-                108.,
+                SETTINGS_KEY_WIDTH,
                 PATH_ROW_LABEL,
                 zshrc_toggle::toggle(enabled, disabled, move |checked, window, cx| {
                     on_toggle(checked, window, cx);
@@ -1130,7 +1318,7 @@ impl SettingsPage {
             let body = match &self.path_read_error {
                 Some(error) => body.child(kv_row_w(
                     cx,
-                    108.,
+                    SETTINGS_KEY_WIDTH,
                     "",
                     div()
                         .id("settings-path-read-error")
@@ -1143,21 +1331,33 @@ impl SettingsPage {
             };
             body.child(kv_row_w(
                 cx,
-                108.,
+                SETTINGS_KEY_WIDTH,
                 "",
-                path_line_value(cx, &zshrc::path_line(&self.forge_root)),
+                path_line_value(cx, &self.path_line_command().unwrap_or_default()),
             ))
         }
         #[cfg(not(target_os = "macos"))]
         {
             body.child(kv_row_w(
                 cx,
-                108.,
+                SETTINGS_KEY_WIDTH,
                 PATH_ROW_LABEL,
-                path_line_value(cx, &path_line_text(&self.forge_root)),
+                path_line_value(cx, &self.path_line_command().unwrap_or_default()),
             ))
         }
     }
+}
+
+/// 「加入 PATH」行的说明态（无 CLI / 已在 PATH 中）：muted 文本，无复制按钮。
+fn path_note_value(cx: &App, text: &str) -> AnyElement {
+    div()
+        .id(PATH_NOTE_ID)
+        .test_support()
+        .min_w_0()
+        .text_size(px(12.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_owned())
+        .into_any_element()
 }
 
 #[must_use]
@@ -1186,16 +1386,46 @@ pub fn theme_label(mode: ThemeMode) -> &'static str {
     }
 }
 
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("⌘K", "命令面板"),
-    ("⌘[ / ⌘]", "后退 / 前进"),
-    ("⌘B / ⌘⇧B", "切换一级侧栏 / 切换项目左树"),
-    ("Esc", "关闭当前弹窗或返回上一层"),
-    ("⌘S / ⌘F", "保存 / 搜索过滤"),
-];
+/// 快捷键速查行：键帽按当前平台取自 shell/shortcuts 键位表（与顶栏、命令面板同源），
+/// 描述按动作映射；Esc 不在键位表内，单列一行。
+#[must_use]
+fn shortcut_rows(platform: Platform) -> Vec<(String, &'static str)> {
+    let bindings = shortcuts::bindings(platform);
+    let label = |action: Action| {
+        bindings
+            .iter()
+            .find(|binding| binding.action == action)
+            .map_or_else(String::new, |binding| binding.label(platform))
+    };
+    vec![
+        (label(Action::CommandPalette), "命令面板"),
+        (
+            format!("{} / {}", label(Action::Back), label(Action::Forward)),
+            "后退 / 前进",
+        ),
+        (
+            format!(
+                "{} / {}",
+                label(Action::ToggleLeftPanel),
+                label(Action::ToggleRightPanel)
+            ),
+            "切换一级侧栏 / 切换项目左树",
+        ),
+        ("Esc".to_owned(), "关闭当前弹窗或返回上一层"),
+        (
+            format!("{} / {}", label(Action::Save), label(Action::Find)),
+            "保存 / 搜索过滤",
+        ),
+    ]
+}
 
+/// 单行值：超长省略号；带 id 的值另给悬停全文。
 fn mono_value(cx: &App, value: impl Into<SharedString>) -> AnyElement {
     div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(12.5))
         .text_color(cx.theme().foreground)
@@ -1205,22 +1435,44 @@ fn mono_value(cx: &App, value: impl Into<SharedString>) -> AnyElement {
 
 fn mono_value_with_id(cx: &App, id: &'static str, value: impl Into<SharedString>) -> AnyElement {
     let text = value.into();
+    let label = text.clone();
+    let full = text.clone();
     div()
         .id(id)
-        .aria_label(text.clone())
+        .aria_label(label)
         .test_support()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(12.5))
         .text_color(cx.theme().foreground)
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
         .child(text)
         .into_any_element()
 }
 
 fn plain_value(cx: &App, value: impl Into<SharedString>) -> AnyElement {
     div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .text_size(px(12.5))
         .text_color(cx.theme().foreground)
         .child(value.into())
+        .into_any_element()
+}
+/// 待生效提示值：muted 文本（「重启后生效 → 新值」）。
+fn pending_value(cx: &App, id: &'static str, text: String) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        .text_size(px(12.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
         .into_any_element()
 }
 
@@ -1230,8 +1482,13 @@ impl Render for SettingsPage {
         let env_body = self.storage_env_body(cx);
 
         let mut shortcut_body = v_flex().gap(px(4.));
-        for (keys, desc) in SHORTCUTS {
-            shortcut_body = shortcut_body.child(kv_row_w(cx, 108., keys, plain_value(cx, *desc)));
+        for (keys, desc) in shortcut_rows(Platform::current()) {
+            shortcut_body = shortcut_body.child(kv_row_w(
+                cx,
+                SETTINGS_KEY_WIDTH,
+                &keys,
+                plain_value(cx, desc),
+            ));
         }
 
         let forge_cli_body = self.forge_cli_body(cx).into_any_element();
@@ -1246,8 +1503,6 @@ impl Render for SettingsPage {
                 div().size_full().overflow_y_scrollbar().p(px(24.)).child(
                     v_flex()
                         .w_full()
-                        .max_w(px(720.))
-                        .mx_auto()
                         .gap(px(14.))
                         .child(
                             div()
@@ -1575,6 +1830,35 @@ mod tests {
         assert!(
             rendered_alert.contains(&appdata_db.display().to_string()),
             "冲突告警应包含冲突候选库路径：{rendered_alert}"
+        );
+    }
+
+    #[test]
+    fn shortcut_rows_follow_platform_key_table() {
+        let windows = shortcut_rows(Platform::WindowsOrLinux);
+        assert_eq!(windows[0].0, "Ctrl+K");
+        assert_eq!(windows[1].0, "Alt+left / Alt+right");
+        assert_eq!(windows[2].0, "Ctrl+B / Ctrl+Shift+B");
+        assert_eq!(windows[4].0, "Ctrl+S / Ctrl+F");
+        assert!(
+            windows.iter().all(|(keys, _)| !keys.contains('⌘')),
+            "Windows / Linux 不得出现 macOS 键帽"
+        );
+        let mac = shortcut_rows(Platform::Macos);
+        assert_eq!(mac[0].0, "⌘K");
+        assert_eq!(mac[1].0, "⌘[ / ⌘]");
+        assert_eq!(mac[2].0, "⌘B / ⌘⇧B");
+    }
+
+    #[test]
+    fn path_commands_take_cli_directory_verbatim() {
+        assert_eq!(
+            windows_path_command(Path::new(r"C:\tools\forge")),
+            r#"setx PATH "%PATH%;C:\tools\forge""#
+        );
+        assert_eq!(
+            linux_path_command(Path::new("/opt/forge/bin")),
+            r#"export PATH="/opt/forge/bin:$PATH""#
         );
     }
 }

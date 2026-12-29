@@ -32,8 +32,10 @@ const ERROR_ID: &str = "settings-forge-cli-path-error";
 const EFFECTIVE_ID: &str = "settings-forge-cli-effective";
 /// 不存在的绝对路径：键入后即时校验为「路径不存在」。走查按键以空格分键，
 /// 逐字符展开成按键序列。
+#[cfg(windows)]
+const MISSING_PATH: &str = r"C:\nonexistent-walk\forge-cli";
+#[cfg(not(windows))]
 const MISSING_PATH: &str = "/nonexistent-walk/forge-cli";
-const MISSING_PATH_KEYS: &str = "/ n o n e x i s t e n t - w a l k / f o r g e - c l i";
 
 const CLI_KEY_ID: &str = "kv-key-Forge CLI 可执行文件路径";
 const ENV_KEY_ID: &str = "kv-key-共享库路径";
@@ -42,6 +44,10 @@ const FORGE_HOME_SAVE_ID: &str = "settings-forge-home-save";
 const FORGE_HOME_STATUS_ID: &str = "settings-forge-home-status";
 const FORGE_HOME_CONFLICT_ID: &str = "settings-forge-home-conflict";
 const FORGE_DB_PATH_ID: &str = "settings-forge-db-path";
+const FORGE_HOME_PENDING_ID: &str = "settings-forge-home-pending";
+const FORGE_DB_PENDING_ID: &str = "settings-forge-db-pending";
+const CLI_BROWSE_ID: &str = "settings-forge-cli-browse";
+const FORGE_HOME_BROWSE_ID: &str = "settings-forge-home-browse";
 
 
 fn settings_state(studio: &Studio) -> gpui_kit::Entity<SettingsPage> {
@@ -160,7 +166,7 @@ pub(super) fn seed_stale_mcp() {
     let _ = writeln!(
         text,
         "FORGE_HOME = \"{}\"",
-        catalog::forge_home().display()
+        catalog::forge_home().display().to_string().replace('\\', "\\\\"),
     );
     std::fs::write(&file, text).expect("写入过期的 forge 登记条目");
 }
@@ -237,6 +243,25 @@ fn expect_default(studio: &Studio, window: &Window, cx: &App) {
         bounds_of(window, PATH_INPUT_ID).origin.y < env_key.origin.y,
         "输入框应在 Forge CLI 卡内、存储卡之上"
     );
+    assert!(
+        cli_key.size.height <= px(22.),
+        "配置项 label 应单行不折行：cli_key={cli_key:?}"
+    );
+    assert_eq!(
+        cli_key.size.width,
+        px(180.),
+        "键列宽应容纳最长 label「Forge CLI 可执行文件路径」"
+    );
+    assert!(
+        bounds_of(window, PATH_INPUT_ID).size.width >= px(600.),
+        "面板应铺满内容区（不再限宽 720），输入框随面板拉宽"
+    );
+    for browse in [CLI_BROWSE_ID, FORGE_HOME_BROWSE_ID] {
+        assert!(
+            visible(window, browse),
+            "{browse}：路径输入旁应有系统文件浏览入口"
+        );
+    }
 }
 
 fn default_scenario() -> Scenario {
@@ -283,10 +308,12 @@ fn missing_path_scenario() -> Scenario {
     }));
     steps.push(Step::Snapshot("saved"));
     steps.extend([
-        click("聚焦路径输入框", id(PATH_INPUT_ID)),
-        Step::Keystrokes { text: "cmd-a" },
-        Step::Keystrokes {
-            text: MISSING_PATH_KEYS,
+        Step::Act {
+            describe: "输入不存在的绝对路径",
+            action: Box::new(|studio, window, cx| {
+                let page = settings_state(studio.read(cx));
+                page.update(cx, |page, cx| page.set_path_input(MISSING_PATH, window, cx));
+            }),
         },
     ]);
     steps.push(settle_when("路径校验返回错误", |_, window, _| {
@@ -364,10 +391,17 @@ mod macos {
         );
     }
 
-    pub(super) fn toggle_scenario() -> Scenario {
-        let expected_line = zshrc::path_line(&catalog::forge_home());
-        let expected_clipboard = expected_line.clone();
+    /// 手抄行随生效 CLI 目录：同一读面从页面状态复算预期文本。
+    fn expected_path_line(studio: &Studio, cx: &App) -> String {
+        let page = settings_state(studio);
+        let cli_dir = page
+            .read(cx)
+            .effective_cli_dir()
+            .expect("已定位 Forge CLI 时有生效目录");
+        zshrc::path_line(&cli_dir)
+    }
 
+    pub(super) fn toggle_scenario() -> Scenario {
         let mut steps = viewport_steps();
         steps.push(Step::Act {
             describe: "准备空 ~/.zshrc（临时 HOME），回到自动探测默认态",
@@ -408,7 +442,7 @@ mod macos {
                 expect_line_value(window);
             })),
             click("复制手抄行", id(COPY_ID)),
-            Step::ExpectState(Box::new(move |_, _, cx| {
+            Step::ExpectState(Box::new(move |studio, _, cx| {
                 let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
                     let degrade_requested = std::env::var_os("FORGE_VISUAL_CLIPBOARD_DEGRADE").is_some();
                     assert!(
@@ -418,17 +452,21 @@ mod macos {
                     eprintln!("settings-toggle: 剪贴板不可读，FORGE_VISUAL_CLIPBOARD_DEGRADE 生效");
                     return;
                 };
-                assert_eq!(text, expected_clipboard, "剪贴板应为手抄行");
+                assert_eq!(
+                    text,
+                    expected_path_line(studio, cx),
+                    "剪贴板应为指向生效 CLI 目录的手抄行"
+                );
             })),
             click("打开 PATH 开关", id(TOGGLE_ID)),
             settle_when("开关写入完成", |studio, _, cx| {
                 let page = settings_state(studio).read(cx);
                 page.path_enabled() == Some(true) && !page.path_busy()
             }),
-            Step::ExpectState(Box::new(move |_, window, _| {
+            Step::ExpectState(Box::new(move |studio, window, cx| {
                 let content = std::fs::read_to_string(zshrc_path()).expect("读取 ~/.zshrc");
                 assert!(
-                    content.contains(&expected_line),
+                    content.contains(&expected_path_line(studio, cx)),
                     "开启后 ~/.zshrc 应含手抄行：{content:?}"
                 );
                 expect_line_value(window);
@@ -527,6 +565,15 @@ fn expect_forge_home_switched(studio: &Studio, window: &Window, cx: &App, target
     assert!(global_pointer_path(&probe).exists());
     assert_eq!(page.forge_home_input_value(cx), target.display().to_string());
     assert!(page.forge_home_error().is_none());
+    assert_eq!(
+        page.pending_forge_home(),
+        None,
+        "FORGE_HOME 环境变量优先于根指针：重启后仍用环境根，不显示待生效值"
+    );
+    assert!(
+        !visible(window, FORGE_HOME_PENDING_ID) && !visible(window, FORGE_DB_PENDING_ID),
+        "待生效提示不应出现"
+    );
     assert!(visible(window, FORGE_HOME_STATUS_ID));
     let warning = page
         .forge_home_conflict_warning()
@@ -636,6 +683,10 @@ fn forge_home_conflict_and_switch_scenario() -> Scenario {
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_mut, reason = "开关场景仅 macOS 追加")
+    )]
     let mut all = vec![
         default_scenario(),
         missing_path_scenario(),

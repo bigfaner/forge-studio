@@ -23,29 +23,35 @@ pub enum ZshrcError {
     Io(#[source] io::Error),
 }
 
+/// `cli_dir` 是生效 Forge CLI 所在目录（不是 forge 根）：手抄行与标记行都指向它。
 #[must_use]
-pub fn path_line(forge_home: &Path) -> String {
-    format!(
-        "export PATH=\"{}:$PATH\" {MARKER}",
-        forge_home.join("bin").display()
-    )
+pub fn path_line(cli_dir: &Path) -> String {
+    format!("export PATH=\"{}:$PATH\" {MARKER}", cli_dir.display())
 }
 
 pub fn is_enabled(probe: &impl EnvProbe) -> Result<bool, ZshrcError> {
     Ok(zshrc(probe)?.has_marker())
 }
 
-pub fn enable(probe: &impl EnvProbe, forge_home: &Path) -> Result<(), ZshrcError> {
+/// 写入指向 `cli_dir` 的标记行；已有指向其它目录的标记行一并替换。
+pub fn enable(probe: &impl EnvProbe, cli_dir: &Path) -> Result<(), ZshrcError> {
     let file = zshrc(probe)?;
     let content = file.writable_content()?;
-    if content.contains(MARKER) {
+    let line = path_line(cli_dir);
+    let marker_lines: Vec<&str> = content.lines().filter(|l| l.contains(MARKER)).collect();
+    if marker_lines.len() == 1 && marker_lines[0].trim() == line {
         return Ok(());
     }
-    let mut next = content.to_owned();
+    let mut next = String::with_capacity(content.len());
+    for existing in content.split_inclusive('\n') {
+        if !existing.contains(MARKER) {
+            next.push_str(existing);
+        }
+    }
     if !next.is_empty() && !next.ends_with('\n') {
         next.push('\n');
     }
-    next.push_str(&path_line(forge_home));
+    next.push_str(&line);
     next.push('\n');
     file.overwrite(&next)
 }

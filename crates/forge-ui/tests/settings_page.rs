@@ -131,7 +131,7 @@ fn write_executable(path: &Path) {
 fn settings_page_echoes_saved_path_and_restores_auto_detection(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().expect("forge 根");
     let home = home.path();
-    let auto_exe = home.join("bin").join("forge");
+    let auto_exe = forge_infra::forge_home::forge_cli_path(home);
     write_executable(&auto_exe);
     let explicit = home.join("custom").join("forge-cli");
     write_executable(&explicit);
@@ -206,7 +206,7 @@ fn settings_page_echoes_saved_path_and_restores_auto_detection(cx: &mut TestAppC
 fn settings_page_saves_new_path_and_integration_rescans(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().expect("forge 根");
     let home = home.path();
-    let auto_exe = home.join("bin").join("forge");
+    let auto_exe = forge_infra::forge_home::forge_cli_path(home);
     write_executable(&auto_exe);
     let explicit = home.join("custom").join("forge-cli");
     write_executable(&explicit);
@@ -245,6 +245,18 @@ fn settings_page_saves_new_path_and_integration_rescans(cx: &mut TestAppContext)
     assert_eq!(
         settings_page.read_with(cx, |page, _| page.effective_path_label()),
         format!("当前生效：{}", explicit.display())
+    );
+    let cli_dir = explicit.parent().expect("显式 CLI 所在目录").to_path_buf();
+    #[cfg(windows)]
+    let expected_line = windows_path_command(&cli_dir);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let expected_line = linux_path_command(&cli_dir);
+    #[cfg(target_os = "macos")]
+    let expected_line = forge_infra::forge_home::zshrc::path_line(&cli_dir);
+    assert_eq!(
+        settings_page.read_with(cx, |page, _| page.path_line_command()),
+        Some(expected_line),
+        "「加入 PATH」手抄行应随显式设置的 CLI 目录"
     );
     assert_eq!(
         integration.read_with(cx, |page, _| page.env_exe()),
@@ -438,10 +450,17 @@ mod path_validation {
             Some(plain.clone()),
             "新值落盘"
         );
+        #[cfg(unix)]
         assert_eq!(
             page.read_with(cx, |page, _| page.effective_path_label()),
             "当前生效：未找到",
             "解析器 fail-closed 显示「未找到」"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            page.read_with(cx, |page, _| page.effective_path_label()),
+            format!("当前生效：{}", plain.display()),
+            "Windows 以存在性判可执行，无执行位可查"
         );
     }
 }
@@ -611,17 +630,158 @@ mod path_toggle {
 }
 
 #[test]
-fn windows_path_command_quotes_setx_line_with_backslash_bin() {
+fn windows_path_command_takes_cli_directory() {
     assert_eq!(
-        windows_path_command(Path::new(r"C:\Users\dev\.forge")),
+        windows_path_command(Path::new(r"C:\Users\dev\.forge\bin")),
         r#"setx PATH "%PATH%;C:\Users\dev\.forge\bin""#
     );
 }
 
 #[test]
-fn linux_path_command_quotes_export_line() {
+fn linux_path_command_takes_cli_directory() {
     assert_eq!(
-        linux_path_command(Path::new("/home/dev/.forge")),
+        linux_path_command(Path::new("/home/dev/.forge/bin")),
         r#"export PATH="/home/dev/.forge/bin:$PATH""#
     );
+}
+
+mod pending_forge_home {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use forge_infra::ports::EnvProbe;
+    use gpui_kit::WindowHandle;
+
+    use super::*;
+
+    struct HomeProbe {
+        home: PathBuf,
+        vars: BTreeMap<&'static str, String>,
+    }
+
+    impl EnvProbe for HomeProbe {
+        fn env_var(&self, name: &str) -> Option<String> {
+            if name == "USERPROFILE" {
+                return Some(self.home.display().to_string());
+            }
+            self.vars.get(name).cloned()
+        }
+
+        fn path_exists(&self, _: &Path) -> bool {
+            false
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.home.clone()
+        }
+    }
+
+    fn frame(window: WindowHandle<Root>, cx: &mut TestAppContext) {
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .expect("渲染设置页");
+        cx.run_until_parked();
+    }
+
+    fn wait_for(
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+        what: &str,
+        ready: impl Fn(&gpui_kit::Window) -> bool,
+    ) {
+        for _ in 0..60 {
+            frame(window, cx);
+            let done = cx
+                .update_window(window.into(), |_, window, _| ready(window))
+                .expect("读设置页");
+            if done {
+                return;
+            }
+        }
+        panic!("{what} 未收敛");
+    }
+
+    fn visible(window: &gpui_kit::Window, id: &'static str) -> bool {
+        window
+            .try_find(gpui_kit::ElementId::from(id))
+            .is_some_and(|element| element.visible())
+    }
+
+    fn type_into(window: WindowHandle<Root>, cx: &mut TestAppContext, text: &str) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click("settings-forge-home-input", cx);
+            window.press("ctrl-a", cx);
+            window.input(text, cx);
+            window.press("enter", cx);
+        })
+        .expect("输入目标根");
+        cx.run_until_parked();
+    }
+
+    fn click_save(window: WindowHandle<Root>, cx: &mut TestAppContext) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click("settings-forge-home-save", cx);
+        })
+        .expect("点击保存");
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn saving_pointer_shows_pending_root_until_it_equals_current(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            forge_ui::apply_studio_theme(cx);
+        });
+        let tmp = tempfile::tempdir().expect("临时目录");
+        let current_root = tmp.path().join("current");
+        let target = tmp.path().join("switched");
+        let probe = Arc::new(HomeProbe {
+            home: tmp.path().join("home"),
+            vars: BTreeMap::new(),
+        });
+        let window = cx.add_window(|window, cx| {
+            Root::new(
+                SettingsPage::with_probe(current_root.clone(), probe, window, cx),
+                window,
+                cx,
+            )
+        });
+
+        wait_for(window, cx, "forge_home 快照就绪", |window| {
+            visible(window, "settings-forge-home-save")
+        });
+        let pending_before = cx
+            .update_window(window.into(), |_, window, _| {
+                visible(window, "settings-forge-home-pending")
+            })
+            .expect("读设置页");
+        assert!(!pending_before, "未切换时不显示待生效值");
+
+        type_into(window, cx, &target.display().to_string());
+        click_save(window, cx);
+        wait_for(window, cx, "待生效新根出现", |window| {
+            visible(window, "settings-forge-home-pending")
+        });
+        cx.update_window(window.into(), |_, window, _| {
+            for id in [
+                "settings-forge-home-pending",
+                "settings-forge-home-pending-note",
+                "settings-forge-db-pending",
+            ] {
+                assert!(
+                    visible(window, id),
+                    "{id} 应在场：待生效根 / 说明 / 待生效库路径"
+                );
+            }
+        })
+        .expect("读待生效行");
+
+        type_into(window, cx, &current_root.display().to_string());
+        click_save(window, cx);
+        wait_for(
+            window,
+            cx,
+            "待生效值随新根等于当前根而消失",
+            |window| !visible(window, "settings-forge-home-pending"),
+        );
+    }
 }
