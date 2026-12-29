@@ -1,21 +1,53 @@
-use mermaid_rs_renderer::{LayoutConfig, RenderOptions};
+use std::sync::OnceLock;
+
+use merman::{OperationControl, Renderer, SvgEnvironment};
+use merman_export::NativeFontOptions;
 
 use crate::diagrams::fallback::Fallback;
 use crate::diagrams::theme::DiagramTheme;
 
-pub const DIAGRAMS_LIB_VERSION: &str = "0.2.2+forge.5";
+pub const DIAGRAMS_LIB_VERSION: &str = "merman-0.14.0";
 pub const MAX_SOURCE_LEN: usize = 32 * 1024;
 pub const WARMUP_SOURCE: &str = "flowchart LR\n  A[开始] --> B[结束]\n";
+
+static RENDERER: OnceLock<Renderer> = OnceLock::new();
+static SVG_ENVIRONMENT: OnceLock<Result<SvgEnvironment, String>> = OnceLock::new();
+
+fn shared_renderer() -> &'static Renderer {
+    RENDERER.get_or_init(Renderer::new)
+}
+
+fn shared_svg_environment() -> Result<SvgEnvironment, Fallback> {
+    let environment = SVG_ENVIRONMENT.get_or_init(|| {
+        let control = OperationControl::default();
+        let font_context = NativeFontOptions::default()
+            .with_system_fonts(true)
+            .load(&control)
+            .map_err(|error| error.to_string())?;
+        SvgEnvironment::default()
+            .with_native_font_context(font_context)
+            .map_err(|error| error.to_string())
+    });
+    environment.clone().map_err(Fallback::Render)
+}
 
 pub fn render_svg(source: &str, theme: &DiagramTheme) -> Result<String, Fallback> {
     if source.len() > MAX_SOURCE_LEN {
         return Err(Fallback::TooLong);
     }
-    let options = RenderOptions {
-        theme: theme.to_lib_theme(),
-        layout: LayoutConfig::default(),
-    };
-    mermaid_rs_renderer::render_with_options(source, options)
+    let renderer = shared_renderer();
+    let environment = shared_svg_environment()?;
+    let merman_theme = theme.to_lib_theme();
+    let request = renderer
+        .default_svg_request()
+        .with_auto_output_profile()
+        .with_environment(environment)
+        .with_prefer_shoal_layout(true)
+        .with_native_theme(merman_theme.selection)
+        .with_background(merman_theme.background_color);
+    renderer
+        .render_svg_with(source, request, OperationControl::default())
+        .map(|output| output.svg().to_owned())
         .map_err(|error| Fallback::Render(error.to_string()))
 }
 

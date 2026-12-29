@@ -3,7 +3,6 @@ members = ["crates/*", "lints"]
 resolver = "3"
 
 [patch.crates-io]
-mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
 gpui-component = { path = "vendor/gpui-component" }
 
 [workspace.package]

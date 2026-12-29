@@ -35,7 +35,8 @@ forge-project.workspace = true
 forge-spec.workspace = true
 forge-task.workspace = true
 gpui-kit.workspace = true
-mermaid-rs-renderer = { version = "0.2.2", default-features = false }
+merman = { version = "0.14.0", features = ["all-diagrams", "svg", "parity-svg", "layout-shoal", "system-fonts"] }
+merman-export = { version = "0.14.0", features = ["system-fonts"] }
 
 [dev-dependencies]
 forge-infra.workspace = true

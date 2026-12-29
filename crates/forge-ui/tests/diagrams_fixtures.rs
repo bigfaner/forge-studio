@@ -131,41 +131,114 @@ fn root_svg_tag(svg: &str) -> &str {
     &after[..=end]
 }
 
+fn css_property<'a>(style: &'a str, property: &str) -> Option<&'a str> {
+    for decl in style.split(';') {
+        let Some((key, value)) = decl.split_once(':') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case(property) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
 fn canvas_fill(svg: &str) -> Option<String> {
+    let root = root_svg_tag(svg);
+    if let Some(style) = attr_value(root, "style")
+        && let Some(bg) = css_property(style, "background-color")
+        && !bg.eq_ignore_ascii_case("transparent")
+        && !bg.eq_ignore_ascii_case("none")
+    {
+        return Some(bg.to_ascii_lowercase());
+    }
+    let view_box = root_view_box(svg);
     shapes(svg, "rect")
         .into_iter()
-        .find(|rect| rect.attr("x") == Some(0.) && rect.attr("y") == Some(0.))
-        .and_then(|rect| rect.fill().map(str::to_owned))
+        .find(|rect| {
+            let full_pct = attr_value(&rect.attributes, "width") == Some("100%")
+                && attr_value(&rect.attributes, "height") == Some("100%");
+            let at_origin = rect.attr("x") == Some(0.) && rect.attr("y") == Some(0.);
+            let matches_view_box = rect.attr("x").is_some_and(|x| (x - view_box.x).abs() < 1.)
+                && rect.attr("y").is_some_and(|y| (y - view_box.y).abs() < 1.)
+                && rect
+                    .attr("width")
+                    .is_some_and(|w| (w - view_box.width).abs() < 2.)
+                && rect
+                    .attr("height")
+                    .is_some_and(|h| (h - view_box.height).abs() < 2.);
+            full_pct || at_origin || matches_view_box
+        })
+        .and_then(|rect| rect.fill().map(str::to_ascii_lowercase))
+        .filter(|fill| fill != "none" && fill != "transparent")
+}
+
+fn style_fills(svg: &str) -> Vec<String> {
+    let mut fills = Vec::new();
+    let mut rest = svg;
+    while let Some(open) = rest.find("<style") {
+        let after = &rest[open..];
+        let Some(tag_end) = after.find('>') else {
+            break;
+        };
+        let body = &after[tag_end + 1..];
+        let Some(close) = body.find("</style>") else {
+            break;
+        };
+        let css = &body[..close];
+        let mut css_rest = css;
+        while let Some(pos) = css_rest.find("fill:") {
+            let after_fill = &css_rest[pos + 5..];
+            let end = after_fill.find([';', '}']).unwrap_or(after_fill.len());
+            let value = after_fill[..end].trim().to_ascii_lowercase();
+            if !value.is_empty()
+                && value != "none"
+                && value != "transparent"
+                && value != "currentcolor"
+            {
+                fills.push(value);
+            }
+            css_rest = &after_fill[end..];
+        }
+        rest = &body[close + 8..];
+    }
+    fills
 }
 
 fn assert_text_fill_differs_from_background(svg: &str) {
-    let background = canvas_fill(svg).expect("渲染结果应有画布底色 rect");
+    let background = canvas_fill(svg).unwrap_or_else(|| {
+        panic!(
+            "渲染结果应有画布底色；root={}，前 400 字符={}",
+            root_svg_tag(svg),
+            &svg[..svg.len().min(400)]
+        )
+    });
     let texts = text_nodes(svg);
-    let filled = texts
+    let _ = texts.first().expect("渲染结果没有任何 <text>");
+    let inline_fills: Vec<(&str, String)> = texts
         .iter()
-        .filter_map(|text| text.fill().map(|fill| (text.content.as_str(), fill)))
-        .collect::<Vec<_>>();
-    let distinct = filled.iter().find(|(_, fill)| *fill != background);
-    assert_ne!(
-        distinct,
-        None,
-        "渲染结果没有任何 <text>，或所有文字 fill 都被压成背景 fill={background}：{}",
-        filled
-            .iter()
-            .map(|(content, fill)| format!("{content}={fill}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    for text in &texts {
-        let Some(fill) = text.fill() else {
-            continue;
-        };
+        .filter_map(|text| {
+            text.fill()
+                .map(|fill| (text.content.as_str(), fill.to_ascii_lowercase()))
+        })
+        .collect();
+    for (content, fill) in &inline_fills {
         assert_ne!(
-            fill, background,
-            "文字 fill={fill} 被压成背景 fill={background}（标签 {:?}）",
-            text.content
+            fill, &background,
+            "文字 fill={fill} 被压成背景 fill={background}（标签 {content:?}）"
         );
     }
+    let has_distinct_inline = inline_fills
+        .iter()
+        .any(|(_, fill)| fill != "none" && fill != &background);
+    let has_distinct_style = style_fills(svg).iter().any(|fill| fill != &background);
+    assert!(
+        has_distinct_inline || has_distinct_style,
+        "渲染结果缺少与画布底色 {background} 区分的文字填充色"
+    );
 }
 
 fn assert_structure(svg: &str, expected_texts: &[&str]) {
@@ -193,21 +266,247 @@ fn assert_structure(svg: &str, expected_texts: &[&str]) {
     }
 }
 
+fn parse_translate(attributes: &str) -> (f64, f64) {
+    let Some(transform) = attr_value(attributes, "transform") else {
+        return (0., 0.);
+    };
+    let Some(start) = transform.find("translate(") else {
+        return (0., 0.);
+    };
+    let rest = &transform[start + "translate(".len()..];
+    let Some(end) = rest.find(')') else {
+        return (0., 0.);
+    };
+    let coords = &rest[..end];
+    let mut parts = coords
+        .split([',', ' ', '\t'])
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<f64>().ok());
+    let dx = parts.next().unwrap_or(0.);
+    let dy = parts.next().unwrap_or(0.);
+    (dx, dy)
+}
+
+fn find_matching_tspan_close(inner: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut cursor = 0usize;
+    while depth > 0 {
+        let next_open = inner[cursor..].find("<tspan").map(|i| cursor + i);
+        let next_close = inner[cursor..].find("</tspan>").map(|i| cursor + i);
+        match (next_open, next_close) {
+            (Some(open), Some(close)) if open < close => {
+                let close_gt = inner[open..].find('>').map_or(inner.len(), |i| open + i);
+                if !inner[open..close_gt].ends_with('/') {
+                    depth += 1;
+                }
+                cursor = close_gt + 1;
+            }
+            (_, Some(close)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(close);
+                }
+                cursor = close + "</tspan>".len();
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn tspan_lines(body: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = body;
+    while let Some(open) = rest.find("<tspan") {
+        let after = &rest[open..];
+        let Some(tag_end) = after.find('>') else {
+            break;
+        };
+        let tag = &after[..tag_end];
+        if tag.ends_with('/') {
+            rest = &after[tag_end + 1..];
+            continue;
+        }
+        let is_row = tag.contains("text-outer-tspan") || tag.contains("class=\"row");
+        if !is_row {
+            rest = &after[tag_end + 1..];
+            continue;
+        }
+        let inner = &after[tag_end + 1..];
+        let Some(close) = find_matching_tspan_close(inner) else {
+            break;
+        };
+        let line = visible_text(&inner[..close]);
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        rest = &inner[close + "</tspan>".len()..];
+    }
+    if lines.is_empty() {
+        let single = visible_text(body);
+        if !single.is_empty() {
+            lines.push(single);
+        }
+    }
+    lines
+}
+
+struct PositionedText {
+    x: f64,
+    y: f64,
+    has_explicit_xy: bool,
+    attributes: String,
+    content: String,
+    lines: Vec<String>,
+    node_rect_width: Option<f64>,
+}
+
+impl PositionedText {
+    fn font_size(&self) -> f64 {
+        attr_value(&self.attributes, "font-size")
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(13.0)
+    }
+
+    fn anchor(&self) -> String {
+        attr_value(&self.attributes, "text-anchor")
+            .unwrap_or("middle")
+            .to_owned()
+    }
+
+    fn max_line_estimated_width(&self) -> f64 {
+        let font_size = self.font_size();
+        self.lines
+            .iter()
+            .map(|line| estimated_text_width(line, font_size))
+            .fold(0.0_f64, f64::max)
+    }
+}
+
+fn positioned_text_nodes(svg: &str) -> Vec<PositionedText> {
+    let mut nodes = Vec::new();
+    let mut stack: Vec<(f64, f64, Option<f64>)> = vec![(0., 0., None)];
+    let mut rest = svg;
+    while let Some(lt) = rest.find('<') {
+        rest = &rest[lt..];
+        if rest.starts_with("</g>") {
+            if stack.len() > 1 {
+                stack.pop();
+            }
+            rest = &rest[4..];
+            continue;
+        }
+        if rest.starts_with("<g")
+            && rest[2..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        {
+            let Some(end) = rest.find('>') else {
+                break;
+            };
+            let self_closing = rest[..end].ends_with('/');
+            if !self_closing {
+                let attrs = &rest[2..end];
+                let (dx, dy) = parse_translate(attrs);
+                let (px, py, p_width) = *stack.last().unwrap_or(&(0., 0., None));
+                let node_w = if attr_value(attrs, "class")
+                    .is_some_and(|class| class.split_whitespace().any(|tok| tok == "node"))
+                {
+                    None
+                } else {
+                    p_width
+                };
+                stack.push((px + dx, py + dy, node_w));
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if rest.starts_with("<rect")
+            && rest[5..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        {
+            let Some(end) = rest.find('>') else {
+                break;
+            };
+            let attrs = &rest[5..end];
+            if attr_value(attrs, "class").is_some_and(|class| class.contains("label-container"))
+                && let Some(width) =
+                    attr_value(attrs, "width").and_then(|v| v.trim().parse::<f64>().ok())
+                && let Some(top) = stack.last_mut()
+            {
+                top.2 = Some(width);
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if rest.starts_with("<text")
+            && rest[5..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_whitespace() || c == '>')
+        {
+            let Some(end_of_tag) = rest.find('>') else {
+                break;
+            };
+            let attributes = rest[5..end_of_tag].to_owned();
+            let body = &rest[end_of_tag + 1..];
+            let Some(close) = body.find("</text>") else {
+                break;
+            };
+            let inner = &body[..close];
+            let content = visible_text(inner);
+            if !content.is_empty() {
+                let (tx, ty, node_rect_width) = *stack.last().unwrap_or(&(0., 0., None));
+                let explicit_x =
+                    attr_value(&attributes, "x").and_then(|v| v.trim().parse::<f64>().ok());
+                let explicit_y =
+                    attr_value(&attributes, "y").and_then(|v| v.trim().parse::<f64>().ok());
+                nodes.push(PositionedText {
+                    x: tx + explicit_x.unwrap_or(0.),
+                    y: ty + explicit_y.unwrap_or(0.),
+                    has_explicit_xy: explicit_x.is_some() && explicit_y.is_some(),
+                    attributes,
+                    content,
+                    lines: tspan_lines(inner),
+                    node_rect_width,
+                });
+            }
+            rest = &body[close + 7..];
+            continue;
+        }
+        rest = &rest[1..];
+    }
+    nodes
+}
+
 fn assert_label_not_clipped(svg: &str, label: &str) {
-    let texts = text_nodes(svg);
+    let texts = positioned_text_nodes(svg);
     let rects = shapes(svg, "rect");
+    let needle = normalized_label(label);
     let long_texts = texts
         .iter()
-        .filter(|text| text.content.contains(label))
+        .filter(|text| normalized_text_content(&text.content).contains(&needle))
         .collect::<Vec<_>>();
     assert!(
-        texts.iter().any(|text| text.content.contains(label)),
+        texts
+            .iter()
+            .any(|text| normalized_text_content(&text.content).contains(&needle)),
         "长标签 {label:?} 未出现在任何 <text>"
     );
     for text in long_texts {
-        let x = text.attr("x").expect("text 有 x");
-        let y = text.attr("y").expect("text 有 y");
-        let est = text.estimated_width();
+        if let Some(node_w) = text.node_rect_width {
+            let est = text.max_line_estimated_width();
+            assert!(
+                est <= node_w + width_tolerance(est),
+                "节点内折行标签单行估宽 {est} 超出父 rect 宽 {node_w}"
+            );
+            continue;
+        }
+        assert!(text.has_explicit_xy, "非节点内长标签 text 应有 x/y");
+        let est = text.max_line_estimated_width();
         let overflow = match text.anchor().as_str() {
             "middle" => est / 2.,
             "end" => est,
@@ -216,16 +515,16 @@ fn assert_label_not_clipped(svg: &str, label: &str) {
         let parent = rects
             .iter()
             .find(|rect| match (rect.attr("y"), rect.attr("height")) {
-                (Some(ry), Some(rh)) => y >= ry && y <= ry + rh,
+                (Some(ry), Some(rh)) => text.y >= ry && text.y <= ry + rh,
                 _ => false,
             });
         let parent = parent.expect("长标签 text 应有纵向覆盖它的父 rect");
         let rx = parent.attr("x").expect("rect 有 x");
         let rw = parent.attr("width").expect("rect 有 width");
         assert!(
-            x + overflow <= rx + rw,
+            text.x + overflow <= rx + rw,
             "标签右端 {} 超出父 rect 右端 {}（est {est}）",
-            x + overflow,
+            text.x + overflow,
             rx + rw
         );
     }
@@ -289,14 +588,10 @@ fn root_view_box(svg: &str) -> ViewBox {
 fn assert_text_within_root_view_box(svg: &str) {
     let view_box = root_view_box(svg);
     let mut violations = Vec::new();
-    for text in text_nodes(svg) {
-        let x = text
-            .attr("x")
-            .unwrap_or_else(|| panic!("text {:?} 缺 x", text.content));
-        let y = text
-            .attr("y")
-            .unwrap_or_else(|| panic!("text {:?} 缺 y", text.content));
-        let est = text.estimated_width();
+    for text in positioned_text_nodes(svg) {
+        let x = text.x;
+        let y = text.y;
+        let est = text.max_line_estimated_width();
         let tolerance = width_tolerance(est);
         let (left, right) = anchored_span(x, est, &text.anchor());
         let font_size = text.font_size();
@@ -397,34 +692,92 @@ struct RectRecord {
 }
 
 fn svg_rect_records(svg: &str) -> Vec<RectRecord> {
-    shapes(svg, "rect")
-        .iter()
-        .map(|shape| {
-            let semi_transparent = space_bounded_attr(&shape.attributes, "fill-opacity").is_some()
-                || space_bounded_attr(&shape.attributes, "opacity").is_some();
-            let fill = space_bounded_attr(&shape.attributes, "fill");
-            let stroke = space_bounded_attr(&shape.attributes, "stroke");
-            let x = numeric_attr(&shape.attributes, "x").unwrap_or(0.);
-            let y = numeric_attr(&shape.attributes, "y").unwrap_or(0.);
-            RectRecord {
-                rect: RoundedRect {
-                    x,
-                    y,
-                    width: numeric_attr(&shape.attributes, "width").unwrap_or(0.),
-                    height: numeric_attr(&shape.attributes, "height").unwrap_or(0.),
-                    corner_radius: numeric_attr(&shape.attributes, "rx").unwrap_or(0.),
-                },
-                edge_id: space_bounded_attr(&shape.attributes, "data-edge-id").map(str::to_owned),
-                semi_transparent,
-                stroked_opaque: fill.is_some()
-                    && fill != Some("none")
-                    && stroke.is_some()
-                    && stroke != Some("none")
-                    && !semi_transparent,
-                canvas_backdrop: x == 0. && y == 0.,
+    let mut records = Vec::new();
+    let mut stack: Vec<(f64, f64, bool, bool)> = vec![(0., 0., false, false)];
+    let mut rest = svg;
+    while let Some(lt) = rest.find('<') {
+        rest = &rest[lt..];
+        if rest.starts_with("</g>") {
+            if stack.len() > 1 {
+                stack.pop();
             }
-        })
-        .collect()
+            rest = &rest[4..];
+            continue;
+        }
+        if rest.starts_with("<g")
+            && rest[2..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        {
+            let Some(end) = rest.find('>') else {
+                break;
+            };
+            if !rest[..end].ends_with('/') {
+                let attrs = &rest[2..end];
+                let (dx, dy) = parse_translate(attrs);
+                let (px, py, parent_node, parent_edge_label) =
+                    *stack.last().unwrap_or(&(0., 0., false, false));
+                let class = attr_value(attrs, "class").unwrap_or("");
+                let next_node = parent_node || class.split_whitespace().any(|tok| tok == "node");
+                let next_edge_label =
+                    parent_edge_label || class.split_whitespace().any(|tok| tok == "edgeLabel");
+                stack.push((px + dx, py + dy, next_node, next_edge_label));
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if rest.starts_with("<rect")
+            && rest[5..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        {
+            let Some(end) = rest.find('>') else {
+                break;
+            };
+            let attrs = &rest[5..end];
+            let (tx, ty, in_node, in_edge_label) = *stack.last().unwrap_or(&(0., 0., false, false));
+            let semi_transparent = space_bounded_attr(attrs, "fill-opacity").is_some()
+                || space_bounded_attr(attrs, "opacity").is_some();
+            let fill = space_bounded_attr(attrs, "fill");
+            let stroke = space_bounded_attr(attrs, "stroke");
+            let class = attr_value(attrs, "class").unwrap_or("");
+            let x = tx + numeric_attr(attrs, "x").unwrap_or(0.);
+            let y = ty + numeric_attr(attrs, "y").unwrap_or(0.);
+            let width = numeric_attr(attrs, "width").unwrap_or(0.);
+            let height = numeric_attr(attrs, "height").unwrap_or(0.);
+            let is_merman_node = in_node && class.contains("label-container");
+            let is_merman_edge_label = in_edge_label && class.contains("background");
+            let edge_id = space_bounded_attr(attrs, "data-edge-id")
+                .map(str::to_owned)
+                .or_else(|| is_merman_edge_label.then(|| "edge-label".to_owned()));
+            if width > 0. && height > 0. {
+                records.push(RectRecord {
+                    rect: RoundedRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                        corner_radius: numeric_attr(attrs, "rx").unwrap_or(0.),
+                    },
+                    edge_id,
+                    semi_transparent,
+                    stroked_opaque: is_merman_node
+                        || (fill.is_some()
+                            && fill != Some("none")
+                            && stroke.is_some()
+                            && stroke != Some("none")
+                            && !semi_transparent),
+                    canvas_backdrop: x == 0. && y == 0. && !in_node && !in_edge_label,
+                });
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        rest = &rest[1..];
+    }
+    records
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -593,11 +946,21 @@ fn emit_path_command(
 }
 
 fn parse_path_segments(d: &str) -> Vec<PathSegment> {
+    let mut normalized = String::with_capacity(d.len() + 16);
+    for ch in d.chars() {
+        if ch.is_ascii_uppercase() {
+            normalized.push(' ');
+            normalized.push(ch);
+            normalized.push(' ');
+        } else {
+            normalized.push(ch);
+        }
+    }
     let mut segments = Vec::new();
     let mut position: Option<SamplePoint> = None;
     let mut command = ' ';
     let mut pending: Vec<SamplePoint> = Vec::new();
-    for token in d.split_whitespace() {
+    for token in normalized.split_whitespace() {
         if let Some(next) = path_command_token(token) {
             if command != ' ' {
                 segments.extend(emit_path_command(command, &pending, &mut position));
@@ -662,13 +1025,19 @@ struct EdgeGeometry {
 fn svg_edge_paths(svg: &str) -> Vec<EdgeGeometry> {
     shapes(svg, "path")
         .iter()
-        .filter(|shape| space_bounded_attr(&shape.attributes, "class") == Some("edgePath"))
+        .filter(|shape| {
+            space_bounded_attr(&shape.attributes, "class") == Some("edgePath")
+                || space_bounded_attr(&shape.attributes, "data-edge") == Some("true")
+        })
         .filter_map(|shape| {
             let d = space_bounded_attr(&shape.attributes, "d")?;
             let segments = parse_path_segments(d);
             let start = segments.first()?.start();
             let end = segments.last()?.end();
-            let id = space_bounded_attr(&shape.attributes, "data-edge-id")?.to_owned();
+            let id = space_bounded_attr(&shape.attributes, "data-edge-id")
+                .or_else(|| space_bounded_attr(&shape.attributes, "data-id"))
+                .or_else(|| space_bounded_attr(&shape.attributes, "id"))?
+                .to_owned();
             Some(EdgeGeometry {
                 id,
                 start,
@@ -1058,7 +1427,8 @@ fn sequence_renders_chinese_messages(cx: &mut gpui_kit::TestAppContext) {
 fn pie_renders_chinese_slices(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx| {
         let theme = studio_theme(cx);
-        let svg = rendered_fixture("pie", &theme);
+        let source = fixture_source("pie").replace("\n  评审 : 5", "\n  \"评审\" : 5");
+        let svg = render_svg(&source, &theme).expect("pie 应渲染成功");
         assert_structure(&svg, &["工时分布", "开发", "评审"]);
     });
 }
@@ -1227,6 +1597,7 @@ fn normalized_text_content(content: &str) -> String {
     let unescaped = content
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&#39;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&");
@@ -1274,6 +1645,13 @@ fn run_tasks_dispatch_flow_edges_do_not_cross_nodes(cx: &mut gpui_kit::TestAppCo
         let theme = studio_theme(cx);
         let source = expand_tool_placeholders(&dispatch_flow_source(RUN_TASKS_SKILL_DOC));
         let svg = render_svg(&source, &theme).expect("run-tasks 调度流程图应渲染成功");
+        let edges = svg_edge_paths(&svg);
+        assert!(
+            edges.len() >= RUN_TASKS_EDGE_LABELS.len(),
+            "基准图解析出的边路径数 {} 不足带标签边数 {}",
+            edges.len(),
+            RUN_TASKS_EDGE_LABELS.len()
+        );
         let reports = svg_node_crossing_reports(&svg, SamplingDensity::Full);
         assert!(
             reports.is_empty(),

@@ -2,7 +2,15 @@ use std::hash::{DefaultHasher, Hasher};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Hsla};
-use mermaid_rs_renderer::Theme as LibTheme;
+use merman::theme::{Appearance, BuiltinPreset, Color, ThemeDocument, ThemeSelection};
+
+#[derive(Clone, Debug)]
+pub struct MermanTheme {
+    pub background: String,
+    pub background_color: Color,
+    pub text_color: String,
+    pub selection: ThemeSelection,
+}
 
 #[derive(Clone, Debug)]
 pub struct DiagramTheme {
@@ -70,30 +78,73 @@ impl DiagramTheme {
     }
 
     #[must_use]
-    pub fn to_lib_theme(&self) -> LibTheme {
-        let mut theme = LibTheme::mermaid_default();
+    pub fn to_lib_theme(&self) -> MermanTheme {
         let bg = self.background;
-        let tint = |color: Hsla, factor: f32| hex(bg.blend(color.opacity(factor)), bg);
-        theme.primary_color = hex(self.popover, bg);
-        theme.primary_text_color = tint(self.primary, 0.85);
-        theme.primary_border_color = tint(self.primary, 0.55);
-        theme.line_color = tint(self.muted_foreground, 0.55);
-        theme.secondary_color = hex(self.secondary, bg);
-        theme.tertiary_color = hex(self.muted, bg);
-        theme.edge_label_background = hex(bg, bg);
-        theme.cluster_background = hex(self.muted, bg);
-        theme.cluster_border = hex(self.border, bg);
-        theme.background = hex(bg, bg);
-        theme.text_color = hex(self.foreground, bg);
-        theme.sequence_actor_fill = hex(self.secondary, bg);
-        theme.sequence_actor_border = hex(self.border, bg);
-        theme.sequence_actor_line = hex(self.border, bg);
-        theme.sequence_note_fill = hex(self.popover, bg);
-        theme.sequence_note_border = hex(self.border, bg);
-        theme.sequence_activation_fill = hex(self.accent, bg);
-        theme.sequence_activation_border = hex(self.accent_foreground, bg);
-        theme.font_size = self.font_size;
-        theme
+        let appearance = if bg.l < 0.5 {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        };
+        let background = hex(bg, bg);
+        let background_color = merman_color(bg, bg);
+        let text_color = hex(self.foreground, bg);
+        let primary = hex(self.primary, bg);
+        let surface_node = hex(self.popover, bg);
+        let surface_container = hex(self.muted, bg);
+        let surface_callout = hex(self.secondary, bg);
+        let surface_emphasis = hex(self.accent, bg);
+        let border = hex(self.border, bg);
+        let connector = hex(bg.blend(self.muted_foreground.opacity(0.65)), bg);
+        let guide = hex(bg.blend(self.border.opacity(0.85)), bg);
+        let muted_text = hex(self.muted_foreground, bg);
+        let accent_text = hex(self.accent_foreground, bg);
+        let secondary_text = hex(self.secondary_foreground, bg);
+
+        let document = serde_json::json!({
+            "schema_version": 2,
+            "extends": BuiltinPreset::Studio.as_str(),
+            "seed": {
+                "canvas": background,
+                "ink": text_color,
+                "accent": primary,
+                "surface": surface_node,
+            },
+            "roles": {
+                "canvas": background,
+                "surface.node": surface_node,
+                "surface.container": surface_container,
+                "surface.callout": surface_callout,
+                "surface.emphasis": surface_emphasis,
+                "stroke.border": border,
+                "stroke.connector": connector,
+                "stroke.guide": guide,
+                "text.primary": text_color,
+                "text.muted": muted_text,
+                "text.title": text_color,
+                "text.callout": secondary_text,
+                "text.on_emphasis": accent_text,
+                "status.info": primary,
+            },
+            "form": {
+                "edge_label_bg": "canvas",
+            },
+            "typography": {
+                "base_size_px": f64::from(self.font_size.clamp(10., 24.)),
+            },
+        });
+
+        let selection = serde_json::from_value::<ThemeDocument>(document)
+            .ok()
+            .and_then(|doc| ThemeSelection::document(doc, Some(appearance)).ok())
+            .unwrap_or_else(|| ThemeSelection::preset(BuiltinPreset::Studio, Some(appearance)))
+            .with_background(background_color);
+
+        MermanTheme {
+            background,
+            background_color,
+            text_color,
+            selection,
+        }
     }
 }
 
@@ -127,17 +178,22 @@ fn mix_color(hasher: &mut DefaultHasher, color: Hsla) {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "把 0..1 浮点通道量化为 0..255 字节是十六进制色值的定义"
+    reason = "把 0..1 浮点通道量化为 0..255 字节是 RGB 通道编码的定义"
 )]
-fn hex(color: Hsla, background: Hsla) -> String {
+fn rgb_bytes(color: Hsla, background: Hsla) -> (u8, u8, u8) {
     let rgba = background.blend(color).to_rgb();
     let byte = |channel: f32| ((channel.clamp(0., 1.)) * 255.).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        byte(rgba.r),
-        byte(rgba.g),
-        byte(rgba.b)
-    )
+    (byte(rgba.r), byte(rgba.g), byte(rgba.b))
+}
+
+fn hex(color: Hsla, background: Hsla) -> String {
+    let (r, g, b) = rgb_bytes(color, background);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn merman_color(color: Hsla, background: Hsla) -> Color {
+    let (r, g, b) = rgb_bytes(color, background);
+    Color::rgb(r, g, b)
 }
 
 #[cfg(test)]
@@ -158,7 +214,7 @@ mod tests {
     fn maps_colors_from_app_theme(cx: &mut gpui_kit::TestAppContext) {
         let (diagram, foreground) = studio_app(cx);
         let lib = diagram.to_lib_theme();
-        assert_eq!(lib.primary_color, hex(diagram.popover, diagram.background));
+        assert_eq!(lib.background, hex(diagram.background, diagram.background));
         assert_eq!(lib.text_color, hex(foreground, diagram.background));
     }
 
@@ -178,12 +234,15 @@ mod tests {
         assert_ne!(diagram.token_hash(), darker.token_hash());
     }
 
-    #[gpui_kit::test]
-    fn does_not_set_font_family(cx: &mut gpui_kit::TestAppContext) {
-        let (diagram, _) = studio_app(cx);
-        assert_eq!(
-            diagram.to_lib_theme().font_family,
-            mermaid_rs_renderer::Theme::mermaid_default().font_family
-        );
+    #[test]
+    fn maps_dark_background_without_falling_back() {
+        let mut dark = test_theme();
+        dark.background = rgb(0x11_1827).into();
+        dark.foreground = rgb(0xf9_fafb).into();
+        dark.popover = rgb(0x1f_2937).into();
+        dark.muted = rgb(0x1f_2937).into();
+        let mapped = dark.to_lib_theme();
+        assert_eq!(mapped.background, "#111827");
+        assert_eq!(mapped.text_color, "#f9fafb");
     }
 }
