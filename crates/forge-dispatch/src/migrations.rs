@@ -5,7 +5,7 @@ use forge_db::Migration;
 
 pub const STUDIO_DOMAIN: &str = "forge-studio";
 
-pub const STUDIO_VERSION_CEILING: u32 = 2;
+pub const STUDIO_VERSION_CEILING: u32 = 3;
 
 const V1_STATEMENTS: [&str; 6] = [
     "CREATE TABLE dispatch_events (
@@ -45,6 +45,10 @@ BEGIN SELECT RAISE(ABORT, 'dispatch_events: append-only violation (delete)'); EN
 const V2_STATEMENTS: [&str; 1] = ["CREATE INDEX idx_dispatch_events_timeline
     ON dispatch_events(project_key, created_at, id)"];
 
+const V3_STATEMENTS: [&str; 1] = ["CREATE INDEX idx_dispatch_events_attempt_claimed
+    ON dispatch_events(project_key, slug, seq DESC)
+    WHERE stream = 'attempt' AND event_type = 'attempt.claimed'"];
+
 #[must_use]
 pub fn dispatch_migrations() -> Vec<Migration> {
     let statements = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect();
@@ -56,6 +60,10 @@ pub fn dispatch_migrations() -> Vec<Migration> {
         Migration {
             version: 2,
             statements: statements(&V2_STATEMENTS),
+        },
+        Migration {
+            version: 3,
+            statements: statements(&V3_STATEMENTS),
         },
     ]
 }

@@ -8,6 +8,7 @@ pub mod bugs;
 pub mod milestone;
 pub mod overview;
 pub mod roadmap;
+pub mod schedule;
 pub mod shell;
 pub mod spec_cards;
 pub mod spec_detail;
@@ -16,18 +17,20 @@ pub mod tree;
 pub mod types;
 pub mod workers;
 
+pub use crate::schedule::ScheduleCloseKind;
 pub use forge_project::{BugListPage, BugStats, GetBugResponse};
 pub use types::{
     AcEvidence, AcNode, AcTaskRef, AttemptPage, AttemptPageInput, AttemptRow, BugCard, BugIdInput,
-    BugSort, BugStatsInput, CheckpointMetrics, CheckpointSnapshot, DocRef, GoalNode, HistoryRow,
-    Inspector, ListBugsInput, MilestoneHead, MilestoneModuleAc, MilestoneNode, MilestoneView,
-    MilestoneViewInput, MilestoneXray, ModuleAc, OverviewInput, OverviewSummary, ProjectInput,
-    ProjectPaths, ProjectStatus, ProjectTree, ProjectTreeInput, ReadError, RoadmapHead,
-    RoadmapNode, RoadmapXray, RoadmapXrayInput, SettlementCard, ShellStatus, ShellStatusInput,
-    SpecCard, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailHead, SpecDetailInput,
-    SpecKpi, SpecNode, SpecProgress, SpecXray, StudioReadInput, TaskCard, TaskDetailCard,
-    TaskDetailCardInput, TaskXray, TraceEvent, WorkerCard, WorkerDetail, WorkerDetailInput,
-    XrayCounts, parse_input,
+    BugSort, BugStatsInput, CheckpointMetrics, CheckpointSnapshot, ClosedScheduleSummary, DocRef,
+    GoalNode, HistoryRow, Inspector, ListBugsInput, MilestoneHead, MilestoneModuleAc,
+    MilestoneNode, MilestoneView, MilestoneViewInput, MilestoneXray, ModuleAc, OpenScheduleView,
+    OverviewInput, OverviewSummary, ProjectInput, ProjectPaths, ProjectScheduleView, ProjectStatus,
+    ProjectTree, ProjectTreeInput, ReadError, RoadmapHead, RoadmapNode, RoadmapXray,
+    RoadmapXrayInput, SchedulableSpecRow, ScheduleNodeView, SettlementCard, ShellStatus,
+    ShellStatusInput, SpecCard, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailHead,
+    SpecDetailInput, SpecKpi, SpecNode, SpecProgress, SpecXray, StudioReadInput, TaskCard,
+    TaskDetailCard, TaskDetailCardInput, TaskXray, TraceEvent, WorkerCard, WorkerDetail,
+    WorkerDetailInput, XrayCounts, parse_input,
 };
 
 use std::collections::HashMap;
@@ -61,6 +64,15 @@ pub trait StudioReader {
     fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError>;
     fn project_paths(&self, _input: &ProjectInput) -> Result<Option<ProjectPaths>, ReadError> {
         Ok(None)
+    }
+    fn project_schedule(&self, _input: &ProjectInput) -> Result<ProjectScheduleView, ReadError> {
+        Ok(ProjectScheduleView::default())
+    }
+    fn schedulable_specs(
+        &self,
+        _input: &ProjectInput,
+    ) -> Result<Vec<SchedulableSpecRow>, ReadError> {
+        Ok(Vec::new())
     }
 }
 
@@ -199,6 +211,17 @@ impl StudioReader for SqliteStudioReader {
 
     fn project_paths(&self, input: &ProjectInput) -> Result<Option<ProjectPaths>, ReadError> {
         self.with_conn(|conn| Ok(forge_project::project_paths(conn, &input.project_key)?))
+    }
+
+    fn project_schedule(&self, input: &ProjectInput) -> Result<ProjectScheduleView, ReadError> {
+        self.with_conn(|conn| schedule::project_schedule(conn, &input.project_key))
+    }
+
+    fn schedulable_specs(
+        &self,
+        input: &ProjectInput,
+    ) -> Result<Vec<SchedulableSpecRow>, ReadError> {
+        self.with_conn(|conn| schedule::schedulable_specs(conn, &input.project_key))
     }
 }
 

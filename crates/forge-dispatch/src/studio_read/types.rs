@@ -589,3 +589,50 @@ pub struct SettlementCard {
     pub evidence_json: Option<String>,
     pub ac_results: Vec<(String, bool)>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleNodeView {
+    pub slug: String,
+    pub title: String,
+    pub spec_status: Option<String>,
+    pub task_done: u64,
+    pub task_total: u64,
+    pub done: bool,
+    pub is_head: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenScheduleView {
+    pub chain_id: String,
+    pub created_at: String,
+    pub head: Option<String>,
+    pub worktree: Option<String>,
+    pub worktree_conflict: bool,
+    pub nodes: Vec<ScheduleNodeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedScheduleSummary {
+    pub chain_id: String,
+    pub slugs: Vec<String>,
+    pub done: Vec<String>,
+    pub created_at: String,
+    pub stopped_at: String,
+    pub reason: Option<String>,
+    pub close_kind: crate::schedule::ScheduleCloseKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectScheduleView {
+    pub open: Vec<OpenScheduleView>,
+    pub history: Vec<ClosedScheduleSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchedulableSpecRow {
+    pub slug: String,
+    pub title: String,
+    pub status: String,
+    pub task_done: u64,
+    pub task_total: u64,
+}
