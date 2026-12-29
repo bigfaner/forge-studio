@@ -69,6 +69,9 @@ fn registered_entry(exe: &Path) -> McpRegistered {
     McpRegistered::Registered(entry_of(exe, None))
 }
 
+fn toml_string(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
 fn entry_of(exe: &Path, forge_home: Option<&Path>) -> McpRegisteredEntry {
     McpRegisteredEntry {
         command: Some(exe.to_string_lossy().into_owned()),
@@ -434,8 +437,8 @@ fn mismatched_command_or_legacy_forge_home_reports_stale_and_reinstall_clears_it
                     &file,
                     format!(
                         "[mcp_servers.forge]\ncommand = \"{}\"\nargs = [\"mcp\"]\n\n[mcp_servers.forge.env]\nFORGE_HOME = \"{}\"\n",
-                        exe.display(),
-                        legacy_root.display()
+                        toml_string(&exe.display().to_string()),
+                        toml_string(&legacy_root.display().to_string())
                     ),
                 )
                 .expect("种入旧 TOML 配置");

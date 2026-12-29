@@ -2753,7 +2753,11 @@ mod tests {
 
     #[test]
     fn commit_rejects_path_unsafe_names_and_cleans_staging() {
-        for bad_name in ["CON", "trailing.", "trailing "] {
+        #[cfg(windows)]
+        let bad_names = ["CON"];
+        #[cfg(unix)]
+        let bad_names = ["trailing.", "trailing "];
+        for bad_name in bad_names {
             let root = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
             let cap_root = root.path().join("capabilities");
             let staging_root = cap_root.join(".staging");
