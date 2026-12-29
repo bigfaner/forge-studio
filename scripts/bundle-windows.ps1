@@ -22,5 +22,15 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Copy-Item -LiteralPath (Join-Path $ReleaseDir "forge.exe") -Destination (Join-Path $ReleaseDir "bundle\exe\forge.exe") -Force
+$BundleForge = Join-Path $ReleaseDir "bundle\exe\forge.exe"
+$StaleForge = "$BundleForge.old"
+if (Test-Path -LiteralPath $StaleForge) {
+    Remove-Item -LiteralPath $StaleForge -Force -ErrorAction SilentlyContinue
+}
+# 运行中的 forge.exe（Studio 拉起的 MCP / hook 进程）不能覆盖，但可以改名让位。
+if (Test-Path -LiteralPath $BundleForge) {
+    Move-Item -LiteralPath $BundleForge -Destination $StaleForge -Force
+}
+Copy-Item -LiteralPath (Join-Path $ReleaseDir "forge.exe") -Destination $BundleForge -Force
+Remove-Item -LiteralPath $StaleForge -Force -ErrorAction SilentlyContinue
 Write-Host "Bundle: $(Join-Path $ReleaseDir 'bundle\exe')"
