@@ -1925,6 +1925,7 @@ impl Studio {
         }
         let right_open = !self.right_drawer_collapsed;
         Button::new("toggle-right-drawer")
+            .mr(px(15.))
             .ghost()
             .small()
             .icon(Icon::new(IconName::PanelRight))

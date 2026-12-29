@@ -64,7 +64,7 @@ fn trace_row(cx: &App, ix: usize, tool: &str, at: &str, stream: &str, detail: &s
                         .font_family(theme.mono_font_family.clone())
                         .text_size(px(11.))
                         .text_color(theme.muted_foreground)
-                        .child(at.to_owned()),
+                        .child(crate::common::labels::time_label(at)),
                 ),
         )
         .child(
@@ -194,7 +194,11 @@ fn kv_box(cx: &App, detail: &WorkerDetailView) -> AnyElement {
                 .into_any_element(),
             kv_value_box(cx, "任务", kv_value(cx, detail.task_id.clone())),
             kv_value_box(cx, "会话号", kv_value(cx, detail.session_id.clone())),
-            kv_value_box(cx, "开始时间", kv_value(cx, detail.started_at.clone())),
+            kv_value_box(
+                cx,
+                "开始时间",
+                kv_value(cx, crate::common::labels::time_label(&detail.started_at)),
+            ),
         ],
     )
 }

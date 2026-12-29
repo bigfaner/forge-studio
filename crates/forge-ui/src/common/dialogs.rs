@@ -18,7 +18,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState};
+use gpui_kit::component::diff::{
+    Diff, DiffFile, DiffHunkSeparator, DiffMode, DiffParseOptions, DiffState,
+};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
@@ -2614,12 +2616,20 @@ pub fn commit_detail_dialog(
                 .child(title.clone()),
         );
 
-    let meta_block = v_flex()
+    let meta_block = h_flex()
         .w_full()
-        .gap(px(6.))
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(16.))
+        .gap_y(px(6.))
         .pb(px(10.))
         .border_b_1()
         .border_color(theme.border)
+        .when_some(author_time, |row, (author, time)| {
+            let local_time = crate::common::labels::time_label(&time);
+            row.child(meta_kv("cd-author", "作者", author, muted, tx2))
+                .child(meta_kv("cd-time", "时间", local_time, muted, tx2))
+        })
         .child(
             h_flex()
                 .items_center()
@@ -2640,16 +2650,7 @@ pub fn commit_detail_dialog(
                     hash.clone(),
                     "复制完整提交哈希",
                 )),
-        )
-        .when_some(author_time, |row, (author, time)| {
-            row.child(
-                h_flex()
-                    .items_center()
-                    .gap(px(16.))
-                    .child(meta_kv("cd-author", "作者", author, muted, tx2))
-                    .child(meta_kv("cd-time", "时间", time, muted, tx2)),
-            )
-        });
+        );
 
     let message_block = message
         .as_deref()
@@ -2697,12 +2698,12 @@ pub fn commit_detail_dialog(
                     .child("该提交没有变更文件"),
             ),
         "loaded" => match diff {
-            Some(diff) => v_flex()
-                .id("cd-diff")
-                .test_support()
-                .w_full()
-                .h(cap)
-                .child(Diff::new(&diff).h_full().w_full()),
+            Some(diff) => v_flex().id("cd-diff").test_support().w_full().h(cap).child(
+                Diff::new(&diff)
+                    .hunk_separator(DiffHunkSeparator::LineInfo)
+                    .h_full()
+                    .w_full(),
+            ),
             None => v_flex()
                 .id("cd-diff-failed")
                 .test_support()
@@ -3954,8 +3955,18 @@ index 1111111..2222222 100644
             window.render_frame(cx);
             window.render_frame(cx);
             let meta = window.find(ElementId::from("cd-author")).bounds();
+            let time_bounds = window.find(ElementId::from("cd-time")).bounds();
+            let hash_bounds = window.find(ElementId::from("cd-hash")).bounds();
             let message_bounds = window.find(ElementId::from("cd-message")).bounds();
             let diff = window.find(ElementId::from("cd-diff")).bounds();
+            assert!(meta.origin.x < time_bounds.origin.x);
+            assert!(time_bounds.origin.x < hash_bounds.origin.x);
+            let time_el = window.find(ElementId::from("cd-time"));
+            let time_aria = time_el.label().unwrap_or_default();
+            assert!(
+                !time_aria.contains('T') && !time_aria.contains('Z'),
+                "提交时间应转为本地日期时间：{time_aria}"
+            );
             let message_text = gpui_kit::base::test_support::texts(window)
                 .into_iter()
                 .find(|t| t.path().last() == Some(&ElementId::from("cd-message")))

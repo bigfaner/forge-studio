@@ -67,13 +67,10 @@ pub fn load_spec_detail(
         })
 }
 
-/// 页头出处行：`slug · 路线图 › 里程碑`；独立 Spec 只有 slug。
+/// 页头标识行：统一只显示 slug，不重复拼接顶栏面包屑。
 #[must_use]
 pub fn origin_line(head: &forge_dispatch::studio_read::SpecDetailHead) -> String {
-    match (&head.roadmap_slug, &head.milestone_title) {
-        (Some(roadmap), Some(milestone)) => format!("{} · {} › {}", head.slug, roadmap, milestone),
-        _ => head.slug.clone(),
-    }
+    head.slug.clone()
 }
 
 /// 命中「达标 AC」的任务标识集：AC 状态 = 全部命中任务最新结算的聚合（读面已算），
@@ -510,9 +507,9 @@ mod tests {
     }
 
     #[test]
-    fn origin_line_joins_roadmap_and_milestone() {
+    fn origin_line_uses_slug_only_even_with_roadmap_and_milestone() {
         let card = fixture(&[], &[], Some("rm"), Some("ms"));
-        assert_eq!(origin_line(&card.head), "sd · rm › ms");
+        assert_eq!(origin_line(&card.head), "sd");
     }
 
     #[test]
