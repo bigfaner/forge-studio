@@ -1103,16 +1103,21 @@ pub fn status_of(facts: &StatusFacts) -> EntryStatus {
     if !facts.installed {
         return EntryStatus::Missing;
     }
-    let Some(recorded) = facts.recorded.clone() else {
+    let Some(recorded) = facts.recorded.as_deref() else {
+        if let Some(rendered) = facts.rendered.as_deref()
+            && facts.on_disk.as_deref() != Some(rendered)
+        {
+            return EntryStatus::Foreign;
+        }
         return EntryStatus::Unknown;
     };
     if !facts.enabled {
         return EntryStatus::PendingUninstall;
     }
-    if facts.rendered.as_deref() != Some(recorded.as_str()) {
+    if facts.rendered.as_deref() != Some(recorded) {
         return EntryStatus::Stale;
     }
-    if facts.on_disk.as_deref() != Some(recorded.as_str()) {
+    if facts.on_disk.as_deref() != Some(recorded) {
         return EntryStatus::Foreign;
     }
     EntryStatus::Installed

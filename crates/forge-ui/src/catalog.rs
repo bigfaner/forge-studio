@@ -828,11 +828,17 @@ fn is_file(path: &Path) -> bool {
 }
 
 fn frontmatter(source: &str) -> Option<&str> {
-    let body = source.strip_prefix("---\n")?;
+    let body = source
+        .strip_prefix("---\r\n")
+        .or_else(|| source.strip_prefix("---\n"))?;
     let delimiter = body.find("\n---")?;
     let after_delimiter = &body[delimiter + 4..];
-    if after_delimiter.starts_with('\n') || after_delimiter.is_empty() {
-        Some(&body[..delimiter])
+    if after_delimiter.is_empty()
+        || after_delimiter.starts_with('\n')
+        || after_delimiter.starts_with("\r\n")
+    {
+        let fm = &body[..delimiter];
+        Some(fm.strip_suffix('\r').unwrap_or(fm))
     } else {
         None
     }
@@ -1124,13 +1130,18 @@ pub fn draft_template(name: &str) -> String {
 /// 重写 frontmatter 的 name 行；无合法 frontmatter 时原文返回。
 #[must_use]
 pub fn with_frontmatter_name(source: &str, name: &str) -> String {
-    let Some(rest) = source.strip_prefix("---\n") else {
+    let Some(rest) = source
+        .strip_prefix("---\r\n")
+        .or_else(|| source.strip_prefix("---\n"))
+    else {
         return source.to_string();
     };
     let Some(closing) = rest.find("\n---") else {
         return source.to_string();
     };
-    let front = &rest[..closing];
+    let front = rest[..closing]
+        .strip_suffix('\r')
+        .unwrap_or(&rest[..closing]);
     let rewritten: String = front
         .lines()
         .map(|line| {
@@ -2983,20 +2994,34 @@ mod tests {
             on_disk: None,
         };
         assert_eq!(status_of(&absent), EntryStatus::Missing);
-        let unrecorded = StatusFacts {
+        let unrecorded_broken = StatusFacts {
             installed: true,
             enabled: false,
+            recorded: None,
+            rendered: None,
+            on_disk: Some("ccc".into()),
+        };
+        assert_eq!(status_of(&unrecorded_broken), EntryStatus::Unknown);
+        let unrecorded_preexisting = StatusFacts {
+            installed: true,
+            enabled: true,
             recorded: None,
             rendered: Some("bbb".into()),
             on_disk: Some("ccc".into()),
         };
-        assert_eq!(status_of(&unrecorded), EntryStatus::Unknown);
+        assert_eq!(status_of(&unrecorded_preexisting), EntryStatus::Foreign);
     }
 
     #[test]
     fn description_is_taken_from_frontmatter() {
         let source = "---\nname: demo\ndescription:  追问到底，产出共识清单  \n---\n\n# 正文";
         assert_eq!(description(source), "追问到底，产出共识清单");
+    }
+
+    #[test]
+    fn description_is_taken_from_crlf_frontmatter() {
+        let source = "---\r\nname: demo\r\ndescription:  研发期架构优化探索  \r\n---\r\n\r\n# 正文";
+        assert_eq!(description(source), "研发期架构优化探索");
     }
 
     #[test]

@@ -923,7 +923,7 @@ fn inline_op_for_cell(row: &IntegrationRow, cell: &ScopeCell) -> Option<(SingleO
             IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
         ) => Some((SingleOp::Update, "更新")),
         (
-            CellState::Status(EntryStatus::Foreign),
+            CellState::Status(EntryStatus::Foreign | EntryStatus::Unknown),
             IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
         ) => Some((SingleOp::Update, "覆盖更新")),
         (
@@ -2166,9 +2166,9 @@ impl IntegrationPage {
                 "无法读取用户级注册表状态，请先手工核对已有服务。登记将影响所有项目。",
                 "确认登记",
             ),
-            (_, CellState::Status(EntryStatus::Foreign)) => (
+            (_, CellState::Status(EntryStatus::Foreign | EntryStatus::Unknown)) => (
                 format!("覆盖更新「{}」", item.key.name),
-                "目标文件已被手工修改，继续更新将覆盖手工改动。",
+                "目标文件可能已被手工修改或摘要记录缺失，继续更新将覆盖目标内容。",
                 "确认覆盖更新",
             ),
             _ => (
