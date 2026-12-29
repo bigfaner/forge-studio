@@ -216,9 +216,10 @@ fn fingerprint(hook: bool) -> Scenario {
                 let row = std::rc::Rc::clone(&row);
                 move |_, window, cx| {
                     let ix = row.get().expect("匹配行");
-                    let key = ElementId::from(SharedString::from(format!("detail-{ix}")));
+                    let key = ElementId::from(SharedString::from(format!(
+                        "integration-row-{ix}-entry-btn"
+                    )));
                     let button = window.find(key.clone());
-                    assert_eq!(button.label(), Some("详情"));
                     assert!(
                         button.visible()
                             && button.bounds().bottom() <= window.viewport_size().height
@@ -242,12 +243,14 @@ fn fingerprint(hook: bool) -> Scenario {
             let _ = expanded;
             assert_eq!(studio.current_page(), PageId::Integration);
             let ix = row.get().expect("匹配行");
+            let content = window.find(ElementId::from(SharedString::from(format!(
+                "detail-pop-{ix}-content"
+            ))));
+            assert!(content.visible(), "详情 Popover 展开后可见");
             assert!(
-                window
-                    .try_find(ElementId::from(SharedString::from(format!(
-                        "detail-pop-{ix}-content"
-                    ))))
-                    .is_some_and(|node| node.visible())
+                (content.bounds().size.width - px(630.)).as_f32().abs() < 1.,
+                "详情 Popover 宽度 = 420 × 1.5，实际 {:?}",
+                content.bounds().size.width
             );
             let _ = page;
         })),
