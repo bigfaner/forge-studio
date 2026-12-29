@@ -609,11 +609,21 @@ fn no_candidate_returns_none() -> Result<(), Box<dyn Error>> {
     let forge_home = tmp.path().join("forge-root");
     let studio_dir = tmp.path().join("studio");
     let found = locate_forge_cli(None, &forge_home, &probe, Some(&studio_dir));
-    assert!(found.is_none(), "五级皆未命中时应返回 None");
+    assert!(found.is_none(), "各级皆未命中时应返回 None");
+    let mut expected = vec![forge_cli_path(&forge_home)];
+    if cfg!(windows) {
+        expected.push(
+            tmp.path()
+                .join(".cargo")
+                .join("bin")
+                .join(forge_file_name()),
+        );
+    }
+    expected.push(forge_cli_sibling(&studio_dir));
     assert_eq!(
         probe.probed_paths(),
-        vec![forge_cli_path(&forge_home), forge_cli_sibling(&studio_dir)],
-        "未命中时应已探过 forge 根 bin 与 Studio 同目录两级"
+        expected,
+        "未命中时应已探过 forge 根 bin、cargo bin 与 Studio 同目录"
     );
     Ok(())
 }
