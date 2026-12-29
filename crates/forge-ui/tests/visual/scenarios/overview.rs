@@ -197,6 +197,8 @@ fn build_fixture(project_key: &str) {
 fn record_overview_open_bug(bugs: &BugService, project_key: &str) {
     bugs.record_bug(
         &RecordBugInput {
+            branch: None,
+            commit_hash: None,
             project_key: project_key.to_owned(),
             summary: "概览走查开放缺陷".to_owned(),
             bug_desc: "描述".to_owned(),
@@ -1556,6 +1558,8 @@ fn build_bug_fixture() -> Vec<String> {
     let record = |summary: &str, error_type: Option<&str>, recurrence_of: Option<&str>| {
         bugs.record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: PROJECT_KEY.to_owned(),
                 summary: summary.to_owned(),
                 bug_desc: "描述".to_owned(),
@@ -1947,6 +1951,71 @@ fn worker_inspector_scenario() -> Scenario {
     }
 }
 
+/// 新建 Worktree 表单：名称为可搜索 combobox（无匹配时提示直接采用输入值），
+/// 基线分支为可清空 select；取消关闭弹窗。
+fn worktree_form_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "overview-worktree-form",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            settle_when("项目配置与 Worktree 段装配", |studio, window, cx| {
+                page_of(studio, PageId::Overview)
+                    .downcast::<OverviewPage>()
+                    .is_ok_and(|page| page.read(cx).config().is_some())
+                    && window.try_find(eid("ov-cfg-wt-new")).is_some()
+            }),
+            click("新建 Worktree", by("ov-cfg-wt-new")),
+            settle_when("表单弹窗入场（两字段在场）", |_, window, _| {
+                window
+                    .try_find(eid("wt-create-name"))
+                    .is_some_and(|el| el.visible())
+                    && window
+                        .try_find(eid("wt-create-from"))
+                        .is_some_and(|el| el.visible())
+            }),
+            Step::ExpectState(Box::new(|_, window, _| {
+                assert!(
+                    window
+                        .try_find(eid("wt-create-confirm"))
+                        .is_some_and(|el| el.visible()),
+                    "确认按钮应在场"
+                );
+            })),
+            Step::Snapshot("overview-worktree-form"),
+            Step::Act {
+                describe: "点击名称 combobox 打开候选下拉",
+                action: Box::new(|_, window, cx| {
+                    raw_click(window, &Anchor::At(window.find(eid("wt-create-name")).bounds().center()), cx);
+                }),
+            },
+            Step::Keystrokes {
+                text: "f e a t - c u s t o m",
+            },
+            settle_when("无匹配时显示「直接点创建采用输入值」提示", |_, window, _| {
+                window
+                    .try_find(eid("wt-create-name-empty"))
+                    .is_some_and(|el| el.visible())
+            }),
+            Step::Snapshot("overview-worktree-form-custom"),
+            click("取消（首次点击先收起打开的候选下拉）", by("wt-create-cancel")),
+            settle_when("名称候选下拉收起", |_, window, _| {
+                window.try_find(eid("wt-create-name-empty")).is_none()
+            }),
+            Step::Act {
+                describe: "弹窗仍在场时再点取消",
+                action: Box::new(|_, window, cx| {
+                    if let Some(cancel) = window.try_find(eid("wt-create-cancel")) {
+                        raw_click(window, &Anchor::At(cancel.bounds().center()), cx);
+                    }
+                }),
+            },
+            settle_when("弹窗关闭", |_, window, _| {
+                window.try_find(eid("wt-create-confirm")).is_none()
+            }),
+        ],
+    }
+}
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         kpi_scenario(),
@@ -1961,6 +2030,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         decision_write_scenario(),
         count_consistency_scenario(),
         first_paint_scenario(),
+        worktree_form_scenario(),
     ]
 }
 
@@ -2146,6 +2216,8 @@ fn build_first_paint_data() {
     let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(WallClock));
     bugs.record_bug(
         &RecordBugInput {
+            branch: None,
+            commit_hash: None,
             project_key: PROJECT_KEY.to_owned(),
             summary: "首屏走查开放缺陷".to_owned(),
             bug_desc: "描述".to_owned(),
@@ -2273,6 +2345,8 @@ fn record_walk_bug(
 ) -> String {
     bugs.record_bug(
         &RecordBugInput {
+            branch: None,
+            commit_hash: None,
             project_key: PROJECT_KEY.to_owned(),
             summary: summary.to_owned(),
             bug_desc: "描述".to_owned(),

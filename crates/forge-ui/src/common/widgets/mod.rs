@@ -18,6 +18,7 @@ mod import_dialog;
 mod kpi;
 mod note;
 mod scope;
+mod scroll_area;
 mod section;
 mod states;
 mod tag;
@@ -66,6 +67,7 @@ pub use scope::{
     ProjectSelectState, SCOPE_PROJECT_HINT, ScopeChoice, project_option_labels, project_select,
     scope_choice_row, target_path_rows,
 };
+pub use scroll_area::vertical_scroll_area;
 pub use section::{command_row, head_count, kv_row, kv_row_w, section_block, segmented};
 pub use states::{empty_next, failure_bar, failure_reason, loading_skeleton, next_step_button};
 pub use tag::{

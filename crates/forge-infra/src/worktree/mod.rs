@@ -12,7 +12,9 @@ pub mod include_paths;
 pub mod paths;
 mod shared;
 
-pub use completion::{CompletionInputs, CompletionRole, collect_candidates};
+pub use completion::{
+    CompletionInputs, CompletionRole, collect_candidates, probe_completion_inputs,
+};
 pub use create::create;
 pub use decision::{
     BranchDecision, BranchFacts, DecisionReject, OriginOutcome, RepoHead, decide_after_fetch,

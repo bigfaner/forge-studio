@@ -1,4 +1,11 @@
-use super::WorktreeItem;
+use std::path::Path;
+
+use crate::ports::{Canonicalize, CommandRunner};
+use crate::project_key::{
+    WorktreeEntry, branch_short_name, exact_path_key, parse_worktree_porcelain,
+};
+
+use super::{WorktreeDeps, WorktreeItem};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CompletionInputs {
@@ -29,6 +36,89 @@ fn dedup_sort(mut names: Vec<String>) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// 候选输入的一次探测：git worktree 清单 + 规格 slug + 本地 / origin 分支。
+/// 非 git 仓库或零提交（worktree 清单为空）时为 None，调用方按空候选处理。
+#[must_use]
+pub fn probe_completion_inputs(cwd: &Path, deps: &WorktreeDeps<'_>) -> Option<CompletionInputs> {
+    let entries = porcelain_entries(cwd, deps.runner)?;
+    let main_root = deps
+        .canonicalize
+        .canonical(Path::new(&entries[0].path))
+        .ok()?;
+    let default_root = super::effective_worktrees_root(&main_root, None);
+    let worktrees = entries
+        .iter()
+        .map(|entry| WorktreeItem {
+            name: registered_name(entry, &default_root, deps.canonicalize),
+            path: entry.path.clone(),
+            branch: branch_short_name(entry).map(str::to_owned),
+            head: entry.head.clone(),
+            is_main: entry.path == entries[0].path,
+            detached: entry.detached,
+            bare: entry.bare,
+            prunable: entry.prunable,
+        })
+        .collect();
+    Some(CompletionInputs {
+        spec_slugs: spec_slugs(&main_root),
+        worktrees,
+        local_branches: branch_refs(cwd, "refs/heads", deps.runner),
+        origin_branches: branch_refs(cwd, "refs/remotes/origin", deps.runner),
+    })
+}
+
+fn porcelain_entries(cwd: &Path, runner: &dyn CommandRunner) -> Option<Vec<WorktreeEntry>> {
+    let output = runner
+        .run("git", &["worktree", "list", "--porcelain"], Some(cwd))
+        .ok()?;
+    if output.code != 0 {
+        return None;
+    }
+    let entries = parse_worktree_porcelain(&output.stdout);
+    (!entries.is_empty()).then_some(entries)
+}
+
+fn registered_name(
+    entry: &WorktreeEntry,
+    default_root: &Path,
+    canonicalize: &dyn Canonicalize,
+) -> Option<String> {
+    let path = canonicalize.canonical(Path::new(&entry.path)).ok()?;
+    let path_str = path.to_string_lossy();
+    let key = exact_path_key(&path_str);
+    let prefix = format!("{}/", exact_path_key(&default_root.to_string_lossy()));
+    let suffix_len = key.strip_prefix(&prefix)?.len();
+    Some(path_str[path_str.len() - suffix_len..].to_owned())
+}
+
+fn spec_slugs(main_root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(main_root.join(".forge").join("specs")) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
+}
+
+fn branch_refs(cwd: &Path, pattern: &str, runner: &dyn CommandRunner) -> Vec<String> {
+    let Ok(output) = runner.run(
+        "git",
+        &["for-each-ref", pattern, "--format=%(refname:short)"],
+        Some(cwd),
+    ) else {
+        return Vec::new();
+    };
+    output
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[must_use]

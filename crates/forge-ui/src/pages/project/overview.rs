@@ -15,11 +15,13 @@ use gpui_kit::component::Size;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::combobox::{Combobox, ComboboxState};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,6 +34,9 @@ use gpui_kit::{
 
 use forge_dispatch::studio_read::{AttemptRow, SpecCard, WorkerCard};
 use forge_dispatch::timeline::TimelineFilter;
+use forge_infra::worktree::{
+    CompletionInputs, CompletionRole, WorktreeDeps, collect_candidates, probe_completion_inputs,
+};
 
 use crate::Studio;
 use crate::common::bug_read::{
@@ -252,10 +257,46 @@ fn action_plan(item: &DecisionItem) -> Vec<DecisionAction> {
 }
 
 /// 滚动锚点的画布子项序号：KPI 恒在第 0 位，其后是待裁决区。
+/// Worktree 表单候选项：名称与分支两字段共用，值即显示文本。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorktreeOptionItem {
+    name: String,
+}
+
+impl SearchableListItem for WorktreeOptionItem {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.name.clone())
+    }
+
+    fn value(&self) -> &String {
+        &self.name
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        query.is_empty() || self.name.to_lowercase().contains(&query)
+    }
+}
+
+fn worktree_option_items(names: &[String]) -> Vec<WorktreeOptionItem> {
+    names
+        .iter()
+        .map(|name| WorktreeOptionItem { name: name.clone() })
+        .collect()
+}
+
+fn field_label(text: &'static str) -> impl IntoElement {
+    div()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(text)
+}
 #[must_use]
 fn block_index(block: OverviewBlock) -> usize {
     match block {
-        OverviewBlock::Decisions => 1,
+        OverviewBlock::Decisions => 2,
     }
 }
 
@@ -959,61 +1000,92 @@ impl OverviewPage {
         .detach();
     }
 
-    pub fn open_create_worktree_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 新建 Worktree：先在后台探测候选（规格 slug / 本地与 origin 分支），再开表单；
+    /// 非 git 仓库时候选为空，名称字段仍可自由输入。
+    pub fn open_create_worktree_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(project_root) = self.config.as_ref().map(|cfg| cfg.project_root.clone()) else {
             return;
         };
-        let name_input = cx.new(|cx| {
-            gpui_kit::component::input::InputState::new(window, cx)
-                .placeholder("分支与 Worktree 名称（如 feat/auth）")
+        let page = cx.entity().downgrade();
+        let probe_root = project_root.clone();
+        cx.spawn(async move |_, cx| {
+            let inputs = cx
+                .background_spawn(async move {
+                    probe_completion_inputs(
+                        &probe_root,
+                        &WorktreeDeps {
+                            runner: &forge_infra::ports::SystemRunner,
+                            canonicalize: &forge_infra::ports::FsCanonicalize,
+                        },
+                    )
+                })
+                .await;
+            let _ = page.update_in(cx, |_, window, cx| {
+                Self::show_create_worktree_dialog(&project_root, inputs.as_ref(), window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show_create_worktree_dialog(
+        project_root: &Path,
+        inputs: Option<&CompletionInputs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let candidates = |role| {
+            inputs
+                .as_ref()
+                .map_or_else(Vec::new, |inputs| collect_candidates(inputs, role))
+        };
+        let name_state = cx.new(|cx| {
+            ComboboxState::new(
+                SearchableVec::new(worktree_option_items(&candidates(
+                    CompletionRole::CreateName,
+                ))),
+                Vec::new(),
+                window,
+                cx,
+            )
+            .searchable(true)
         });
-        let from_input = cx.new(|cx| {
-            gpui_kit::component::input::InputState::new(window, cx)
-                .placeholder("可选：基于分支（留空取当前 HEAD）")
+        let from_state = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(worktree_option_items(&candidates(
+                    CompletionRole::BranchRef,
+                ))),
+                None,
+                window,
+                cx,
+            )
+            .searchable(true)
         });
         let page = cx.entity().downgrade();
+        let root_for_ok = project_root.to_path_buf();
         window.open_dialog(cx, move |dialog, _, cx| {
-            let name_for_ok = name_input.clone();
-            let from_for_ok = from_input.clone();
+            let name_for_ok = name_state.clone();
+            let from_for_ok = from_state.clone();
             let page_for_ok = page.clone();
-            let root_for_ok = project_root.clone();
+            let root_for_ok = root_for_ok.clone();
+            let name_combobox = Self::worktree_name_combobox(&name_state);
             dialog
                 .title("新建 Worktree")
                 .w(px(440.))
                 .child(
                     v_flex()
                         .gap_3()
+                        .child(field_label("名称 / 分支名"))
+                        .child(name_combobox)
+                        .child(field_label("基线分支（可选，留空取当前 HEAD）"))
                         .child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("名称 / 分支名"),
-                                )
-                                .child(
-                                    gpui_kit::component::input::Input::new(&name_input)
-                                        .id("wt-create-name")
-                                        .small()
-                                        .w_full(),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("基线分支（可选）"),
-                                )
-                                .child(
-                                    gpui_kit::component::input::Input::new(&from_input)
-                                        .id("wt-create-from")
-                                        .small()
-                                        .w_full(),
-                                ),
+                            Select::new(&from_state)
+                                .id("wt-create-from")
+                                .small()
+                                .w_full()
+                                .menu_width(px(400.))
+                                .placeholder("当前 HEAD")
+                                .search_placeholder("搜索分支")
+                                .cleanable(true),
                         )
                         .child(
                             div()
@@ -1028,19 +1100,26 @@ impl OverviewPage {
                     "创建",
                     gpui_kit::component::button::ButtonVariants::primary,
                     move |_, window, cx| {
-                        let name = name_for_ok.read(cx).value().trim().to_owned();
+                        let name = name_for_ok
+                            .read(cx)
+                            .selected_value()
+                            .or_else(|| {
+                                let query = name_for_ok.read(cx).query(cx).to_string();
+                                (!query.trim().is_empty()).then_some(query)
+                            })
+                            .unwrap_or_default();
+                        let name = name.trim().to_owned();
                         if name.is_empty() {
                             window
                                 .push_notification(Notification::error("请输入 Worktree 名称"), cx);
                             return;
                         }
-                        let from_raw = from_for_ok.read(cx).value().trim().to_owned();
-                        let from = (!from_raw.is_empty()).then_some(from_raw);
+                        let from = from_for_ok.read(cx).selected_value().cloned();
                         let _ = page_for_ok.update(cx, |_, cx| {
                             Self::spawn_create_worktree(
                                 root_for_ok.clone(),
                                 name.clone(),
-                                from.clone(),
+                                from,
                                 window,
                                 cx,
                             );
@@ -1048,6 +1127,26 @@ impl OverviewPage {
                     },
                 ))
         });
+    }
+    fn worktree_name_combobox(
+        name_state: &Entity<ComboboxState<SearchableVec<WorktreeOptionItem>>>,
+    ) -> impl IntoElement {
+        div().id("wt-create-name").test_support().child(
+            Combobox::new(name_state)
+                .w_full()
+                .menu_width(px(400.))
+                .placeholder("选择候选，或输入新名称")
+                .search_placeholder("搜索候选，或直接输入新名称")
+                .cleanable(true)
+                .empty(|_, cx| {
+                    div()
+                        .id("wt-create-name-empty")
+                        .test_support()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("无匹配候选：直接点「创建」采用输入的名称")
+                }),
+        )
     }
 
     fn spawn_create_worktree(
@@ -1060,7 +1159,7 @@ impl OverviewPage {
         let window_handle = window.window_handle();
         let page = cx.entity().downgrade();
         let task = cx.background_spawn(async move {
-            let deps = forge_infra::worktree::WorktreeDeps {
+            let deps = WorktreeDeps {
                 runner: &forge_infra::ports::SystemRunner,
                 canonicalize: &forge_infra::ports::FsCanonicalize,
             };
@@ -1165,7 +1264,7 @@ impl OverviewPage {
         let window_handle = window.window_handle();
         let page = cx.entity().downgrade();
         let task = cx.background_spawn(async move {
-            let deps = forge_infra::worktree::WorktreeDeps {
+            let deps = WorktreeDeps {
                 runner: &forge_infra::ports::SystemRunner,
                 canonicalize: &forge_infra::ports::FsCanonicalize,
             };
@@ -2980,38 +3079,43 @@ impl Render for OverviewPage {
             // 不 self_stretch 时画布按内容高居中，超高内容会同时溢出顶栏与状态栏。
             .self_stretch()
             // 程序化锚点滚动需自有 ScrollHandle（gpui-kit Scrollable 不外借句柄），
-            // 滚动条经 vertical_scrollbar 补齐——规则防的是无滚动条的裸滚动容器。
-            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-            .track_scroll(&self.canvas_scroll)
-            .vertical_scrollbar(&self.canvas_scroll)
+            // 滚动区经 vertical_scroll_area 装配。
             .test_support()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .flex_col()
-            .gap_3()
-            .py(px(14.))
-            .px(px(16.))
             .bg(theme.background)
-            .child(header)
-            .child(strip)
-            .when(
-                !self.decisions.is_empty()
-                    || self.decisions_failure.is_some()
-                    || !self.loaded.decisions,
-                |canvas| {
-                    canvas.child(decisions_card(
-                        cx,
-                        &page,
-                        &self.decisions,
-                        self.decisions_failure.as_ref(),
-                        self.loaded,
-                        self.decision_inflight.slots(),
-                    ))
+            .child(widgets::vertical_scroll_area(
+                &self.canvas_scroll,
+                SharedString::from("overview-canvas-scroll"),
+                |scroller| {
+                    scroller
+                        .flex_col()
+                        .gap_3()
+                        .py(px(14.))
+                        .px(px(16.))
+                        .bg(theme.background)
+                        .child(header)
+                        .child(strip)
+                        .when(
+                            !self.decisions.is_empty()
+                                || self.decisions_failure.is_some()
+                                || !self.loaded.decisions,
+                            |scroller| {
+                                scroller.child(decisions_card(
+                                    cx,
+                                    &page,
+                                    &self.decisions,
+                                    self.decisions_failure.as_ref(),
+                                    self.loaded,
+                                    self.decision_inflight.slots(),
+                                ))
+                            },
+                        )
+                        .child(spec_card(cx, &page, self))
+                        .child(bug_card(cx, &page, self))
                 },
-            )
-            .child(spec_card(cx, &page, self))
-            .child(bug_card(cx, &page, self));
+            ));
 
         let wt_page_create = page.clone();
         let wt_page_remove = page.clone();
@@ -3041,14 +3145,13 @@ impl Render for OverviewPage {
         let inspector_studio = self.studio.clone();
         // 右栏外层不滚动（拖宽手柄贴左缘，不随内容滚动），
         // 内层滚动容器承接既有滚动语义。
-        let inspector_scroll = div()
-            .id("ov-inspector-scroll")
-            .h_full()
-            .flex_col()
-            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-            .track_scroll(&self.inspector_scroll)
-            .vertical_scrollbar(&self.inspector_scroll)
-            .child(inspector_content);
+        let inspector_scroll = div().id("ov-inspector-scroll").h_full().flex_col().child(
+            widgets::vertical_scroll_area(
+                &self.inspector_scroll,
+                SharedString::from("ov-inspector-scroll-area"),
+                |scroller| scroller.child(inspector_content),
+            ),
+        );
         let inspector = div()
             .id("ov-inspector")
             .test_support()
@@ -3507,7 +3610,7 @@ mod tests {
 
     #[test]
     fn scroll_anchor_index_is_below_kpi_strip() {
-        assert_eq!(block_index(OverviewBlock::Decisions), 1);
+        assert_eq!(block_index(OverviewBlock::Decisions), 2);
     }
 
     #[test]

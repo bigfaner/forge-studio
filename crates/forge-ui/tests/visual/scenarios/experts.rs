@@ -13,9 +13,11 @@ use forge_ui::experts_page::{ExpertView, ExpertsPage};
 use forge_ui::pages::PageId;
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{App, ElementId, Window};
+use gpui_kit::{App, ElementId, Window, point, px};
 
-use crate::harness::{Scenario, Step, id, segment, settle_stable, settle_when};
+use crate::harness::{
+    Anchor, Scenario, Step, id, sample_when, segment, settle_stable, settle_when,
+};
 fn expect_experts_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
     let state = experts_state(studio, cx);
     assert_eq!(studio.current_page(), PageId::Experts);
@@ -214,6 +216,57 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 Step::Snapshot("experts-agent-output"),
             ],
         ),
+        scenario("experts-scrollbar-overlay", {
+            #[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "像素坐标按渲染比例折算（恒正），截断只影响采样点不影响判据")]
+           fn sample_thumb(window: &mut Window) -> bool {
+                let list = window.find(ElementId::from("expert-list")).bounds();
+                let image = window
+                    .render_to_image()
+                    .expect("滚动条取证渲染失败");
+                let scale = image.width() as f32 / window.viewport_size().width.as_f32();
+                let sample = |x: gpui_kit::Pixels, y: gpui_kit::Pixels| {
+                    let x = ((x.as_f32() * scale) as u32).min(image.width() - 1);
+                    let y = ((y.as_f32() * scale) as u32).min(image.height() - 1);
+                    image.get_pixel(x, y).0
+                };
+                let y = list.origin.y + list.size.height - px(10.);
+                let card = sample(list.origin.x + list.size.width - px(30.), y);
+                [2., 3., 4., 5., 6.]
+                    .into_iter()
+                    .map(|inset| {
+                        let thumb = sample(list.origin.x + list.size.width - px(inset), y);
+                        (0..3)
+                            .map(|channel| {
+                                i32::from(thumb[channel]).abs_diff(i32::from(card[channel]))
+                            })
+                            .sum::<u32>()
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    > 12
+            }
+            vec![
+                Step::ExpectState(Box::new(|_, window, _| {
+                    let list = window.find(ElementId::from("expert-list")).bounds();
+                    let card = window
+                        .find(ElementId::from("entry-card-active-0"))
+                        .bounds();
+                    assert!(
+                        card.origin.x + card.size.width >= list.origin.x + list.size.width - px(2.),
+                        "条目卡应铺到列表右缘（滚动条叠在卡上）：card={card:?} list={list:?}"
+                    );
+                })),
+                Step::Scroll {
+                    control: "专家列表滚到底",
+                    at: Anchor::By(ElementId::from("expert-list")),
+                    delta: point(px(0.), px(-1000.)),
+                },
+                sample_when("滚动到底后滚动条滑块绘制在末张条目卡之上", |window, _| {
+                    sample_thumb(window)
+                }),
+                Step::Snapshot("experts-scrollbar-overlay"),
+            ]
+        }),
         scenario("experts-agent-select-switch", {
             let mut steps = vec![click(
                 "专家视图分段切换 → Agent 渲染",

@@ -21,7 +21,7 @@ use crate::common::status::{
 };
 use crate::common::widgets::{
     AC_PREVIEW_LIMIT, ExpandToggleFace, PillVariant, TaskDialogLinks, TaskDialogState,
-    ac_card_list, expand_toggle, history_card, pill, task_dialog,
+    ac_card_list, expand_toggle, history_card, pill, task_dialog, vertical_scroll_area,
 };
 use crate::common::wire::{
     AnchorMap, NODE_BATCH, TreeRailState, edge_classes, expanded_limit, node_card_colors,
@@ -1718,35 +1718,38 @@ impl RoadmapXrayPage {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-            .track_scroll(&self.canvas_scroll)
-            .vertical_scrollbar(&self.canvas_scroll)
             .bg(theme.background)
-            .child(header)
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .m(px(16.))
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .p(px(14.))
-                    .gap(px(10.))
-                    .child(grid)
-                    .children(retry),
-            )
-            // 画布下方「修订记录」卡（ui-usage §1，与里程碑页共用 shell-common 卡）。
-            .child(
-                history_card(
-                    app,
-                    &self
-                        .state
-                        .graph
-                        .as_ref()
-                        .map_or_else(Vec::new, |graph| history_entries(&graph.data.history)),
-                ),
-            )
+            .child(vertical_scroll_area(
+                &self.canvas_scroll,
+                SharedString::from("xray-canvas-scroll"),
+                |scroller| {
+                    scroller
+                        .bg(theme.background)
+                        .child(header)
+                        .child(
+                            v_flex()
+                                .flex_shrink_0()
+                                .m(px(16.))
+                                .rounded(theme.radius_lg)
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.popover)
+                                .p(px(14.))
+                                .gap(px(10.))
+                                .child(grid)
+                                .children(retry),
+                        )
+                        // 画布下方「修订记录」卡（ui-usage §1，与里程碑页共用 shell-common 卡）。
+                        .child(history_card(
+                            app,
+                            &self
+                                .state
+                                .graph
+                                .as_ref()
+                                .map_or_else(Vec::new, |graph| history_entries(&graph.data.history)),
+                        ))
+                },
+            ))
             .into_any_element()
     }
     /// 每帧高亮上下文：悬浮种子 → shell-common `highlight` 纯函数（本页只接
