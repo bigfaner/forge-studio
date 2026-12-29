@@ -3,6 +3,7 @@
 //! （可注入 opener 发「打开所属文件夹」请求），正文走共用 markdown_block 翻页
 //! 重算，图片按路径 LRU ≤ 32，无底部 chip 列表。
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,16 +33,17 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
-    FontWeight, Hsla, Image, InteractiveElement as _, IntoElement as _, KeyDownEvent, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
+    FontWeight, Hsla, Image, ImageSource, InteractiveElement as _, IntoElement as _, KeyDownEvent,
+    ObjectFit, ParentElement as _, Pixels, Priority, RenderImage, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _,
+    WeakEntity, Window, div, img, px,
 };
 
 /// 可注入的「打开所属文件夹」opener（裁决 23：UI 档只发请求，不真开）。
 /// 回调只在主线程触发，不要求 Send/Sync。
 pub type FolderOpener = Arc<dyn Fn(&Path, &mut Window, &mut App) + 'static>;
 pub type FileOpener = Arc<dyn Fn(&Path, &mut Window, &mut App) + 'static>;
-pub type ImageDecoder = Arc<dyn Fn(&Path) -> Option<Arc<Image>> + 'static>;
+pub type ImageDecoder = Arc<dyn Fn(&Path) -> Option<Arc<Image>> + Send + Sync + 'static>;
 
 /// 单个文档条目：文件、元信息与 markdown 正文（图片引用走 `![…](路径)` 语法）。
 #[derive(Debug)]
@@ -56,6 +58,7 @@ pub struct DocFile {
 }
 
 const IMAGE_CACHE_CAP: usize = 32;
+const RENDERED_IMAGE_CACHE_CAP: usize = 8;
 
 /// 详情弹窗头部：状态 chip 与右上角关闭 × 的最小水平间距（走查断言下限）。
 pub const DIALOG_HEAD_GAP: f32 = 12.;
@@ -94,6 +97,13 @@ struct ImageLru {
 }
 
 impl ImageLru {
+    fn peek(&self, path: &Path) -> Option<Arc<Image>> {
+        self.entries
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, image)| Arc::clone(image))
+    }
+
     fn get(&mut self, path: &Path) -> Option<Arc<Image>> {
         let ix = self.entries.iter().position(|(p, _)| p == path)?;
         let (_, image) = self.entries.remove(ix);
@@ -110,6 +120,74 @@ impl ImageLru {
     }
 }
 
+enum DecodedImageState {
+    Loading,
+    Ready(Arc<RenderImage>),
+    Failed,
+}
+
+enum ImageRenderSlot {
+    Loading,
+    Ready(Arc<RenderImage>),
+    Missing,
+}
+
+#[derive(Default)]
+struct RenderedImageCache {
+    entries: HashMap<PathBuf, DecodedImageState>,
+    order: VecDeque<PathBuf>,
+}
+
+impl RenderedImageCache {
+    fn contains(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    fn get(&mut self, path: &Path) -> Option<ImageRenderSlot> {
+        let slot = match self.entries.get(path)? {
+            DecodedImageState::Loading => ImageRenderSlot::Loading,
+            DecodedImageState::Ready(image) => ImageRenderSlot::Ready(Arc::clone(image)),
+            DecodedImageState::Failed => ImageRenderSlot::Missing,
+        };
+        if matches!(slot, ImageRenderSlot::Ready(_)) {
+            self.touch(path);
+        }
+        Some(slot)
+    }
+
+    fn mark_loading(&mut self, path: PathBuf) {
+        self.entries.insert(path, DecodedImageState::Loading);
+    }
+
+    fn mark_failed(&mut self, path: PathBuf) {
+        self.entries.insert(path, DecodedImageState::Failed);
+    }
+
+    fn insert_ready(&mut self, path: &Path, image: Arc<RenderImage>) {
+        self.entries
+            .insert(path.to_path_buf(), DecodedImageState::Ready(image));
+        self.touch(path);
+        while self.order.len() > RENDERED_IMAGE_CACHE_CAP {
+            let Some(evicted) = self.order.pop_back() else {
+                break;
+            };
+            if matches!(
+                self.entries.get(&evicted),
+                Some(DecodedImageState::Ready(_))
+            ) {
+                self.entries.remove(&evicted);
+            }
+        }
+    }
+
+    fn touch(&mut self, path: &Path) {
+        if let Some(pos) = self.order.iter().position(|entry| entry == path) {
+            self.order.remove(pos);
+        }
+        self.order.push_front(path.to_path_buf());
+    }
+}
+
 /// 文档序列弹窗状态：翻页只改 index 并重算当前页正文（正文一律走
 /// 共用 markdown_block——frontmatter 表格化 + mermaid 渲染，不自带 TextView 实体）。
 pub struct DocSequenceState {
@@ -118,6 +196,7 @@ pub struct DocSequenceState {
     /// 当前页去图正文（split_images 产物，装配期经 markdown_block 渲染）。
     body: String,
     images: ImageLru,
+    rendered_images: RenderedImageCache,
     decode_count: usize,
     zoomed: Option<usize>,
     opener: FolderOpener,
@@ -290,7 +369,7 @@ impl DocSequenceState {
     pub fn new(
         files: Vec<DocFile>,
         opener: impl Fn(&Path, &mut Window, &mut App) + 'static,
-        image_decoder: impl Fn(&Path) -> Option<Arc<Image>> + 'static,
+        image_decoder: impl Fn(&Path) -> Option<Arc<Image>> + Send + Sync + 'static,
         cx: &mut App,
     ) -> Entity<Self> {
         let first = files
@@ -303,6 +382,7 @@ impl DocSequenceState {
             images: ImageLru {
                 entries: Vec::new(),
             },
+            rendered_images: RenderedImageCache::default(),
             decode_count: 0,
             zoomed: None,
             opener: Arc::new(opener),
@@ -412,7 +492,11 @@ impl DocSequenceState {
     }
 
     fn image_paths(&self) -> Vec<PathBuf> {
-        let Some(file) = self.files.get(self.index) else {
+        self.image_paths_at(self.index)
+    }
+
+    fn image_paths_at(&self, index: usize) -> Vec<PathBuf> {
+        let Some(file) = self.files.get(index) else {
             return Vec::new();
         };
         let base = file.path.parent().map_or_default(Path::to_path_buf);
@@ -446,6 +530,110 @@ impl DocSequenceState {
             .into_iter()
             .map(|path| self.decode(&path))
             .collect()
+    }
+
+    fn current_render_slots(&mut self, cx: &mut Context<Self>) -> Vec<ImageRenderSlot> {
+        let paths = self.image_paths();
+        let mut slots = Vec::with_capacity(paths.len());
+        for path in paths {
+            let Some(image) = self.decode(&path) else {
+                slots.push(ImageRenderSlot::Missing);
+                continue;
+            };
+            if let Some(slot) = self.rendered_images.get(&path) {
+                slots.push(slot);
+                continue;
+            }
+            self.rendered_images.mark_loading(path.clone());
+            Self::spawn_render_decode(path, image, Priority::High, cx);
+            slots.push(ImageRenderSlot::Loading);
+        }
+        self.prewarm_adjacent_renders(cx);
+        slots
+    }
+
+    fn prewarm_adjacent_renders(&mut self, cx: &mut Context<Self>) {
+        let mut adjacent = Vec::with_capacity(2);
+        if self.index + 1 < self.files.len() {
+            adjacent.push(self.index + 1);
+        }
+        if let Some(prev) = self.index.checked_sub(1) {
+            adjacent.push(prev);
+        }
+        for adj_index in adjacent {
+            for path in self.image_paths_at(adj_index) {
+                self.spawn_prewarm_decode(path, cx);
+            }
+        }
+    }
+
+    fn spawn_render_decode(
+        path: PathBuf,
+        image: Arc<Image>,
+        priority: Priority,
+        cx: &mut Context<Self>,
+    ) {
+        let svg_renderer = cx.svg_renderer();
+        let task = cx
+            .background_executor()
+            .spawn_with_priority(
+                priority,
+                async move { image.to_image_data(svg_renderer).ok() },
+            );
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let decoded = task.await;
+            let _ = weak.update(cx, |dialog, cx| {
+                dialog.finish_render_decode(path, decoded, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn spawn_prewarm_decode(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.rendered_images.contains(&path) {
+            return;
+        }
+        self.rendered_images.mark_loading(path.clone());
+        let cached = self.images.peek(&path);
+        let loader = Arc::clone(&self.image_decoder);
+        let read_path = path.clone();
+        let svg_renderer = cx.svg_renderer();
+        let task = cx
+            .background_executor()
+            .spawn_with_priority(Priority::Medium, async move {
+                let image = cached.or_else(|| loader(&read_path))?;
+                image.to_image_data(svg_renderer).ok()
+            });
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let decoded = task.await;
+            let _ = weak.update(cx, |dialog, cx| {
+                dialog.finish_render_decode(path, decoded, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_render_decode(
+        &mut self,
+        path: PathBuf,
+        decoded: Option<Arc<RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        let visible = self.image_paths().contains(&path);
+        match decoded {
+            Some(render_image) => {
+                self.rendered_images.insert_ready(&path, render_image);
+            }
+            None => {
+                self.rendered_images.mark_failed(path);
+            }
+        }
+        if visible {
+            cx.notify();
+            cx.refresh_windows();
+        }
     }
 
     /// 点击图片：进入 / 退出 1:1 内滚动态。
@@ -513,10 +701,9 @@ pub fn doc_sequence_dialog(
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
-    let mut slots: Vec<ImageSlot> = Vec::new();
-    state.update(cx, |dialog, _| slots = dialog.current_image_slots());
-    // 首次装配时把焦点放进内容容器：←/→ 键盘翻页沿焦点路径冒泡到容器监听。
+    let mut slots: Vec<ImageRenderSlot> = Vec::new();
     state.update(cx, |dialog, cx| {
+        slots = dialog.current_render_slots(cx);
         if !dialog.focus_seeded {
             dialog.focus_seeded = true;
             dialog.focus.focus(window, cx);
@@ -947,40 +1134,69 @@ fn video_meta_card(
 }
 
 /// 单张图片块：宽度自适应、高 ≤ 80vh−190px，点击进 1:1 内滚动；解码失败落占位。
+fn image_loading_placeholder(ix: usize, height_cap: Pixels, cx: &App) -> AnyElement {
+    let placeholder_h = height_cap.min(px(320.)).max(px(180.));
+    v_flex()
+        .id(SharedString::from(format!("doc-image-loading-{ix}")))
+        .test_support()
+        .w_full()
+        .h(placeholder_h)
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .px(px(24.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(px(7.))
+        .bg(cx.theme().secondary.opacity(0.35))
+        .child(Skeleton::new().w(px(240.)).h(px(14.)).rounded(px(4.)))
+        .child(
+            Label::new("图片加载中…")
+                .text_size(px(12.5))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(Skeleton::new().w(px(160.)).h(px(10.)).rounded(px(4.)))
+        .into_any_element()
+}
+
 fn image_block(
     ix: usize,
-    slot: ImageSlot,
-    height_cap: gpui_kit::Pixels,
+    slot: ImageRenderSlot,
+    height_cap: Pixels,
     zoomed: bool,
     weak: WeakEntity<DocSequenceState>,
     mono: SharedString,
     cx: &App,
 ) -> AnyElement {
-    let Some(image) = slot else {
-        return v_flex()
-            .id(SharedString::from(format!("doc-image-missing-{ix}")))
-            .test_support()
-            .w_full()
-            .items_center()
-            .gap(px(6.))
-            .py(px(24.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(px(7.))
-            .child(
-                Label::new("截图文件未找到")
-                    .text_size(px(12.))
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .font_family(mono)
-                    .text_color(gpui_kit::rgb(crate::theme::TX_PLACEHOLDER))
-                    .text_ellipsis()
-                    .child("（缺失图片路径见正文引用）"),
-            )
-            .into_any_element();
+    let image = match slot {
+        ImageRenderSlot::Loading => return image_loading_placeholder(ix, height_cap, cx),
+        ImageRenderSlot::Ready(image) => image,
+        ImageRenderSlot::Missing => {
+            return v_flex()
+                .id(SharedString::from(format!("doc-image-missing-{ix}")))
+                .test_support()
+                .w_full()
+                .items_center()
+                .gap(px(6.))
+                .py(px(24.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(px(7.))
+                .child(
+                    Label::new("截图文件未找到")
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_family(mono)
+                        .text_color(gpui_kit::rgb(crate::theme::TX_PLACEHOLDER))
+                        .text_ellipsis()
+                        .child("（缺失图片路径见正文引用）"),
+                )
+                .into_any_element();
+        }
     };
 
     let toggle_zoom = |weak: WeakEntity<DocSequenceState>| {
@@ -990,7 +1206,7 @@ fn image_block(
     };
     let toggle = toggle_zoom(weak.clone());
     let exit = toggle_zoom(weak);
-    let element = img(Arc::clone(&image)).object_fit(ObjectFit::Contain);
+    let element = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain);
     if zoomed {
         // 进入 1:1 有「1:1」标识与退出入口（按钮退出 / 点图退出两条路）。
         v_flex()
@@ -2739,7 +2955,7 @@ fn open_commit_dialog(
 }
 
 /// 弹窗高度上限（与 doc_sequence_dialog 同口径）：min(640, 80vh−190).max(120)。
-fn commit_body_cap(window: &Window) -> gpui_kit::Pixels {
+fn commit_body_cap(window: &Window) -> Pixels {
     let viewport = window.viewport_size();
     px((viewport.height.as_f32() * 0.8 - 190.).clamp(120., 640.))
 }
@@ -4382,5 +4598,109 @@ index 1111111..2222222 100644
                 .expect("切换至日志后应渲染正文");
         })
         .expect("校验多条切换");
+    }
+
+    #[gpui_kit::test]
+    fn doc_sequence_dialog_shows_loading_then_decoded_image(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use std::cell::RefCell;
+
+        let mut png_bytes = Vec::new();
+        let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba([0x22, 0x88, 0xee, 0xff]));
+        image::DynamicImage::ImageRgba8(buffer)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("编码测试 PNG");
+        let valid_image = Arc::new(Image::from_bytes(ImageFormat::Png, png_bytes));
+        let corrupt_image = Arc::new(Image::from_bytes(ImageFormat::Png, vec![0, 1, 2, 3]));
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let state_cell: Rc<RefCell<Option<Entity<DocSequenceState>>>> = Rc::new(RefCell::new(None));
+        let state_store = Rc::clone(&state_cell);
+        cx.update_window(window.into(), |_, window, cx| {
+            let valid = Arc::clone(&valid_image);
+            let corrupt = Arc::clone(&corrupt_image);
+            let state = DocSequenceState::new(
+                vec![
+                    DocFile {
+                        name: SharedString::from("shot.png"),
+                        path: PathBuf::from("/tmp/evidence/shot.png"),
+                        markdown: SharedString::from("![shot](shot.png)"),
+                        kind: SharedString::from("图片"),
+                        updated: SharedString::from("2026-12-29 19:30"),
+                        size: SharedString::from("512 KB"),
+                        related: Vec::new(),
+                    },
+                    DocFile {
+                        name: SharedString::from("corrupt.png"),
+                        path: PathBuf::from("/tmp/evidence/corrupt.png"),
+                        markdown: SharedString::from("![corrupt](corrupt.png)"),
+                        kind: SharedString::from("图片"),
+                        updated: SharedString::from("2026-12-29 19:30"),
+                        size: SharedString::from("4 B"),
+                        related: Vec::new(),
+                    },
+                ],
+                |_, _, _| {},
+                move |path| {
+                    if path.ends_with("shot.png") {
+                        Some(Arc::clone(&valid))
+                    } else if path.ends_with("corrupt.png") {
+                        Some(Arc::clone(&corrupt))
+                    } else {
+                        None
+                    }
+                },
+                cx,
+            );
+            *state_store.borrow_mut() = Some(state.clone());
+            window.open_dialog(cx, move |_, window, cx| {
+                doc_sequence_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开图片证据弹窗");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let loading = window
+                .try_find(ElementId::from("doc-image-loading-0"))
+                .expect("解码完成前应立即展示 loading 占位");
+            assert!(
+                loading.bounds().size.height > px(0.),
+                "loading 占位应有可见高度"
+            );
+            assert!(window.try_find(ElementId::from("doc-image-0")).is_none());
+        })
+        .expect("校验首帧 loading 态");
+
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ElementId::from("doc-image-loading-0"))
+                    .is_none(),
+                "解码完成后 loading 占位应消失"
+            );
+            let image_el = window
+                .try_find(ElementId::from("doc-image-0"))
+                .expect("解码完成后应展示图片");
+            assert!(image_el.bounds().size.height > px(0.), "图片应有非零高度");
+            let state = state_cell.borrow().clone().expect("state");
+            state.update(cx, |dialog, cx| dialog.go(1, cx));
+        })
+        .expect("校验解码完成态并翻页到损坏图片");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("doc-image-missing-0"))
+                .expect("损坏图片应回落到缺失占位而非永久 loading");
+        })
+        .expect("校验损坏图片回落");
     }
 }

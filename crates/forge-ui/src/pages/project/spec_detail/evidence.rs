@@ -51,12 +51,15 @@ impl SpecDetailPage {
         let forge_root = self.forge_root.clone();
         let project_key = self.project_key.clone();
         let artifact = artifact.to_owned();
-        let task = cx.background_spawn(async move {
-            let root = decision_doc_root_in(&forge_root, &project_key);
-            let (files, rationale) = build_evidence_doc_files(&root, &card, goal_index, ac_index);
-            let clicked = doc_path_of(&root, &artifact);
-            (files, clicked, rationale)
-        });
+        let task =
+            cx.background_executor()
+                .spawn_with_priority(gpui_kit::Priority::High, async move {
+                    let root = decision_doc_root_in(&forge_root, &project_key);
+                    let (files, rationale) =
+                        build_evidence_doc_files(&root, &card, goal_index, ac_index);
+                    let clicked = doc_path_of(&root, &artifact);
+                    (files, clicked, rationale)
+                });
         cx.spawn(async move |page, cx| {
             let (mut files, clicked, rationale) = task.await;
             if files.is_empty() {
