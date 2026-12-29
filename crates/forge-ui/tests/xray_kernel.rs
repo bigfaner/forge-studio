@@ -42,6 +42,7 @@ use support::RecordingReader;
 const ROADMAP_SLUG: &str = "fx-xray-roadmap";
 const SPEC_ENHANCED: &str = "fx-xray-a";
 const SPEC_DEGRADED: &str = "fx-xray-b";
+const SPEC_UNADDRESSED: &str = "fx-xray-unaddressed";
 
 struct FixedClock(DateTime<Utc>);
 
@@ -343,6 +344,47 @@ fn empty_module_acs_yield_degraded_edges_instead_of_enhanced() {
     assert!(
         has_edge(&graph, degraded_card, spec_card(degraded_spec_index)),
         "降级里程碑卡应有降级边到其下属 Spec 卡"
+    );
+}
+
+/// 模块 AC 存在但 ac_json 未写 address（真实库 dsh-forge-lite 形态）：增强路径解析
+/// 不出承接的产品 AC 行，必须退回卡级降级边，Roadmap 列与 Milestone 列不得断开。
+#[test]
+fn module_acs_without_address_keep_roadmap_connected() {
+    let env = FixtureEnv::create();
+    let now = fx_now();
+    let roadmap = create_roadmap(env.specs(), now.now());
+    let milestone = create_milestone(
+        env.specs(),
+        &roadmap.id,
+        "未承接里程碑",
+        "M-AC9",
+        "模块判据九",
+        None,
+    );
+    create_spec(
+        &env,
+        SPEC_UNADDRESSED,
+        &milestone.id,
+        "模块判据九",
+        now.now(),
+    );
+    let built = Built {
+        env,
+        enhanced_milestone_id: milestone.id.clone(),
+        degraded_milestone_id: milestone.id,
+    };
+    let graph = load(&built);
+
+    for index in 0..2 {
+        assert!(
+            has_edge(&graph, product_ac_row(index), milestone_card(0)),
+            "模块 AC 未声明 address 时产品 AC 行 {index} 应有卡级降级边到里程碑卡"
+        );
+    }
+    assert!(
+        has_edge(&graph, module_ac_row(0, 0), spec_card(0)),
+        "模块 AC 行 → Spec 卡的增强边不因缺 address 丢失"
     );
 }
 

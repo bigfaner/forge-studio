@@ -115,11 +115,12 @@ pub fn load_xray_graph(
     Ok(assemble(&data))
 }
 
-/// 边集装配（ui-usage §1 连线规则），按里程碑逐个判定：增强（module_acs 非空）=
-/// 产品 AC 行 →（address 指向）模块 AC 行 →（spec_slugs）Spec 卡，加 Spec AC 行 →
-///（任务 ac_ids 对齐）任务卡；降级（module_acs 为空）= 产品 AC 行 → 里程碑卡 →
-///（spec 的里程碑归属）该里程碑下属 Spec 卡。`from_status` 取来源 AC 达标态，
-/// 来源为里程碑卡时取其 completed 态。
+/// 边集装配（ui-usage §1 连线规则），按里程碑逐个判定：增强（module_acs 非空且
+/// address 解析得出产品 AC）= 产品 AC 行 → 模块 AC 行 →（spec_slugs）Spec 卡，加
+/// Spec AC 行 →（任务 ac_ids 对齐）任务卡；降级（module_acs 为空）= 产品 AC 行 →
+/// 里程碑卡 →（spec 的里程碑归属）该里程碑下属 Spec 卡；模块 AC 存在但 address
+/// 全部解析不出承接关系时退回卡级边（产品 AC 行 → 里程碑卡），两列不断开。
+/// `from_status` 取来源 AC 达标态，来源为里程碑卡时取其 completed 态。
 #[must_use]
 pub fn assemble(data: &RoadmapXray) -> XrayGraph {
     let mut edges = Vec::new();
@@ -149,13 +150,7 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
             );
         }
         if milestone.module_acs.is_empty() {
-            for (ac_index, ac) in data.roadmap.product_acs.iter().enumerate() {
-                edges.push(Edge {
-                    from: product_ac_row(ac_index),
-                    to: milestone_card(milestone_index),
-                    from_status: edge_status(ac.met),
-                });
-            }
+            push_card_level_edges(&mut edges, &data.roadmap.product_acs, milestone_index);
             for (spec_index, spec) in data.specs.iter().enumerate() {
                 if spec.milestone_id.as_deref() == Some(milestone.id.as_str()) {
                     edges.push(Edge {
@@ -167,6 +162,7 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
             }
             continue;
         }
+        let mut addressed = false;
         for (ac_index, module) in milestone.module_acs.iter().enumerate() {
             if let Some((product_index, product)) = data
                 .roadmap
@@ -175,6 +171,7 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
                 .enumerate()
                 .find(|(_, ac)| ac.id == module.address)
             {
+                addressed = true;
                 edges.push(Edge {
                     from: product_ac_row(product_index),
                     to: module_ac_row(milestone_index, ac_index),
@@ -190,6 +187,9 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
                     });
                 }
             }
+        }
+        if !addressed {
+            push_card_level_edges(&mut edges, &data.roadmap.product_acs, milestone_index);
         }
     }
 
@@ -215,6 +215,17 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
         data: data.clone(),
         edges,
         kinship: Kinship::new(parent_of),
+    }
+}
+
+/// 卡级降级边：模块 AC 声明不出可解析的承接关系时，产品 AC 行整体连到里程碑卡。
+fn push_card_level_edges(edges: &mut Vec<Edge>, product_acs: &[AcNode], milestone_index: usize) {
+    for (ac_index, ac) in product_acs.iter().enumerate() {
+        edges.push(Edge {
+            from: product_ac_row(ac_index),
+            to: milestone_card(milestone_index),
+            from_status: edge_status(ac.met),
+        });
     }
 }
 
