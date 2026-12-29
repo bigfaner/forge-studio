@@ -1491,12 +1491,15 @@ fn sequence_long_label_is_not_clipped(cx: &mut gpui_kit::TestAppContext) {
     });
 }
 
-#[test]
-fn radar_beta_falls_back_to_unsupported() {
-    assert_eq!(
-        classify("radar-beta\naxis a, b"),
-        Verdict::Unsupported("库未实现 radar-beta，输出空白画布")
-    );
+#[gpui_kit::test]
+fn radar_beta_is_supported_and_renders_svg(cx: &mut gpui_kit::TestAppContext) {
+    let source = "radar-beta\n  title 能力雷达\n  axis a[\"架构\"], b[\"编码\"], c[\"测试\"], d[\"文档\"], e[\"性能\"]\n  curve current[\"当前\"]{80, 90, 85, 70, 75}\n";
+    assert_eq!(classify(source), Verdict::Supported);
+    cx.update(|cx| {
+        let theme = studio_theme(cx);
+        let svg = render_svg(source, &theme).expect("radar-beta 应渲染成功");
+        assert_structure(&svg, &["能力雷达", "架构", "编码", "测试"]);
+    });
 }
 
 #[test]
@@ -1531,18 +1534,25 @@ fn oversized_source_falls_back_to_too_long(cx: &mut gpui_kit::TestAppContext) {
 }
 
 const RUN_TASKS_SKILL_DOC: &str = include_str!("../../../assets/skills/run-tasks/SKILL.md");
+const TO_TASKS_SKILL_DOC: &str = include_str!("../../../assets/skills/to-tasks/SKILL.md");
+const STUDIO_SCHEDULE_MANAGE_SPEC_DOC: &str =
+    include_str!("../../../.forge/specs/studio-schedule-manage/spec.md");
 
-fn dispatch_flow_source(skill_doc: &str) -> String {
-    let section = skill_doc
-        .find("## 调度流程")
-        .expect("run-tasks 正本缺「调度流程」小节");
-    let rest = &skill_doc[section..];
+fn mermaid_block_under_heading(doc: &str, heading: &str) -> String {
+    let section = doc
+        .find(heading)
+        .unwrap_or_else(|| panic!("文档缺「{heading}」小节"));
+    let rest = &doc[section..];
     let fence = rest
         .find("```mermaid\n")
-        .expect("「调度流程」小节缺 mermaid 块");
+        .unwrap_or_else(|| panic!("「{heading}」小节缺 mermaid 块"));
     let after_fence = &rest[fence + "```mermaid\n".len()..];
     let close = after_fence.find("\n```").expect("mermaid 块未闭合");
     after_fence[..close].to_owned()
+}
+
+fn dispatch_flow_source(skill_doc: &str) -> String {
+    mermaid_block_under_heading(skill_doc, "## 调度流程")
 }
 
 /// 正本里的 `{{tool:<name>}}` 按 Agent 渲染时才映射成宿主工具名；图只关心标签文字，
@@ -1659,5 +1669,130 @@ fn run_tasks_dispatch_flow_edges_do_not_cross_nodes(cx: &mut gpui_kit::TestAppCo
             reports.len(),
             reports.join("\n")
         );
+    });
+}
+
+const TO_TASKS_NODE_LABELS: &[&str] = &[
+    "拆解请求",
+    "spec 在场?",
+    "读 AC 原文为判据清单",
+    "判据由用户给出并逐条列明",
+    "逐卡定档 · 依赖排序 · 填空",
+    "交付面矩阵:",
+    "前后配对类判据在前序交付后是否仍可满足",
+    "该卡改口径:",
+    "结构断言 + 可红反例 + 收口时整批比对",
+    "自查清单",
+    "单次 add_tasks 全批",
+    "task-reviewer 复核",
+    "update_task 修订",
+    "派发",
+    "停下呈用户",
+];
+
+const TO_TASKS_EDGE_LABELS: &[&str] = &[
+    "在",
+    "缺席",
+    "有「前序已改变」",
+    "无",
+    "阻断级",
+    "通过",
+    "问题出在 spec 自身",
+];
+
+#[gpui_kit::test]
+fn to_tasks_flow_renders_multiline_chinese_labels_and_valid_svg(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        let theme = studio_theme(cx);
+        let source =
+            expand_tool_placeholders(&mermaid_block_under_heading(TO_TASKS_SKILL_DOC, "## 流程"));
+        assert!(source.starts_with("flowchart TD"));
+        assert!(source.contains("<br/>"));
+        assert_eq!(classify(&source), Verdict::Supported);
+
+        let svg = render_svg(&source, &theme).expect("to-tasks 流程图应渲染成功");
+        assert_structure(&svg, &["拆解请求", "交付面矩阵:", "task-reviewer 复核"]);
+        assert_labels_present(&svg, TO_TASKS_NODE_LABELS);
+        assert_labels_present(&svg, TO_TASKS_EDGE_LABELS);
+        assert!(
+            !text_nodes(&svg)
+                .iter()
+                .any(|node| node.content.contains("<br")),
+            "折行标签不应把 <br/> 原样输出到 <text>"
+        );
+        assert_text_within_root_view_box(&svg);
+    });
+}
+
+const SCHEDULE_MANAGE_CORE_NODE_LABELS: &[&str] = &[
+    "开发者",
+    "项目概览页 → 执行队列区块",
+    "创建队列对话框",
+    "已完成 / 当前执行 / 排队中 · Spec 进度",
+    "跳转规格详情页",
+    "落库并刷新区块",
+    "历史队列（倒序 · 结束类型与停止原因）",
+];
+
+fn quoted_edge_labels(source: &str) -> Vec<&str> {
+    let mut labels = Vec::new();
+    let mut rest = source;
+    while let Some(start) = rest.find("-->|\"") {
+        let after = &rest[start + "-->|\"".len()..];
+        let Some(end) = after.find("\"|") else {
+            break;
+        };
+        labels.push(&after[..end]);
+        rest = &after[end + "\"|".len()..];
+    }
+    labels
+}
+
+#[gpui_kit::test]
+fn studio_schedule_manage_journey_strips_edge_quotes_and_renders_multiline_labels(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        let theme = studio_theme(cx);
+        let source = mermaid_block_under_heading(STUDIO_SCHEDULE_MANAGE_SPEC_DOC, "## 用户旅程");
+        assert!(source.starts_with("flowchart LR"));
+        assert!(source.contains("<br/>"));
+        let quoted_edges = quoted_edge_labels(&source);
+        assert!(
+            quoted_edges.len() >= 8,
+            "studio-schedule-manage 用户旅程图应至少含 8 条带引号边标签，实际 {}",
+            quoted_edges.len()
+        );
+        assert_eq!(classify(&source), Verdict::Supported);
+
+        let svg = render_svg(&source, &theme).expect("studio-schedule-manage 用户旅程图应渲染成功");
+        assert_structure(&svg, &["开发者", "项目概览页", "落库并刷新区块"]);
+        assert_labels_present(&svg, SCHEDULE_MANAGE_CORE_NODE_LABELS);
+        assert_labels_present(&svg, &quoted_edges);
+
+        let texts = text_nodes(&svg);
+        assert!(
+            !texts.iter().any(|node| node.content.contains("<br")),
+            "折行标签不应把 <br/> 原样输出到 <text>"
+        );
+        for edge_label in &quoted_edges {
+            let needle = normalized_label(edge_label);
+            let exact_matches = texts
+                .iter()
+                .filter(|node| normalized_text_content(&node.content) == needle)
+                .count();
+            assert_eq!(
+                exact_matches, 1,
+                "带引号边标签 {edge_label:?} 应剥离外层引号后精确出现 1 次，实际：{exact_matches}"
+            );
+            let quoted_needle = format!("\"{needle}\"");
+            assert!(
+                !texts
+                    .iter()
+                    .any(|node| normalized_text_content(&node.content).contains(&quoted_needle)),
+                "带引号边标签 {edge_label:?} 不应残留外层双引号"
+            );
+        }
+        assert_text_within_root_view_box(&svg);
     });
 }
