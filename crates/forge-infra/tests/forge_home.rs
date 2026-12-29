@@ -29,6 +29,7 @@ struct FakeProbe {
     existing: Vec<PathBuf>,
     without_exec_bit: Vec<PathBuf>,
     home: PathBuf,
+    login_shell_path: Option<String>,
     probed: Mutex<Vec<PathBuf>>,
 }
 
@@ -39,8 +40,13 @@ impl FakeProbe {
             existing: Vec::new(),
             without_exec_bit: Vec::new(),
             home: home.to_path_buf(),
+            login_shell_path: None,
             probed: Mutex::new(Vec::new()),
         }
+    }
+
+    fn set_login_shell_path(&mut self, value: &str) {
+        self.login_shell_path = Some(value.to_owned());
     }
 
     fn set_var(&mut self, name: &'static str, value: &str) {
@@ -90,6 +96,10 @@ impl EnvProbe for FakeProbe {
 
     fn path_is_executable(&self, path: &Path) -> bool {
         self.path_exists(path) && !self.without_exec_bit.iter().any(|p| p == path)
+    }
+
+    fn login_shell_path(&self) -> Option<String> {
+        self.login_shell_path.clone()
     }
 
     fn cwd(&self) -> PathBuf {
@@ -561,7 +571,23 @@ fn forge_root_bin_hits_when_no_user_candidates() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn studio_dir_hits_when_root_bin_absent() -> Result<(), Box<dyn Error>> {
+fn studio_dir_hits_when_higher_levels_absent() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let c = all_levels(&mut probe, tmp.path())?;
+    probe.clear_var("FORGE_CLI_PATH");
+    probe.clear_var("PATH");
+    fs::remove_file(&c.root_bin)?;
+    probe.forget(&c.root_bin);
+    let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
+        .expect("Studio 同目录候选在更高层级皆空时应命中");
+    assert_eq!(found.path, forge_cli_sibling(&c.studio_dir));
+    assert_eq!(found.level, ForgeCliLevel::StudioDir);
+    Ok(())
+}
+
+#[test]
+fn process_path_hits_before_studio_dir() -> Result<(), Box<dyn Error>> {
     let tmp = tempfile::tempdir()?;
     let mut probe = FakeProbe::with_home(tmp.path());
     let c = all_levels(&mut probe, tmp.path())?;
@@ -569,25 +595,10 @@ fn studio_dir_hits_when_root_bin_absent() -> Result<(), Box<dyn Error>> {
     fs::remove_file(&c.root_bin)?;
     probe.forget(&c.root_bin);
     let found = locate_forge_cli(None, &c.forge_home, &probe, Some(&c.studio_dir))
-        .expect("Studio 同目录候选存在时应命中");
-    assert_eq!(found.path, forge_cli_sibling(&c.studio_dir));
-    assert_eq!(found.level, ForgeCliLevel::StudioDir);
-    assert_never_probed(&probe, &[&c.path_hit]);
-    Ok(())
-}
-
-#[test]
-fn process_path_hits_last() -> Result<(), Box<dyn Error>> {
-    let tmp = tempfile::tempdir()?;
-    let mut probe = FakeProbe::with_home(tmp.path());
-    let c = all_levels(&mut probe, tmp.path())?;
-    probe.clear_var("FORGE_CLI_PATH");
-    fs::remove_file(&c.root_bin)?;
-    probe.forget(&c.root_bin);
-    let found =
-        locate_forge_cli(None, &c.forge_home, &probe, None).expect("PATH 上有 forge 时应命中");
+        .expect("PATH 上有 forge 时应先于 Studio 同目录命中");
     assert_eq!(found.path, forge_cli_sibling(&c.path_dir));
     assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+    assert_never_probed(&probe, &[&c.studio_sibling]);
     Ok(())
 }
 
@@ -948,10 +959,68 @@ fn locate_forge_cli_rejects_foreign_executable_and_falls_through_in_path()
     let root_with_foreign = tmp.path().join("foreign-root");
     fs::create_dir_all(root_with_foreign.join("bin"))?;
     fs::copy(&foreign_exe, root_with_foreign.join("bin").join("forge"))?;
-    let fallback = locate_forge_cli(None, &root_with_foreign, &probe, Some(&real_dir))
-        .expect("第 3 级身份校验失败时应继续落到第 4 级");
+    let probe_no_path = PathOverrideProbe {
+        path_var: String::new(),
+        cwd: tmp.path().to_path_buf(),
+    };
+    let fallback = locate_forge_cli(None, &root_with_foreign, &probe_no_path, Some(&real_dir))
+        .expect("第 3 级身份校验失败且无 PATH 命中时应落到 studio_dir");
     assert_eq!(fallback.path, real_exe);
     assert_eq!(fallback.level, ForgeCliLevel::StudioDir);
+    Ok(())
+}
+
+#[test]
+fn cargo_bin_hits_when_root_bin_absent_and_process_path_empty() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    probe.set_var("HOME", &tmp.path().to_string_lossy());
+    let forge_home = tmp.path().join("forge-root");
+    let cargo_bin = tmp
+        .path()
+        .join(".cargo")
+        .join("bin")
+        .join(forge_file_name());
+    fs::create_dir_all(cargo_bin.parent().expect("cargo bin dir"))?;
+    fs::write(&cargo_bin, b"#!/bin/sh\n")?;
+    probe.mark_existing(&cargo_bin);
+    probe.clear_var("PATH");
+
+    let found = locate_forge_cli(None, &forge_home, &probe, None)
+        .expect("Finder 启动（无进程 PATH、无 forge根/bin）时应命中 ~/.cargo/bin/forge");
+    assert_eq!(found.path, cargo_bin);
+    assert_eq!(found.level, ForgeCliLevel::CargoBin);
+    Ok(())
+}
+
+#[test]
+fn cargo_home_env_and_login_shell_path_levels_work_in_order() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let forge_home = tmp.path().join("forge-root");
+    let custom_cargo = tmp.path().join("custom-cargo");
+    let cargo_bin = custom_cargo.join("bin").join(forge_file_name());
+    let shell_dir = tmp.path().join("shell-bin");
+    let shell_bin = forge_cli_sibling(&shell_dir);
+    let studio_dir = tmp.path().join("studio");
+    let studio_bin = forge_cli_sibling(&studio_dir);
+    probe.set_var("CARGO_HOME", &custom_cargo.to_string_lossy());
+    probe.set_var("PATH", "/usr/bin:/bin");
+    probe.set_login_shell_path(&shell_dir.to_string_lossy());
+    probe.mark_existing(&cargo_bin);
+    probe.mark_existing(&shell_bin);
+    probe.mark_existing(&studio_bin);
+
+    let found = locate_forge_cli(None, &forge_home, &probe, Some(&studio_dir))
+        .expect("CARGO_HOME/bin 应先于登录 shell PATH 与 studio_dir 命中");
+    assert_eq!(found.path, cargo_bin);
+    assert_eq!(found.level, ForgeCliLevel::CargoBin);
+
+    probe.forget(&cargo_bin);
+    let found = locate_forge_cli(None, &forge_home, &probe, Some(&studio_dir))
+        .expect("进程 PATH 为 launchd 默认值时应命中登录 shell PATH");
+    assert_eq!(found.path, shell_bin);
+    assert_eq!(found.level, ForgeCliLevel::LoginShellPath);
     Ok(())
 }
 

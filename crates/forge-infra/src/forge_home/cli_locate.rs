@@ -18,8 +18,10 @@ pub enum ForgeCliLevel {
     Explicit,
     EnvForgeCliPath,
     ForgeRootBin,
-    StudioDir,
+    CargoBin,
     ProcessPath,
+    LoginShellPath,
+    StudioDir,
 }
 
 impl ForgeCliLevel {
@@ -29,8 +31,10 @@ impl ForgeCliLevel {
             Self::Explicit => "explicit",
             Self::EnvForgeCliPath => "FORGE_CLI_PATH",
             Self::ForgeRootBin => "forge-root-bin",
-            Self::StudioDir => "studio-dir",
+            Self::CargoBin => "cargo-bin",
             Self::ProcessPath => "PATH",
+            Self::LoginShellPath => "login-shell-PATH",
+            Self::StudioDir => "studio-dir",
         }
     }
 }
@@ -81,6 +85,30 @@ pub fn locate_forge_cli(
             level: ForgeCliLevel::ForgeRootBin,
         });
     }
+    if let Some(cargo_bin) = cargo_bin_candidate(probe)
+        && probe.is_forge_cli(&cargo_bin)
+    {
+        return Some(ForgeCliLocation {
+            path: cargo_bin,
+            level: ForgeCliLevel::CargoBin,
+        });
+    }
+    if let Some(path_var) = non_empty_env(probe, "PATH")
+        && let Some(hit) = search_path_entries(probe, &path_var)
+    {
+        return Some(ForgeCliLocation {
+            path: hit,
+            level: ForgeCliLevel::ProcessPath,
+        });
+    }
+    if let Some(shell_path) = probe.login_shell_path()
+        && let Some(hit) = search_path_entries(probe, &shell_path)
+    {
+        return Some(ForgeCliLocation {
+            path: hit,
+            level: ForgeCliLevel::LoginShellPath,
+        });
+    }
     if let Some(sibling) = studio_dir.map(forge_cli_sibling)
         && probe.is_forge_cli(&sibling)
     {
@@ -89,10 +117,7 @@ pub fn locate_forge_cli(
             level: ForgeCliLevel::StudioDir,
         });
     }
-    search_path(probe).map(|path| ForgeCliLocation {
-        path,
-        level: ForgeCliLevel::ProcessPath,
-    })
+    None
 }
 
 #[must_use]
@@ -182,9 +207,29 @@ pub fn pathext_candidates(path: &Path, pathext: Option<&str>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn search_path(probe: &impl EnvProbe) -> Option<PathBuf> {
-    let path_var = non_empty_env(probe, "PATH")?;
-    std::env::split_paths(&path_var)
+fn cargo_bin_candidate(probe: &impl EnvProbe) -> Option<PathBuf> {
+    if let Some(cargo_home) = non_empty_env(probe, "CARGO_HOME") {
+        return Some(
+            PathBuf::from(cargo_home)
+                .join("bin")
+                .join(forge_file_name()),
+        );
+    }
+    let home = if cfg!(windows) {
+        non_empty_env(probe, "USERPROFILE").or_else(|| non_empty_env(probe, "HOME"))
+    } else {
+        non_empty_env(probe, "HOME")
+    }?;
+    Some(
+        PathBuf::from(home)
+            .join(".cargo")
+            .join("bin")
+            .join(forge_file_name()),
+    )
+}
+
+fn search_path_entries(probe: &impl EnvProbe, path_var: &str) -> Option<PathBuf> {
+    std::env::split_paths(path_var)
         .map(|dir| forge_cli_sibling(&dir))
         .find(|candidate| probe.is_forge_cli(candidate))
 }

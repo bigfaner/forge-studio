@@ -956,9 +956,12 @@ impl SettingsPage {
     #[must_use]
     pub fn effective_cli_dir(&self) -> Option<PathBuf> {
         let location = self.snapshot.as_ref()?.effective.as_ref()?;
-        (location.level != ForgeCliLevel::ProcessPath)
-            .then(|| location.path.parent().map(Path::to_path_buf))
-            .flatten()
+        (!matches!(
+            location.level,
+            ForgeCliLevel::ProcessPath | ForgeCliLevel::LoginShellPath
+        ))
+        .then(|| location.path.parent().map(Path::to_path_buf))
+        .flatten()
     }
 
     /// 「加入 PATH」手抄行全文：指向生效 CLI 目录；无 CLI / 已在 PATH 中时为 None（改显说明）。
@@ -980,8 +983,11 @@ impl SettingsPage {
         let Some(location) = self.snapshot.as_ref().and_then(|s| s.effective.as_ref()) else {
             return Some("未找到 Forge CLI，定位后可再加入 PATH".to_owned());
         };
-        (location.level == ForgeCliLevel::ProcessPath)
-            .then(|| format!("已在 PATH 中：{}", location.path.display()))
+        matches!(
+            location.level,
+            ForgeCliLevel::ProcessPath | ForgeCliLevel::LoginShellPath
+        )
+        .then(|| format!("已在 PATH 中：{}", location.path.display()))
     }
 
     #[must_use]

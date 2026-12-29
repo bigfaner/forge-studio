@@ -35,6 +35,9 @@ pub trait EnvProbe: Send + Sync {
     fn is_forge_cli(&self, path: &Path) -> bool {
         self.path_is_executable(path)
     }
+    fn login_shell_path(&self) -> Option<String> {
+        None
+    }
     fn cwd(&self) -> PathBuf;
 }
 
@@ -170,6 +173,22 @@ impl EnvProbe for SystemProbe {
 
     fn is_forge_cli(&self, path: &Path) -> bool {
         self.path_is_executable(path) && crate::forge_home::probe_forge_cli_identity(path)
+    }
+
+    #[cfg(unix)]
+    fn login_shell_path(&self) -> Option<String> {
+        let shell = self.env_var("SHELL").unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/bin/zsh".to_owned()
+            } else {
+                "/bin/sh".to_owned()
+            }
+        });
+        let mut command = Command::new(shell);
+        command.args(["-lc", "printf '%s' \"$PATH\""]);
+        let output = spawn_and_collect(command, Some(Duration::from_secs(2))).ok()?;
+        let trimmed = output.stdout.trim();
+        (output.code == 0 && !trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
     fn cwd(&self) -> PathBuf {

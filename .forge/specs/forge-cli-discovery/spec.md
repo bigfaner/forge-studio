@@ -36,7 +36,7 @@ flowchart LR
 
 ## 方案
 
-### 1. 解析器：五级顺序，forge 根 bin 为正位
+### 1. 解析器：七级顺序，forge 根 bin 优先、覆盖已安装路径
 
 `forge_cli_path(forge_home: &Path) -> PathBuf` 返回 `<forge 根>/bin/forge{EXE_SUFFIX}`。
 
@@ -45,8 +45,10 @@ flowchart LR
 1. `explicit`（设置页显式路径，来源见 §3）
 2. `FORGE_CLI_PATH` 环境变量（自动化 / 开发）
 3. `forge_cli_path(forge_home)`（产品正位，§2 落位）
-4. `studio_dir`（Studio 可执行文件同目录；开发机 `target/release/` 受益）
+4. `CARGO_HOME/bin` 或 `~/.cargo/bin`（`cargo install` 已安装路径）
 5. 进程 PATH（Windows 只认 `forge.exe`，不认 `.cmd/.bat` shim）
+6. 登录 shell PATH（Unix 下经 `$SHELL -lc` 解析，兼容 Finder / launchd 启动）
+7. `studio_dir`（Studio 可执行文件同目录 / bundle 内携带副本）
 
 `explicit` 非绝对、不存在、不可执行或未通过身份校验（`<候选> version` 退出 0 且输出单行 semver）时视为无效候选，返回 `None`、不落级；`FORGE_CLI_PATH` 同一规则。第 3–5 级候选采用前同样执行身份校验，未通过则视为未命中继续向下探测。设置页的即时提示只是调核心校验器做镜像。
 
