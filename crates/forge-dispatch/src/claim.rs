@@ -427,6 +427,7 @@ fn record_attempt_in_open_transaction(
             local_id: outcome.local_id.clone(),
             attempt_seq: seq,
             expert: expert.clone(),
+            worktree: None,
         })?,
     })?;
     let scenario = if resumed {

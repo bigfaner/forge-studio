@@ -21,6 +21,8 @@ pub struct AttemptClaimedPayload {
     pub local_id: String,
     pub attempt_seq: u32,
     pub expert: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,5 +492,25 @@ mod tests {
         assert!(is_task_in_flight(&records, "t1", |_| {
             Some("in_progress".to_owned())
         }));
+    }
+
+    #[test]
+    fn attempt_claimed_payload_is_backward_compatible_without_worktree() {
+        let legacy_json =
+            r#"{"run_id":"r1","task_id":"t1","local_id":"1.1","attempt_seq":1,"expert":null}"#;
+        let legacy: AttemptClaimedPayload = serde_json::from_str(legacy_json).expect("legacy");
+        assert_eq!(legacy.worktree, None);
+
+        let serialized_none = serde_json::to_string(&legacy).expect("serialize none");
+        assert!(!serialized_none.contains("worktree"));
+
+        let with_worktree = AttemptClaimedPayload {
+            worktree: Some("/repo/wt-a".to_owned()),
+            ..legacy
+        };
+        let roundtrip: AttemptClaimedPayload =
+            serde_json::from_str(&serde_json::to_string(&with_worktree).expect("serialize some"))
+                .expect("roundtrip");
+        assert_eq!(roundtrip.worktree.as_deref(), Some("/repo/wt-a"));
     }
 }
