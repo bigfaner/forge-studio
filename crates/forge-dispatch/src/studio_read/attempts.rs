@@ -86,33 +86,57 @@ fn query_events(
     Ok(rows)
 }
 
-/// worker_started 载荷的 worker_id（同 attempt 取最新一条启动信号）。
-pub(crate) fn worker_id_of(events: &[DispatchEvent], attempt_id: &str) -> String {
-    events
-        .iter()
-        .rev()
-        .find(|event| {
-            event.entity_id.as_deref() == Some(attempt_id)
-                && event.event_type == EventType::AttemptWorkerStarted
-        })
-        .and_then(|event| serde_json::from_str::<serde_json::Value>(&event.payload_json).ok())
-        .and_then(|payload| {
-            payload
-                .get("worker_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default()
+pub(crate) struct AttemptSignals<'a> {
+    started: std::collections::HashSet<&'a str>,
+    latest_worker_payload: HashMap<&'a str, &'a str>,
 }
 
-pub(crate) fn worker_signal_received(events: &[DispatchEvent], attempt_id: &str) -> bool {
-    events.iter().any(|event| {
-        event.entity_id.as_deref() == Some(attempt_id)
-            && matches!(
-                event.event_type,
-                EventType::AttemptWorkerStarted | EventType::AttemptWorkerStopped
-            )
-    })
+impl<'a> AttemptSignals<'a> {
+    pub(crate) fn index(events: &'a [DispatchEvent]) -> Self {
+        let mut started = std::collections::HashSet::new();
+        let mut latest_worker_payload = HashMap::new();
+        for event in events {
+            let Some(attempt_id) = event.entity_id.as_deref() else {
+                continue;
+            };
+            match event.event_type {
+                EventType::AttemptWorkerStarted => {
+                    started.insert(attempt_id);
+                    latest_worker_payload.insert(attempt_id, event.payload_json.as_str());
+                }
+                EventType::AttemptWorkerStopped => {
+                    started.insert(attempt_id);
+                }
+                _ => {}
+            }
+        }
+        Self {
+            started,
+            latest_worker_payload,
+        }
+    }
+
+    pub(crate) fn has_signal(&self, attempt_id: &str) -> bool {
+        self.started.contains(attempt_id)
+    }
+
+    pub(crate) fn worker_id(&self, attempt_id: &str) -> String {
+        self.latest_worker_payload
+            .get(attempt_id)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|payload| {
+                payload
+                    .get("worker_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn worker_id_of(events: &[DispatchEvent], attempt_id: &str) -> String {
+    AttemptSignals::index(events).worker_id(attempt_id)
 }
 
 pub(crate) fn attempt_status_of(
@@ -128,8 +152,8 @@ pub(crate) fn attempt_status_of(
     }
 }
 
-pub(crate) fn attempt_row(
-    events: &[DispatchEvent],
+fn attempt_row_indexed(
+    signals: &AttemptSignals<'_>,
     record: &crate::attempts::AttemptRecord,
 ) -> AttemptRow {
     AttemptRow {
@@ -141,29 +165,11 @@ pub(crate) fn attempt_row(
         status: attempt_status_of(
             record.terminal_status.as_deref(),
             record.released,
-            worker_signal_received(events, &record.attempt_id),
+            signals.has_signal(&record.attempt_id),
         )
         .to_owned(),
-        worker_id: worker_id_of(events, &record.attempt_id),
+        worker_id: signals.worker_id(&record.attempt_id),
     }
-}
-
-/// 尝试行集（未分页）：`attempt_id` = 事件 `entity_id`，`(created_at DESC, claimed_seq DESC)` 固定排序。
-pub(crate) fn attempt_rows(
-    conn: &Connection,
-    project_key: &str,
-) -> Result<Vec<AttemptRow>, ReadError> {
-    let events = attempt_events(conn, project_key)?;
-    let mut rows: Vec<(i64, AttemptRow)> = crate::attempts::fold(&events)
-        .iter()
-        .map(|record| (record.claimed_seq, attempt_row(&events, record)))
-        .collect();
-    rows.sort_by(|a, b| {
-        b.1.created_at
-            .cmp(&a.1.created_at)
-            .then_with(|| b.0.cmp(&a.0))
-    });
-    Ok(rows.into_iter().map(|(_, row)| row).collect())
 }
 
 pub fn list_attempts(
@@ -172,11 +178,24 @@ pub fn list_attempts(
     offset: u64,
     limit: u64,
 ) -> Result<AttemptPage, ReadError> {
-    let rows = attempt_rows(conn, project_key)?;
-    let total = rows.len();
+    let events = attempt_events(conn, project_key)?;
+    let mut records = crate::attempts::fold(&events);
+    records.sort_by(|a, b| {
+        b.claimed_at
+            .cmp(&a.claimed_at)
+            .then_with(|| b.claimed_seq.cmp(&a.claimed_seq))
+    });
+    let total = records.len();
     let (start, count) = page_window(total, offset, limit);
+    let signals = AttemptSignals::index(&events);
+    let rows = records
+        .iter()
+        .skip(start)
+        .take(count)
+        .map(|record| attempt_row_indexed(&signals, record))
+        .collect();
     Ok(AttemptPage {
-        rows: rows.into_iter().skip(start).take(count).collect(),
+        rows,
         total: u64::try_from(total).unwrap_or(u64::MAX),
     })
 }

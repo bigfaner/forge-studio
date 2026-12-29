@@ -2426,7 +2426,7 @@ impl CommitDetailDialogState {
             };
             let entity = cx.entity().downgrade();
             cx.spawn(async move |_, cx| {
-                let (deps, outcome) = cx
+                let (deps, outcome, parsed_files) = cx
                     .background_spawn(async move {
                         let deps = deps_loader();
                         let outcome = read_commit(
@@ -2435,11 +2435,12 @@ impl CommitDetailDialogState {
                             deps.ledger_worktree.as_deref(),
                             &normalized,
                         );
-                        (deps, outcome)
+                        let parsed = parse_diff_files_from_outcome(&outcome);
+                        (deps, outcome, parsed)
                     })
                     .await;
                 let _ = entity.update(cx, |state: &mut Self, cx| {
-                    state.finish_deferred(deps, outcome, cx);
+                    state.finish_deferred(deps, outcome, parsed_files, cx);
                 });
             })
             .detach();
@@ -2451,11 +2452,12 @@ impl CommitDetailDialogState {
         &mut self,
         deps: CommitReadDeps,
         outcome: Result<CommitDetail, CommitReadError>,
+        parsed_files: Option<Vec<DiffFile>>,
         cx: &mut Context<Self>,
     ) {
         self.deps = Some(deps);
         if self.generation == 0 {
-            self.apply_read(0, outcome, cx);
+            self.apply_read(0, outcome, parsed_files, cx);
         } else {
             self.spawn_read(cx);
         }
@@ -2514,12 +2516,16 @@ impl CommitDetailDialogState {
         let hash = self.current_hash.clone();
         let state = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let outcome = cx
+            let (outcome, parsed_files) = cx
                 .background_spawn(async move {
-                    read_commit(runner.as_ref(), &root, worktree.as_deref(), &hash)
+                    let outcome = read_commit(runner.as_ref(), &root, worktree.as_deref(), &hash);
+                    let parsed = parse_diff_files_from_outcome(&outcome);
+                    (outcome, parsed)
                 })
                 .await;
-            let _ = state.update(cx, |state, cx| state.apply_read(generation, outcome, cx));
+            let _ = state.update(cx, |state, cx| {
+                state.apply_read(generation, outcome, parsed_files, cx);
+            });
         })
         .detach();
     }
@@ -2528,6 +2534,7 @@ impl CommitDetailDialogState {
         &mut self,
         generation: u64,
         outcome: Result<CommitDetail, CommitReadError>,
+        parsed_files: Option<Vec<DiffFile>>,
         cx: &mut Context<Self>,
     ) {
         if generation != self.generation {
@@ -2539,20 +2546,32 @@ impl CommitDetailDialogState {
             Err(CommitReadError::HashNotFound { .. }) => CommitPhase::NotFound,
             Err(_) => CommitPhase::ReadFailed,
         };
-        self.diff = match &self.phase {
-            CommitPhase::Loaded(detail) => Self::build_diff(detail.patch.as_str(), cx),
+        self.diff = match (&self.phase, parsed_files) {
+            (CommitPhase::Loaded(_), Some(files)) => Some(Self::build_diff_from_files(files, cx)),
             _ => None,
         };
         cx.notify();
     }
 
-    fn build_diff(patch: &str, cx: &mut Context<Self>) -> Option<Entity<DiffState>> {
-        let files =
-            DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true)).ok()?;
+    fn build_diff_from_files(files: Vec<DiffFile>, cx: &mut Context<Self>) -> Entity<DiffState> {
         let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
         diff.update(cx, |diff, cx| diff.set_all_files_collapsed(true, cx));
-        Some(diff)
+        diff
     }
+}
+
+fn parse_diff_files_from_outcome(
+    outcome: &Result<CommitDetail, CommitReadError>,
+) -> Option<Vec<DiffFile>> {
+    let detail = outcome.as_ref().ok()?;
+    if detail.files.is_empty() {
+        return None;
+    }
+    DiffFile::parse_with(
+        detail.patch.as_str(),
+        DiffParseOptions::new().truncated_hunks(true),
+    )
+    .ok()
 }
 
 /// 页面宿主的弹窗装配缓存：consume 消费「打开提交详情」请求（显示 = 实际开窗）。
@@ -3943,26 +3962,24 @@ mod tests {
                 };
                 let state = CommitDetailDialogState::open("abc1234", deps, cx);
                 state.update(cx, |state, cx| {
-                    state.apply_read(
-                        0,
-                        Ok(CommitDetail {
-                            hash: "abc1234".to_owned(),
-                            title: "fix: demo".to_owned(),
-                            message: "fix: demo".to_owned(),
-                            author: "dev".to_owned(),
-                            time: "2026-01-01".to_owned(),
-                            files: vec![forge_project::ChangedFile {
-                                status: forge_project::FileStatus::Modified,
-                                old_path: None,
-                                path: "a.rs".to_owned(),
-                                additions: 1,
-                                deletions: 0,
-                                binary: false,
-                            }],
-                            patch: "not a valid git diff".to_owned(),
-                        }),
-                        cx,
-                    );
+                    let outcome = Ok(CommitDetail {
+                        hash: "abc1234".to_owned(),
+                        title: "fix: demo".to_owned(),
+                        message: "fix: demo".to_owned(),
+                        author: "dev".to_owned(),
+                        time: "2026-01-01".to_owned(),
+                        files: vec![forge_project::ChangedFile {
+                            status: forge_project::FileStatus::Modified,
+                            old_path: None,
+                            path: "a.rs".to_owned(),
+                            additions: 1,
+                            deletions: 0,
+                            binary: false,
+                        }],
+                        patch: "not a valid git diff".to_owned(),
+                    });
+                    let parsed = parse_diff_files_from_outcome(&outcome);
+                    state.apply_read(0, outcome, parsed, cx);
                 });
                 let opened = state.clone();
                 window.open_dialog(cx, move |_, window, cx| {
@@ -4007,26 +4024,24 @@ index 1111111..2222222 100644
             };
             let state = CommitDetailDialogState::open("abc1234", deps, cx);
             state.update(cx, |state, cx| {
-                state.apply_read(
-                    0,
-                    Ok(CommitDetail {
-                        hash: "abc1234".to_owned(),
-                        title: "feat(ui): 完整提交标题".to_owned(),
-                        message: full_msg.to_owned(),
-                        author: "Alice".to_owned(),
-                        time: "2026-12-26T10:00:00Z".to_owned(),
-                        files: vec![forge_project::ChangedFile {
-                            status: forge_project::FileStatus::Modified,
-                            old_path: None,
-                            path: "src/lib.rs".to_owned(),
-                            additions: 1,
-                            deletions: 1,
-                            binary: false,
-                        }],
-                        patch: patch.to_owned(),
-                    }),
-                    cx,
-                );
+                let outcome = Ok(CommitDetail {
+                    hash: "abc1234".to_owned(),
+                    title: "feat(ui): 完整提交标题".to_owned(),
+                    message: full_msg.to_owned(),
+                    author: "Alice".to_owned(),
+                    time: "2026-12-26T10:00:00Z".to_owned(),
+                    files: vec![forge_project::ChangedFile {
+                        status: forge_project::FileStatus::Modified,
+                        old_path: None,
+                        path: "src/lib.rs".to_owned(),
+                        additions: 1,
+                        deletions: 1,
+                        binary: false,
+                    }],
+                    patch: patch.to_owned(),
+                });
+                let parsed = parse_diff_files_from_outcome(&outcome);
+                state.apply_read(0, outcome, parsed, cx);
             });
             window.open_dialog(cx, move |_, window, cx| {
                 commit_detail_dialog(&state, window, cx)

@@ -52,27 +52,35 @@ pub struct TimelinePage {
 
 /// 两 SQL 源合并查询正本；导出供集成测跑 `EXPLAIN QUERY PLAN` 取证（索引命中）。
 pub const SQL_DISPATCH_AND_TASK_RECORDS: &str = "
-SELECT e.created_at, e.id, e.stream, e.event_type,
-       COALESCE(e.slug, e.entity_id, e.id), '', '', NULL, NULL, e.seq
+SELECT e.created_at AS created_at, e.id, e.stream, e.event_type,
+       COALESCE(e.slug, e.entity_id, e.id), '', '', NULL, NULL, e.seq AS ord
 FROM dispatch_events e
 WHERE e.project_key = ?1
 UNION ALL
-SELECT r.created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_status, NULL, r.actor, r.rowid
+SELECT r.created_at AS created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_status, NULL, r.actor, r.rowid AS ord
 FROM task_records r
 JOIN task_tasks t ON t.id = r.task_id
 WHERE t.project_key = ?1";
 
 /// 审计流水面：范围限 task_records（actor 不筛，三值全收）与 dispatch 事件，
-/// 规格域流转不入。排序与分页同 `list_timeline`。
+/// 规格域流转不入。排序与分页在 SQL 侧完成。
 pub fn list_audit(
     conn: &Connection,
     project_key: &str,
     offset: u64,
     limit: u64,
 ) -> Result<TimelinePage, DispatchError> {
-    let mut rows = query_two_sql_sources(conn, project_key)?;
-    rows.sort_by(newest_first);
-    Ok(page(rows, offset, limit))
+    let total = count_two_sql_sources(conn, project_key)?;
+    let start = offset.min(total);
+    let count = limit.min(total - start);
+    if count == 0 {
+        return Ok(TimelinePage {
+            rows: Vec::new(),
+            total,
+        });
+    }
+    let rows = query_two_sql_sources_window(conn, project_key, start, count)?;
+    Ok(TimelinePage { rows, total })
 }
 
 pub fn list_timeline(
@@ -83,11 +91,161 @@ pub fn list_timeline(
     offset: u64,
     limit: u64,
 ) -> Result<TimelinePage, DispatchError> {
+    if filter.kinds.is_empty() {
+        return list_timeline_bounded(conn, spec_transitions, project_key, filter, offset, limit);
+    }
     let mut rows = query_two_sql_sources(conn, project_key)?;
     rows.extend(spec_source_rows(spec_transitions));
     rows.retain(|row| filter.allows(row));
     rows.sort_by(newest_first);
     Ok(page(rows, offset, limit))
+}
+
+fn list_timeline_bounded(
+    conn: &Connection,
+    spec_transitions: &[ProjectTransitionRow],
+    project_key: &str,
+    filter: &TimelineFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<TimelinePage, DispatchError> {
+    let want_dispatch =
+        filter.streams.is_empty() || filter.streams.contains(&TimelineStream::Dispatch);
+    let want_task =
+        filter.streams.is_empty() || filter.streams.contains(&TimelineStream::TaskRecord);
+    let want_spec =
+        filter.streams.is_empty() || filter.streams.contains(&TimelineStream::SpecTransition);
+    let dispatch_total = if want_dispatch {
+        count_dispatch_events(conn, project_key)?
+    } else {
+        0
+    };
+    let task_total = if want_task {
+        count_task_records(conn, project_key)?
+    } else {
+        0
+    };
+    let spec_total = if want_spec {
+        spec_transitions.len() as u64
+    } else {
+        0
+    };
+    let total = dispatch_total
+        .saturating_add(task_total)
+        .saturating_add(spec_total);
+    let start = offset.min(total);
+    let count = limit.min(total - start);
+    if count == 0 {
+        return Ok(TimelinePage {
+            rows: Vec::new(),
+            total,
+        });
+    }
+    let fetch_cap = start.saturating_add(count);
+    let mut rows = Vec::new();
+    if want_dispatch && want_task {
+        rows.extend(query_two_sql_sources_window(
+            conn,
+            project_key,
+            0,
+            fetch_cap,
+        )?);
+    } else if want_dispatch {
+        rows.extend(query_dispatch_window(conn, project_key, fetch_cap)?);
+    } else if want_task {
+        rows.extend(query_task_records_window(conn, project_key, fetch_cap)?);
+    }
+    if want_spec {
+        rows.extend(spec_source_rows(spec_transitions));
+    }
+    rows.sort_by(newest_first);
+    let rows = rows
+        .into_iter()
+        .skip(usize::try_from(start).unwrap_or(usize::MAX))
+        .take(usize::try_from(count).unwrap_or(usize::MAX))
+        .collect();
+    Ok(TimelinePage { rows, total })
+}
+
+fn count_dispatch_events(conn: &Connection, project_key: &str) -> Result<u64, DispatchError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM dispatch_events WHERE project_key = ?1",
+        params![project_key],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
+fn count_task_records(conn: &Connection, project_key: &str) -> Result<u64, DispatchError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM task_records r JOIN task_tasks t ON t.id = r.task_id WHERE t.project_key = ?1",
+        params![project_key],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
+fn count_two_sql_sources(conn: &Connection, project_key: &str) -> Result<u64, DispatchError> {
+    Ok(count_dispatch_events(conn, project_key)?
+        .saturating_add(count_task_records(conn, project_key)?))
+}
+
+fn query_two_sql_sources_window(
+    conn: &Connection,
+    project_key: &str,
+    offset: u64,
+    limit: u64,
+) -> Result<Vec<TimelineRow>, DispatchError> {
+    let sql = format!(
+        "SELECT * FROM ({SQL_DISPATCH_AND_TASK_RECORDS}) ORDER BY created_at DESC, ord DESC LIMIT ?2 OFFSET ?3"
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+    let off = i64::try_from(offset).unwrap_or(i64::MAX);
+    let rows = statement
+        .query_map(params![project_key, lim, off], map_timeline_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn query_dispatch_window(
+    conn: &Connection,
+    project_key: &str,
+    limit: u64,
+) -> Result<Vec<TimelineRow>, DispatchError> {
+    let mut statement = conn.prepare(
+        "SELECT e.created_at, e.id, e.stream, e.event_type,
+                COALESCE(e.slug, e.entity_id, e.id), '', '', NULL, NULL, e.seq
+         FROM dispatch_events e
+         WHERE e.project_key = ?1
+         ORDER BY e.created_at DESC, e.seq DESC
+         LIMIT ?2",
+    )?;
+    let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = statement
+        .query_map(params![project_key, lim], map_timeline_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn query_task_records_window(
+    conn: &Connection,
+    project_key: &str,
+    limit: u64,
+) -> Result<Vec<TimelineRow>, DispatchError> {
+    let mut statement = conn.prepare(
+        "SELECT r.created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_status, NULL, r.actor, r.rowid
+         FROM task_records r
+         JOIN task_tasks t ON t.id = r.task_id
+         WHERE t.project_key = ?1
+         ORDER BY r.created_at DESC, r.rowid DESC
+         LIMIT ?2",
+    )?;
+    let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = statement
+        .query_map(params![project_key, lim], map_timeline_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 impl TimelineFilter {
@@ -103,35 +261,37 @@ fn query_two_sql_sources(
 ) -> Result<Vec<TimelineRow>, DispatchError> {
     let mut statement = conn.prepare(SQL_DISPATCH_AND_TASK_RECORDS)?;
     let rows = statement
-        .query_map(params![project_key], |row| {
-            let stream_label: String = row.get(2)?;
-            let source = match stream_label.as_str() {
-                "task-record" => TimelineStream::TaskRecord,
-                _ => TimelineStream::Dispatch,
-            };
-            let from_status: Option<String> = row.get(5)?;
-            let to_status: Option<String> = row.get(6)?;
-            let kind = kind_from_statuses(
-                &row.get::<_, String>(3)?,
-                from_status.as_deref().unwrap_or(""),
-                to_status.as_deref().unwrap_or(""),
-            );
-            Ok(TimelineRow {
-                created_at: row.get(0)?,
-                id: row.get(1)?,
-                ord: row
-                    .get::<_, i64>(9)
-                    .map_or(0, |raw| u64::try_from(raw).unwrap_or(0)),
-                source,
-                stream_label,
-                kind,
-                title: row.get(4)?,
-                ref_path: row.get(7)?,
-                actor: row.get(8)?,
-            })
-        })?
+        .query_map(params![project_key], map_timeline_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+fn map_timeline_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TimelineRow> {
+    let stream_label: String = row.get(2)?;
+    let source = match stream_label.as_str() {
+        "task-record" => TimelineStream::TaskRecord,
+        _ => TimelineStream::Dispatch,
+    };
+    let from_status: Option<String> = row.get(5)?;
+    let to_status: Option<String> = row.get(6)?;
+    let kind = kind_from_statuses(
+        &row.get::<_, String>(3)?,
+        from_status.as_deref().unwrap_or(""),
+        to_status.as_deref().unwrap_or(""),
+    );
+    Ok(TimelineRow {
+        created_at: row.get(0)?,
+        id: row.get(1)?,
+        ord: row
+            .get::<_, i64>(9)
+            .map_or(0, |raw| u64::try_from(raw).unwrap_or(0)),
+        source,
+        stream_label,
+        kind,
+        title: row.get(4)?,
+        ref_path: row.get(7)?,
+        actor: row.get(8)?,
+    })
 }
 
 fn spec_source_rows(

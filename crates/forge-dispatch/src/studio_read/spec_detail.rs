@@ -15,10 +15,16 @@ pub fn spec_detail_card(conn: &Connection, slug: &str) -> Result<SpecDetailCard,
     let goals = ac_projection::goals_with_acs(conn, std::slice::from_ref(&head.spec_id))?
         .remove(&head.spec_id)
         .unwrap_or_default();
-    let state = ac_projection::spec_ac_state(conn, &head.project_key, &head.slug, &goals)?;
+    let tasks = ac_projection::load_tasks_for_slugs(
+        conn,
+        &head.project_key,
+        std::slice::from_ref(&head.slug),
+    )?
+    .remove(&head.slug)
+    .unwrap_or_default();
     let edges = load_edges(conn, &head.project_key, &head.slug)?;
-    let kpi = kpi_of(&state);
-    let goal_nodes = goal_nodes(&goals, &state);
+    let (goal_nodes, ac_met, ac_total) = build_goal_nodes(&goals, &tasks);
+    let kpi = kpi_of(&tasks, ac_met, ac_total);
 
     Ok(SpecDetailCard {
         head: SpecDetailHead {
@@ -31,7 +37,7 @@ pub fn spec_detail_card(conn: &Connection, slug: &str) -> Result<SpecDetailCard,
         },
         kpi,
         goals: goal_nodes,
-        tasks: task_cards(&state, &edges, &head.slug),
+        tasks: task_cards(&tasks, &edges, &head.slug),
         bugs: bug_cards(
             conn,
             &head.project_key,
@@ -46,30 +52,22 @@ pub fn spec_detail_card(conn: &Connection, slug: &str) -> Result<SpecDetailCard,
     })
 }
 
-fn kpi_of(state: &ac_projection::SpecAcState) -> SpecKpi {
+fn kpi_of(tasks: &[ac_projection::ContainerTask], ac_met: u64, ac_total: u64) -> SpecKpi {
     let count = |status: &str| -> u64 {
-        u64::try_from(
-            state
-                .tasks
-                .iter()
-                .filter(|task| task.status == status)
-                .count(),
-        )
-        .unwrap_or(u64::MAX)
+        u64::try_from(tasks.iter().filter(|task| task.status == status).count()).unwrap_or(u64::MAX)
     };
     SpecKpi {
-        tasks_total: u64::try_from(state.tasks.len()).unwrap_or(u64::MAX),
+        tasks_total: u64::try_from(tasks.len()).unwrap_or(u64::MAX),
         tasks_done: count("completed"),
         in_progress: count("in_progress"),
         blocked: count("blocked"),
-        ac_met: state.totals.met,
-        ac_total: state.totals.total,
+        ac_met,
+        ac_total,
     }
 }
 
-fn task_cards(state: &ac_projection::SpecAcState, edges: &[Edge], slug: &str) -> Vec<TaskCard> {
-    let mut tasks: Vec<TaskCard> = state
-        .tasks
+fn task_cards(tasks: &[ac_projection::ContainerTask], edges: &[Edge], slug: &str) -> Vec<TaskCard> {
+    let mut cards: Vec<TaskCard> = tasks
         .iter()
         .map(|task| TaskCard {
             id: task.id.clone(),
@@ -90,15 +88,17 @@ fn task_cards(state: &ac_projection::SpecAcState, edges: &[Edge], slug: &str) ->
                 .collect(),
         })
         .collect();
-    tasks.sort_by_key(|task| task_rank(&task.status));
-    tasks
+    cards.sort_by_key(|task| task_rank(&task.status));
+    cards
 }
 
-fn goal_nodes(
+fn build_goal_nodes(
     goals: &[ac_projection::GoalAcs],
-    state: &ac_projection::SpecAcState,
-) -> Vec<GoalNode> {
-    goals
+    tasks: &[ac_projection::ContainerTask],
+) -> (Vec<GoalNode>, u64, u64) {
+    let mut ac_met = 0u64;
+    let mut ac_total = 0u64;
+    let nodes = goals
         .iter()
         .map(|goal| GoalNode {
             id: goal.goal_id.clone(),
@@ -106,23 +106,28 @@ fn goal_nodes(
             acs: goal
                 .acs
                 .iter()
-                .map(|ac| AcEvidence {
-                    id: ac.id.clone(),
-                    text: ac.criterion.clone(),
-                    status: evidence_status(&state.tasks, &ac.criterion),
-                    tasks: ac_projection::ac_refs(&state.tasks, &ac.criterion),
+                .map(|ac| {
+                    let (agg, refs) = ac_projection::ac_evidence_projection(tasks, &ac.criterion);
+                    ac_total += 1;
+                    if agg == ac_projection::AcAggregate::Met {
+                        ac_met += 1;
+                    }
+                    let status = match agg {
+                        ac_projection::AcAggregate::Met => "met",
+                        ac_projection::AcAggregate::Unmet => "unmet",
+                        ac_projection::AcAggregate::NoTaskData => "no-task-data",
+                    };
+                    AcEvidence {
+                        id: ac.id.clone(),
+                        text: ac.criterion.clone(),
+                        status: status.to_owned(),
+                        tasks: refs,
+                    }
                 })
                 .collect(),
         })
-        .collect()
-}
-
-fn evidence_status(tasks: &[ac_projection::ContainerTask], criterion: &str) -> String {
-    match ac_projection::aggregate(tasks, criterion) {
-        ac_projection::AcAggregate::Met => "met".to_owned(),
-        ac_projection::AcAggregate::Unmet => "unmet".to_owned(),
-        ac_projection::AcAggregate::NoTaskData => "no-task-data".to_owned(),
-    }
+        .collect();
+    (nodes, ac_met, ac_total)
 }
 
 struct Head {

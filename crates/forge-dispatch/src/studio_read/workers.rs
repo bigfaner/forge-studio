@@ -8,7 +8,7 @@ use rusqlite::{Connection, params};
 use crate::attempts;
 use crate::events::DispatchEvent;
 use crate::studio_read::attempts::{
-    EVENT_COLUMNS, attempt_events, attempt_status_of, worker_signal_received,
+    AttemptSignals, EVENT_COLUMNS, attempt_events, attempt_status_of,
 };
 use crate::studio_read::invalid_value;
 use crate::studio_read::types::{ReadError, TraceEvent, WorkerCard, WorkerDetail};
@@ -44,11 +44,12 @@ pub(crate) fn active_workers_from(
     events: &[DispatchEvent],
     tasks: &HashMap<String, TaskEntry>,
 ) -> Vec<WorkerCard> {
+    let signals = AttemptSignals::index(events);
     let mut cards: Vec<WorkerCard> = attempts::executing(&attempts::fold(events), |task_id| {
         tasks.get(task_id).map(|entry| entry.status.clone())
     })
     .into_iter()
-    .filter(|record| worker_signal_received(events, &record.attempt_id))
+    .filter(|record| signals.has_signal(&record.attempt_id))
     .map(|record| {
         let task_id = record.claim.task_id.clone();
         WorkerCard {
@@ -101,7 +102,7 @@ pub fn worker_detail(conn: &Connection, session_id: &str) -> Result<WorkerDetail
                 format!("no attempt for session `{session_id}`"),
             )
         })?;
-    let started = worker_signal_received(&events, &record.attempt_id);
+    let started = AttemptSignals::index(&events).has_signal(&record.attempt_id);
     Ok(WorkerDetail {
         status: attempt_status_of(record.terminal_status.as_deref(), record.released, started)
             .to_owned(),

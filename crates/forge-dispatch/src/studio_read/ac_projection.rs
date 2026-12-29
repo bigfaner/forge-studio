@@ -419,47 +419,51 @@ pub(crate) fn spec_ac_totals_batch(
     Ok(totals)
 }
 
-/// 单 spec 的 AC 现态（spec_cards / overview / spec_detail 共用的单源聚合）。
-pub(crate) fn spec_ac_state(
-    conn: &Connection,
-    project_key: &str,
-    spec_slug: &str,
-    goals: &[GoalAcs],
-) -> Result<SpecAcState, ReadError> {
-    let tasks = load_tasks_for_slugs(
-        conn,
-        project_key,
-        std::slice::from_ref(&spec_slug.to_owned()),
-    )?
-    .remove(spec_slug)
-    .unwrap_or_default();
-    Ok(spec_ac_state_from_tasks(tasks, goals))
+pub(crate) fn ac_evidence_projection(
+    tasks: &[ContainerTask],
+    criterion: &str,
+) -> (AcAggregate, Vec<AcTaskRef>) {
+    let mut matched = false;
+    let mut all_met = true;
+    let mut refs = Vec::new();
+    for task in tasks {
+        let Some(index) = aligned_index(task, criterion) else {
+            continue;
+        };
+        matched = true;
+        if all_met && !task_index_settled_met(task, index) {
+            all_met = false;
+        }
+        let settlement = task.settlement.as_ref();
+        refs.push(AcTaskRef {
+            task_id: task.id.clone(),
+            commit: settlement.and_then(|settlement| settlement.commit_hash.clone()),
+            gate: settlement
+                .and_then(|settlement| gate_summary(settlement.evidence_json.as_deref())),
+            artifacts: settlement.map_or(Vec::new(), |settlement| {
+                artifacts_of(settlement.evidence_json.as_deref())
+            }),
+            debt: settlement.and_then(|settlement| debt_of(settlement.evidence_json.as_deref())),
+            evidence: settlement
+                .and_then(|settlement| settlement.ac_evidences.get(index).cloned().flatten()),
+            settlement_seq: settlement.map_or(0, |settlement| settlement.seq),
+        });
+    }
+    let aggregate = if !matched {
+        AcAggregate::NoTaskData
+    } else if all_met {
+        AcAggregate::Met
+    } else {
+        AcAggregate::Unmet
+    };
+    (aggregate, refs)
 }
 
 /// AC 证据行：命中任务一条 ref（commit / gate / artifacts / debt 只来自最新
 /// settlement——未结算命中 ref 证据字段为空，但 ref 在场，AC 连线画到所有命中任务）。
+#[cfg(test)]
 pub(crate) fn ac_refs(tasks: &[ContainerTask], criterion: &str) -> Vec<AcTaskRef> {
-    tasks
-        .iter()
-        .filter_map(|task| {
-            let index = aligned_index(task, criterion)?;
-            let settlement = task.settlement.as_ref();
-            Some(AcTaskRef {
-                task_id: task.id.clone(),
-                commit: settlement.and_then(|settlement| settlement.commit_hash.clone()),
-                gate: settlement
-                    .and_then(|settlement| gate_summary(settlement.evidence_json.as_deref())),
-                artifacts: settlement.map_or(Vec::new(), |settlement| {
-                    artifacts_of(settlement.evidence_json.as_deref())
-                }),
-                debt: settlement
-                    .and_then(|settlement| debt_of(settlement.evidence_json.as_deref())),
-                evidence: settlement
-                    .and_then(|settlement| settlement.ac_evidences.get(index).cloned().flatten()),
-                settlement_seq: settlement.map_or(0, |settlement| settlement.seq),
-            })
-        })
-        .collect()
+    ac_evidence_projection(tasks, criterion).1
 }
 
 /// 容器任务对某判据的对齐判定（roadmap / milestone 目标 AC 的 spec 集合判定用）。
