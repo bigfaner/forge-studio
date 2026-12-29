@@ -2260,25 +2260,34 @@ impl Studio {
                 }
             }
         }
-        let system_menu = SidebarMenu::new().child(
-            SidebarMenuItem::new("设置")
-                .id("nav-settings")
-                .icon(Icon::new(gpui_kit::assets::IconName::Settings))
-                .active(current == PageId::Settings)
-                .on_click(cx.listener(|studio, _, window, cx| {
-                    studio.guarded_open_page(PageId::Settings, window, cx);
-                })),
-        );
+        let settings_btn = Button::new("nav-settings")
+            .ghost()
+            .w_full()
+            .selected(current == PageId::Settings)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Icon::new(gpui_kit::assets::IconName::Settings).size(px(15.)))
+                    .child("设置"),
+            )
+            .on_click(cx.listener(|studio, _, window, cx| {
+                studio.guarded_open_page(PageId::Settings, window, cx);
+            }));
+        let footer_stack = v_flex()
+            .w_full()
+            .gap(px(4.))
+            .child(settings_btn)
+            .child(footer);
         Sidebar::new("studio-sidebar")
             .collapsible(SidebarCollapsible::Icon)
             .collapsed(false)
             .w(px(sidebar_width))
-            .footer(footer)
+            .footer(footer_stack)
             .child(NavItem::Menu(Box::new(project_menu)))
             .child(NavItem::Separator)
             .child(NavItem::Menu(Box::new(main_menu)))
-            .child(NavItem::Separator)
-            .child(NavItem::Menu(Box::new(system_menu)))
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
