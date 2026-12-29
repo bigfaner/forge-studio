@@ -508,6 +508,40 @@ impl<'c> ScheduleLog<'c> {
         })
     }
 
+    pub fn reorder_chain(
+        &self,
+        project_key: &str,
+        chain_id: Option<&str>,
+        slugs: &[String],
+    ) -> Result<ActiveSchedule, DispatchError> {
+        let slugs = normalize_chain_slugs(slugs)?;
+        self.transact(|log| {
+            let multi = read_multi_state(log, project_key)?;
+            let target = resolve_target_chain(&multi.open, chain_id)?.clone();
+            if !same_slug_set(&target.slugs, &slugs) {
+                return Err(DispatchError::ScheduleReorderMismatch);
+            }
+            log.append_in_open_transaction(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: None,
+                event_type: EventType::ScheduleUpdated,
+                entity_id: Some(target.chain_id.clone()),
+                session_id: None,
+                payload: serde_json::to_value(ScheduleUpdatedPayload {
+                    append: Vec::new(),
+                    remove: Vec::new(),
+                    order: Some(slugs),
+                })?,
+            })?;
+            let multi = read_multi_state(log, project_key)?;
+            multi
+                .open
+                .into_iter()
+                .find(|chain| chain.chain_id == target.chain_id)
+                .ok_or(DispatchError::ScheduleClosed)
+        })
+    }
+
     pub fn stop_chain(
         &self,
         project_key: &str,
@@ -684,6 +718,10 @@ fn ensure_no_cross_chain_conflict(
         }
     }
     Ok(())
+}
+
+fn same_slug_set(lhs: &[String], rhs: &[String]) -> bool {
+    lhs.len() == rhs.len() && lhs.iter().all(|slug| rhs.contains(slug))
 }
 
 fn active_to_state(chain: &ActiveSchedule) -> ScheduleState {
@@ -1181,6 +1219,70 @@ mod tests {
                 head: "c".to_owned(),
                 chain: vec!["c".to_owned(), "d".to_owned(), "e".to_owned()],
             }
+        );
+    }
+
+    #[test]
+    fn same_slug_set_checks_set_equality_regardless_of_order() {
+        let base = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        assert!(same_slug_set(
+            &base,
+            &["c".to_owned(), "a".to_owned(), "b".to_owned()]
+        ));
+        assert!(!same_slug_set(&base, &["a".to_owned(), "b".to_owned()]));
+        assert!(!same_slug_set(
+            &base,
+            &[
+                "a".to_owned(),
+                "b".to_owned(),
+                "c".to_owned(),
+                "d".to_owned()
+            ]
+        ));
+        assert!(!same_slug_set(
+            &base,
+            &["a".to_owned(), "b".to_owned(), "x".to_owned()]
+        ));
+    }
+
+    #[test]
+    fn reorder_order_event_preserves_done_and_updates_gate_head() {
+        let events = vec![
+            event_at(
+                1,
+                EventType::ScheduleCreated,
+                "c1",
+                r#"{"slugs":["a","b","c"]}"#,
+                "t1",
+            ),
+            event_at(
+                2,
+                EventType::ScheduleNodeDone,
+                "c1",
+                r#"{"slug":"a"}"#,
+                "t2",
+            ),
+            event_at(
+                3,
+                EventType::ScheduleUpdated,
+                "c1",
+                r#"{"append":[],"remove":[],"order":["a","c","b"]}"#,
+                "t3",
+            ),
+        ];
+        let state = fold_schedules(&events);
+        assert_eq!(state.open.len(), 1);
+        assert_eq!(state.open[0].done, vec!["a".to_owned()]);
+        assert_eq!(active_head_of(&state.open[0]), Some("c"));
+        assert_eq!(check_gate_multi(&state, "c"), Ok(()));
+        assert_eq!(
+            check_gate_multi(&state, "b"),
+            Err(MultiGateRejection::PrevNotCompleted {
+                chain_id: "c1".to_owned(),
+                prev: "c".to_owned(),
+                head: "c".to_owned(),
+                chain: vec!["a".to_owned(), "c".to_owned(), "b".to_owned()],
+            })
         );
     }
 }

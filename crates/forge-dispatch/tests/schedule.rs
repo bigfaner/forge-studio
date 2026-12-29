@@ -568,3 +568,173 @@ fn dispatch_error_codes_cover_the_schedule_vocabulary() {
         "ERR_SCHEDULE_AMBIGUOUS"
     );
 }
+
+#[test]
+fn reorder_chain_preserves_done_switches_head_and_updates_gate() {
+    let path = tempfile::tempdir()
+        .expect("tempdir")
+        .path()
+        .join("dispatch.db");
+    let (c1_id, c2_id) = {
+        let conn = open_dispatch_db(&path);
+        let clock = fixed_clock();
+        let log = ScheduleLog::new(&conn, &clock);
+
+        let c1 = log
+            .create_chain(PROJECT_KEY, &slug_list(&["a", "b", "c"]))
+            .expect("create c1");
+        let c2 = log
+            .create_chain(PROJECT_KEY, &slug_list(&["d", "e"]))
+            .expect("create c2");
+        log.mark_node_done(PROJECT_KEY, "a").expect("a done");
+
+        let reordered = log
+            .reorder_chain(
+                PROJECT_KEY,
+                Some(&c1.chain_id),
+                &slug_list(&["a", "c", "b"]),
+            )
+            .expect("reorder c1");
+        assert_eq!(reordered.chain_id, c1.chain_id);
+        assert_eq!(reordered.slugs, slug_list(&["a", "c", "b"]));
+        assert_eq!(reordered.done, slug_list(&["a"]));
+        assert_eq!(active_head_of(&reordered), Some("c"));
+
+        let state = read_multi_state(&conn, PROJECT_KEY);
+        assert_eq!(check_gate_multi(&state, "c"), Ok(()));
+        assert_eq!(
+            check_gate_multi(&state, "b"),
+            Err(MultiGateRejection::PrevNotCompleted {
+                chain_id: c1.chain_id.clone(),
+                prev: "c".to_owned(),
+                head: "c".to_owned(),
+                chain: slug_list(&["a", "c", "b"]),
+            })
+        );
+        let kept_c2 = state
+            .open
+            .iter()
+            .find(|c| c.chain_id == c2.chain_id)
+            .expect("c2 intact");
+        assert_eq!(kept_c2.slugs, slug_list(&["d", "e"]));
+        assert_eq!(active_head_of(kept_c2), Some("d"));
+
+        let updated_events: Vec<_> = EventLog::new(&conn, &fixed_clock())
+            .list_by_scope(PROJECT_KEY, Stream::Schedule, None)
+            .expect("list events")
+            .into_iter()
+            .filter(|e| e.event_type == EventType::ScheduleUpdated)
+            .collect();
+        assert_eq!(updated_events.len(), 1);
+        assert_eq!(
+            updated_events[0].entity_id.as_deref(),
+            Some(c1.chain_id.as_str())
+        );
+        assert!(
+            updated_events[0]
+                .payload_json
+                .contains(r#""order":["a","c","b"]"#)
+        );
+        (c1.chain_id, c2.chain_id)
+    };
+
+    let conn = open_dispatch_db(&path);
+    let persisted = read_multi_state(&conn, PROJECT_KEY);
+    let c1_after = persisted
+        .open
+        .iter()
+        .find(|c| c.chain_id == c1_id)
+        .expect("c1 persisted");
+    assert_eq!(c1_after.slugs, slug_list(&["a", "c", "b"]));
+    assert_eq!(c1_after.done, slug_list(&["a"]));
+    assert_eq!(active_head_of(c1_after), Some("c"));
+
+    let clock = fixed_clock();
+    let log = ScheduleLog::new(&conn, &clock);
+    log.stop_chain(PROJECT_KEY, Some(&c2_id), "done", false)
+        .expect("stop c2");
+    let single_reordered = log
+        .reorder_chain(PROJECT_KEY, None, &slug_list(&["a", "b", "c"]))
+        .expect("omitted chain_id resolves single open chain");
+    assert_eq!(single_reordered.chain_id, c1_id);
+    assert_eq!(active_head_of(&single_reordered), Some("b"));
+}
+
+#[test]
+fn reorder_chain_rejects_invalid_inputs_and_mismatched_sets_with_zero_rows() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_dispatch_db(&root.path().join("dispatch.db"));
+    let clock = fixed_clock();
+    let log = ScheduleLog::new(&conn, &clock);
+
+    let err_no_open = log
+        .reorder_chain(PROJECT_KEY, None, &slug_list(&["a"]))
+        .expect_err("no open chain");
+    assert_eq!(err_no_open.code(), "ERR_SCHEDULE_CLOSED");
+    assert_eq!(schedule_event_count(&conn), 0, "零落库");
+
+    let c1 = log
+        .create_chain(PROJECT_KEY, &slug_list(&["a", "b"]))
+        .expect("create c1");
+    let c2 = log
+        .create_chain(PROJECT_KEY, &slug_list(&["c", "d"]))
+        .expect("create c2");
+    let before = schedule_event_count(&conn);
+
+    let err_empty = log
+        .reorder_chain(PROJECT_KEY, Some(&c1.chain_id), &[])
+        .expect_err("empty list");
+    assert_eq!(err_empty.code(), "ERR_SCHEDULE_EMPTY");
+    assert_eq!(schedule_event_count(&conn), before, "零落库");
+
+    let err_blank = log
+        .reorder_chain(PROJECT_KEY, Some(&c1.chain_id), &slug_list(&["a", " "]))
+        .expect_err("blank slug");
+    assert_eq!(err_blank.code(), "ERR_CONTAINER_SLUG_INVALID");
+    assert_eq!(schedule_event_count(&conn), before, "零落库");
+
+    let err_ambiguous = log
+        .reorder_chain(PROJECT_KEY, None, &slug_list(&["b", "a"]))
+        .expect_err("ambiguous without chain_id");
+    assert_eq!(err_ambiguous.code(), "ERR_SCHEDULE_AMBIGUOUS");
+    assert_eq!(schedule_event_count(&conn), before, "零落库");
+
+    let err_unknown = log
+        .reorder_chain(PROJECT_KEY, Some("unknown-chain"), &slug_list(&["b", "a"]))
+        .expect_err("unknown chain_id");
+    assert_eq!(err_unknown.code(), "ERR_SCHEDULE_CLOSED");
+    assert_eq!(schedule_event_count(&conn), before, "零落库");
+
+    let err_missing = log
+        .reorder_chain(PROJECT_KEY, Some(&c1.chain_id), &slug_list(&["a"]))
+        .expect_err("missing slug");
+    assert_eq!(err_missing.code(), "ERR_SCHEDULE_REORDER_MISMATCH");
+    assert_eq!(schedule_event_count(&conn), before, "零落库");
+
+    let err_extra = log
+        .reorder_chain(
+            PROJECT_KEY,
+            Some(&c1.chain_id),
+            &slug_list(&["a", "b", "x"]),
+        )
+        .expect_err("extra slug");
+    assert_eq!(err_extra.code(), "ERR_SCHEDULE_REORDER_MISMATCH");
+    assert_eq!(schedule_event_count(&conn), before, "零落库");
+
+    let err_replaced = log
+        .reorder_chain(PROJECT_KEY, Some(&c1.chain_id), &slug_list(&["a", "c"]))
+        .expect_err("replaced with slug from c2");
+    assert_eq!(err_replaced.code(), "ERR_SCHEDULE_REORDER_MISMATCH");
+    assert_eq!(schedule_event_count(&conn), before, "零落库");
+
+    log.stop_chain(PROJECT_KEY, Some(&c1.chain_id), "manual", false)
+        .expect("stop c1");
+    let before_after_stop = schedule_event_count(&conn);
+    let err_closed = log
+        .reorder_chain(PROJECT_KEY, Some(&c1.chain_id), &slug_list(&["b", "a"]))
+        .expect_err("closed chain");
+    assert_eq!(err_closed.code(), "ERR_SCHEDULE_CLOSED");
+    assert_eq!(schedule_event_count(&conn), before_after_stop, "零落库");
+
+    let _ = c2;
+}
