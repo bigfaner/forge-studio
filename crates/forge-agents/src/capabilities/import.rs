@@ -553,15 +553,55 @@ fn parse_url(url: &str) -> Result<UrlTarget, ImportError> {
     })
 }
 
+fn strip_trailing_skill_md(url: &str) -> (&str, bool) {
+    let Some((parent, last)) = url.rsplit_once('/') else {
+        return (url, false);
+    };
+    if last.eq_ignore_ascii_case("skill.md") && !parent.is_empty() {
+        (parent, true)
+    } else {
+        (url, false)
+    }
+}
+
 fn split_git_tree(url: &str) -> Result<Option<UrlTarget>, ImportError> {
-    let Some((repo, after_tree)) = url.split_once("/tree/") else {
+    let (normalized, stripped_skill_md) = strip_trailing_skill_md(url);
+    let split = normalized
+        .split_once("/tree/")
+        .map(|(repo, rest)| (repo, rest, false))
+        .or_else(|| {
+            normalized
+                .split_once("/blob/")
+                .map(|(repo, rest)| (repo, rest, true))
+        });
+    let Some((repo, after_marker, is_blob)) = split else {
         return Ok(None);
     };
-    let Some((_, subdir)) = after_tree.split_once('/') else {
-        return Err(ImportError::BadAddress);
+    if is_blob
+        && !stripped_skill_md
+        && url_segment(normalized)
+            .to_ascii_lowercase()
+            .ends_with(".md")
+    {
+        return Ok(None);
+    }
+    let Some((_, subdir)) = after_marker.split_once('/') else {
+        return if stripped_skill_md {
+            Ok(Some(UrlTarget::GitRepo {
+                repo: repo.to_owned(),
+            }))
+        } else {
+            Err(ImportError::BadAddress)
+        };
     };
     if subdir.is_empty() {
-        return Err(ImportError::BadAddress);
+        return if stripped_skill_md {
+            Ok(Some(UrlTarget::GitRepo {
+                repo: repo.to_owned(),
+            }))
+        } else {
+            Err(ImportError::BadAddress)
+        };
     }
     Ok(Some(UrlTarget::GitSubdir {
         repo: repo.to_owned(),
@@ -1652,6 +1692,30 @@ mod tests {
         fs::write(&archive, b"x").unwrap_or_else(|e| panic!("夹具应可写：{e}"));
         let markdown = dir.path().join("note.md");
         fs::write(&markdown, b"# t").unwrap_or_else(|e| panic!("夹具应可写：{e}"));
+
+        let preview = preview_source(&ImportSource::Url(
+            "https://github.com/oil-oil/oil-ui/blob/main/skills/oil-ux/SKILL.md".to_owned(),
+        ))
+        .expect("blob SKILL.md 应归一为子目录");
+        assert_eq!(preview.name, "oil-ux");
+        assert_eq!(preview.shape, SourceShape::GitSubdir);
+
+        for url in [
+            "https://github.com/oil-oil/oil-ui/blob/main/skills/oil-ux/skill.md",
+            "https://github.com/oil-oil/oil-ui/blob/main/skills/oil-ux",
+            "https://github.com/oil-oil/oil-ui/tree/main/skills/oil-ux/SKILL.md",
+        ] {
+            let p = preview_source(&ImportSource::Url(url.to_owned())).expect("skill URL 预览");
+            assert_eq!(p.name, "oil-ux", "url={url}");
+            assert_eq!(p.shape, SourceShape::GitSubdir, "url={url}");
+        }
+
+        let root_skill = preview_source(&ImportSource::Url(
+            "https://github.com/oil-oil/oil-ux/blob/main/SKILL.md".to_owned(),
+        ))
+        .expect("根目录 SKILL.md 应归一为仓库");
+        assert_eq!(root_skill.name, "oil-ux");
+        assert_eq!(root_skill.shape, SourceShape::GitRepo);
 
         let pack = preview_source(&ImportSource::LocalFile(archive))
             .unwrap_or_else(|err| panic!("压缩包应解析成功，实际 {err:?}"));
