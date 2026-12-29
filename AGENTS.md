@@ -34,8 +34,8 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 | 写测试、夹具、走查数据 | `docs/conventions/coding.md#test-deps` | scope 含 `tests/` |
 | 跑质量门、走查、出截图、性能取证 | `docs/conventions/quality-gate.md#walkthrough` | tiers 含 ui |
 | | `docs/conventions/quality-gate.md#gate` | scope 含 `lints/` |
-| 提交、分支、合并、改受保护文件、升版本 | `docs/conventions/git.md#protected` | scope 含根 `Cargo.toml`、`clippy.toml`、`lints/`、`githooks/` |
-| | `docs/conventions/git.md#version` | scope 含 `Cargo.toml` version |
+| 提交、分支、合并、改受保护文件 | `docs/conventions/git.md#protected` | scope 含根 `Cargo.toml`、`clippy.toml`、`lints/`、`githooks/` |
+| 升版本、打发布 tag | `docs/conventions/git.md#version` | scope 含 `Cargo.toml` version、`scripts/release-tag.*` |
 | 写 shell 命令、起子进程、处理路径 | `docs/conventions/windows.md` | scope 含 `build.rs`、子进程装配、`.ps1`/`.sh` |
 | 评审他人改动 | `docs/conventions/review.md` | 评审类任务 |
 | 改 forge-ui 源码 | `crates/forge-ui/AGENTS.md` | scope 含 `crates/forge-ui/src/` |
