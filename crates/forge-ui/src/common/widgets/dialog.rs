@@ -10,10 +10,11 @@ use gpui_kit::{
 
 /// 对话框最小宽度（ui-shape §0.3）。
 pub const DIALOG_MIN_WIDTH: f32 = 480.;
-pub const DIALOG_MAX_WIDTH: f32 = 960.;
+pub const DIALOG_DEFAULT_WIDTH: f32 = 720.;
+pub const DIALOG_MAX_WIDTH: f32 = 1440.;
 pub const DIALOG_VIEWPORT_RATIO: f32 = 0.90;
-pub const DIALOG_WIDTH_STACKED: f32 = 690.;
-pub const DIALOG_WIDTH_WIDE: f32 = 800.;
+pub const DIALOG_WIDTH_STACKED: f32 = 1035.;
+pub const DIALOG_WIDTH_WIDE: f32 = 1200.;
 
 #[must_use]
 pub fn dialog_max_width(viewport_width: Pixels) -> Pixels {

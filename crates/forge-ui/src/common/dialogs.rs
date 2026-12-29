@@ -527,7 +527,7 @@ pub fn doc_sequence_dialog(
     let Some(file) = dialog_state.files.get(dialog_state.index) else {
         return crate::common::widgets::dialog::shell_dialog(
             Dialog::new(cx)
-                .w(px(crate::common::widgets::dialog::DIALOG_MIN_WIDTH))
+                .w(px(crate::common::widgets::dialog::DIALOG_DEFAULT_WIDTH))
                 .max_w(crate::common::widgets::dialog::dialog_max_width(
                     viewport.width,
                 ))
@@ -1303,7 +1303,91 @@ fn bold_line(id: &'static str, text: SharedString, cx: &App) -> AnyElement {
 
 /// 分段正区块（标题 + markdown），走查按 `detail-section-*` 锚定；
 /// markdown 源文本经 `test_text` 注册为观察缝（渲染文本断言统一取材）。
+fn parse_ac_section_rows(markdown: &str) -> Option<Vec<(String, String, bool)>> {
+    let met_suffix = format!(" · {}", crate::common::labels::ac_status_label("met").label);
+    let unmet_suffix = format!(
+        " · {}",
+        crate::common::labels::ac_status_label("unmet").label
+    );
+    let mut rows = Vec::new();
+    for line in markdown.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (ordinal, rest) = line.split_once(". ")?;
+        if ordinal.is_empty() || !ordinal.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let (text, met) = if let Some(body) = rest.strip_suffix(met_suffix.as_str()) {
+            (body, true)
+        } else {
+            let body = rest.strip_suffix(unmet_suffix.as_str())?;
+            (body, false)
+        };
+        rows.push((ordinal.to_owned(), text.to_owned(), met));
+    }
+    (!rows.is_empty()).then_some(rows)
+}
+
+fn ac_section_rows(ix: usize, rows: Vec<(String, String, bool)>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let fg = theme.foreground;
+    v_flex()
+        .w_full()
+        .gap(px(8.))
+        .children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(row_ix, (ord, text, met))| {
+                    let status =
+                        crate::common::labels::ac_status_label(if met { "met" } else { "unmet" });
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "detail-section-{ix}-ac-{row_ix}"
+                        )))
+                        .test_support()
+                        .w_full()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(mono.clone())
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child(format!("{ord}.")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .text_color(fg)
+                                .child(text),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "detail-section-{ix}-ac-pill-{row_ix}"
+                                )))
+                                .test_support()
+                                .test_text(status.label)
+                                .flex_shrink_0()
+                                .child(
+                                    crate::common::widgets::pill_preset(status.variant)
+                                        .tag()
+                                        .child(status.label),
+                                ),
+                        )
+                }),
+        )
+        .into_any_element()
+}
+
 fn section_block(ix: usize, title: &SharedString, markdown: &str, cx: &App) -> AnyElement {
+    let content = match parse_ac_section_rows(markdown) {
+        Some(rows) => ac_section_rows(ix, rows, cx),
+        None => crate::common::widgets::markdown_block(cx, markdown),
+    };
     v_flex()
         .id(SharedString::from(format!("detail-section-{ix}")))
         .test_support()
@@ -1320,7 +1404,7 @@ fn section_block(ix: usize, title: &SharedString, markdown: &str, cx: &App) -> A
                 .text_color(cx.theme().secondary_foreground)
                 .child(title.clone()),
         )
-        .child(crate::common::widgets::markdown_block(cx, markdown))
+        .child(content)
         .into_any_element()
 }
 
@@ -2106,7 +2190,7 @@ pub fn transition_dialog(
     let confirm_disabled = !state.read(cx).can_confirm(cx);
     crate::common::widgets::dialog::shell_dialog(
         Dialog::new(cx)
-            .w(px(crate::common::widgets::dialog::DIALOG_MIN_WIDTH))
+            .w(px(crate::common::widgets::dialog::DIALOG_DEFAULT_WIDTH))
             .max_w(crate::common::widgets::dialog::dialog_max_width(
                 window.viewport_size().width,
             ))
@@ -3262,7 +3346,7 @@ pub fn bug_transition_dialog(
     let weak_confirm = weak.clone();
     crate::common::widgets::dialog::shell_dialog(
         Dialog::new(cx)
-            .w(px(crate::common::widgets::dialog::DIALOG_MIN_WIDTH))
+            .w(px(crate::common::widgets::dialog::DIALOG_DEFAULT_WIDTH))
             .max_w(crate::common::widgets::dialog::dialog_max_width(
                 window.viewport_size().width,
             ))
@@ -3496,19 +3580,34 @@ mod tests {
     }
 
     #[test]
-    fn dialog_max_width_caps_at_960_and_90vw() {
+    fn dialog_max_width_caps_at_max_and_90vw() {
         use crate::common::widgets::dialog::{
-            DIALOG_MAX_WIDTH, DIALOG_MIN_WIDTH, DIALOG_WIDTH_STACKED, DIALOG_WIDTH_WIDE,
-            dialog_max_width,
+            DIALOG_DEFAULT_WIDTH, DIALOG_MAX_WIDTH, DIALOG_MIN_WIDTH, DIALOG_WIDTH_STACKED,
+            DIALOG_WIDTH_WIDE, dialog_max_width,
         };
 
-        assert_eq!(dialog_max_width(px(1600.)), px(DIALOG_MAX_WIDTH));
+        assert_eq!(dialog_max_width(px(1800.)), px(DIALOG_MAX_WIDTH));
         assert_eq!(dialog_max_width(px(800.)), px(720.));
         const {
-            assert!(DIALOG_MIN_WIDTH <= DIALOG_WIDTH_STACKED);
+            assert!(DIALOG_MIN_WIDTH <= DIALOG_DEFAULT_WIDTH);
+            assert!(DIALOG_DEFAULT_WIDTH <= DIALOG_WIDTH_STACKED);
             assert!(DIALOG_WIDTH_STACKED <= DIALOG_WIDTH_WIDE);
             assert!(DIALOG_WIDTH_WIDE <= DIALOG_MAX_WIDTH);
         }
+    }
+
+    #[test]
+    fn ac_section_parser_extracts_status_pills() {
+        let rows = parse_ac_section_rows("1. 判据一 · 已达成\n\n2. 判据二 · 未达成")
+            .expect("AC 列表应解析为结构化行");
+        assert_eq!(
+            rows,
+            vec![
+                ("1".to_owned(), "判据一".to_owned(), true),
+                ("2".to_owned(), "判据二".to_owned(), false),
+            ]
+        );
+        assert!(parse_ac_section_rows("—").is_none());
     }
 
     #[test]
@@ -3673,7 +3772,8 @@ mod tests {
             assert!(status_left >= title_right && status_left - title_right <= 48.);
             assert!(status_right + DIALOG_HEAD_GAP <= close_left);
             assert!(
-                (surface.size.width.as_f32() - crate::common::widgets::dialog::DIALOG_MIN_WIDTH)
+                (surface.size.width.as_f32()
+                    - crate::common::widgets::dialog::DIALOG_DEFAULT_WIDTH)
                     .abs()
                     <= 2.
             );
