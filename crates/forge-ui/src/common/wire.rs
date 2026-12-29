@@ -2043,8 +2043,26 @@ impl WireCanvasState {
     }
 }
 
+fn record_bipartite_width(
+    measured: &Rc<RefCell<Option<f32>>>,
+    width: f32,
+    weak: &WeakEntity<WireCanvasState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mut slot = measured.borrow_mut();
+    if width <= 1. || slot.is_some_and(|prev| (prev - width).abs() <= 0.5) {
+        return;
+    }
+    *slot = Some(width);
+    let weak = weak.clone();
+    window.defer(cx, move |_, cx| {
+        let _ = weak.update(cx, |_, cx| cx.notify());
+    });
+}
+
 impl Render for WireCanvasState {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
         let highlight = self.highlight_out();
@@ -2054,7 +2072,14 @@ impl Render for WireCanvasState {
             let anchors = dag_edge_anchors(&boxes, &self.model.edges);
             (boxes, visible, anchors)
         } else if self.bipartite.is_some() {
-            let geom = bipartite_geom(self.measured_width.borrow().as_ref().copied().unwrap_or(0.));
+            let width = self
+                .measured_width
+                .borrow()
+                .as_ref()
+                .copied()
+                .filter(|w| *w > 1.)
+                .unwrap_or_else(|| (window.viewport_size().width.as_f32() - 560.).max(480.));
+            let geom = bipartite_geom(width);
             let boxes = bipartite_layout(&self.model, &geom);
             let anchors = edge_anchors(&boxes, &self.model.edges);
             (boxes, self.model.nodes.len(), anchors)
@@ -2161,14 +2186,17 @@ impl WireCanvasState {
         let edge_rev = self.edge_rev;
         let layout_rev = self.layout_rev;
         let measured = Rc::clone(&self.measured_width);
+        let weak_for_measure = this.clone();
         let wires = canvas(
-            move |bounds, _, _| {
+            move |bounds, window, cx| {
                 if bipartite {
-                    let width = bounds.size.width.as_f32();
-                    let mut slot = measured.borrow_mut();
-                    if *slot != Some(width) {
-                        *slot = Some(width);
-                    }
+                    record_bipartite_width(
+                        &measured,
+                        bounds.size.width.as_f32(),
+                        &weak_for_measure,
+                        window,
+                        cx,
+                    );
                 }
                 // 几何 key 含画布原点：容器滚动 / 缩放改原点时重建窗口坐标 path。
                 let geom_key = GeomKey {
@@ -3150,6 +3178,79 @@ mod tests {
                 100. + BIPARTITE_COLUMN_GAP,
                 "终点在任务卡左缘"
             );
+        }
+
+        #[gpui_kit::test]
+        fn bipartite_first_frame_is_wide_and_snaps_to_measured_width(
+            cx: &mut gpui_kit::TestAppContext,
+        ) {
+            use gpui_kit::test::TestWindowExt;
+
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::apply_studio_theme(cx);
+            });
+            let model = WireModel {
+                nodes: vec![
+                    WireNode::ac(
+                        1,
+                        "AC-1.1",
+                        None,
+                        "一条较长的验收判据文案用于验证首帧即展开而不是缩成窄条",
+                    ),
+                    WireNode::task(2, "1.1", None, "对应实现任务卡", Some("已完成".to_owned())),
+                ],
+                edges: vec![wire_edge(1, 2, EdgeStatus::Other)],
+            };
+            let window = cx.open_window(crate::DEFAULT_WINDOW_SIZE, |_, cx| {
+                let mut state = WireCanvasState::new(model, cx);
+                state.set_bipartite(true, cx);
+                state
+            });
+            let wire = window.entity(cx).expect("WireCanvasState");
+
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let left = window.find(ElementId::Name("node-ac-1".into())).bounds();
+                let right = window.find(ElementId::Name("node-task-2".into())).bounds();
+                assert!(
+                    left.size.width.as_f32() > 180.,
+                    "首帧左列不得缩成窄条，实测 {}",
+                    left.size.width.as_f32()
+                );
+                assert!(
+                    right.size.width.as_f32() > 140.,
+                    "首帧右列不得缩成窄条，实测 {}",
+                    right.size.width.as_f32()
+                );
+                assert!(
+                    right.origin.x.as_f32() > left.right().as_f32() + 40.,
+                    "首帧两列之间应留出连线间距"
+                );
+            })
+            .expect("首帧断言");
+
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let measured = wire
+                    .read(cx)
+                    .measured_width
+                    .borrow()
+                    .expect("二帧后应落盘实测宽");
+                assert!(
+                    measured > 900.,
+                    "1280 视口下实测画布宽应 > 900px，实测 {measured}"
+                );
+                let left = window.find(ElementId::Name("node-ac-1".into())).bounds();
+                let right = window.find(ElementId::Name("node-task-2".into())).bounds();
+                let span = right.right().as_f32() - left.origin.x.as_f32();
+                assert!(
+                    (span - measured).abs() < 4.,
+                    "二帧后两列总宽({span})应自动对齐实测容器宽({measured})"
+                );
+            })
+            .expect("二帧对齐断言");
         }
     }
 }
