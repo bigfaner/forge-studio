@@ -1,6 +1,7 @@
 //! 显示词表正本：内核状态枚举经页面侧 `From` 映射为中文显示值，字符串原文经反查函数
 //! 映射；标识、时间、事件名、报告人同走本模块，页面不自行拼内部值。
 
+use forge_dispatch::studio_read::ScheduleCloseKind;
 use forge_spec::machines::{ObjectiveStatus, SpecStatus};
 use forge_task::machines::TaskStatus;
 
@@ -199,6 +200,54 @@ pub fn review_verdict_label(passed: bool) -> StatusLabel {
 #[must_use]
 pub const fn gate_verdict_label(passed: bool) -> &'static str {
     if passed { "通过" } else { "未通过" }
+}
+
+impl From<ScheduleCloseKind> for StatusLabel {
+    fn from(kind: ScheduleCloseKind) -> Self {
+        match kind {
+            ScheduleCloseKind::AutoCompleted => StatusLabel {
+                label: "已完成",
+                variant: PillVariant::Green,
+            },
+            ScheduleCloseKind::ManualStopped => StatusLabel {
+                label: "已停止",
+                variant: PillVariant::Gray,
+            },
+        }
+    }
+}
+
+#[must_use]
+pub fn schedule_close_kind_label(kind: &str) -> StatusLabel {
+    match kind {
+        "auto_completed" => ScheduleCloseKind::AutoCompleted.into(),
+        "manual_stopped" => ScheduleCloseKind::ManualStopped.into(),
+        "replaced" => StatusLabel {
+            label: "已替换",
+            variant: PillVariant::Gray,
+        },
+        _ => unknown_label(),
+    }
+}
+
+#[must_use]
+pub const fn schedule_node_state_label(done: bool, is_head: bool) -> StatusLabel {
+    if done {
+        StatusLabel {
+            label: "已完成",
+            variant: PillVariant::Green,
+        }
+    } else if is_head {
+        StatusLabel {
+            label: "当前执行",
+            variant: PillVariant::Amber,
+        }
+    } else {
+        StatusLabel {
+            label: "排队中",
+            variant: PillVariant::Gray,
+        }
+    }
 }
 
 #[must_use]
@@ -590,6 +639,23 @@ mod tests {
         assert_eq!(actor_label(Some("")), "未知");
         assert_eq!(actor_label(None), "未知");
         assert_eq!(actor_label(Some("faner")), "faner");
+    }
+
+    #[test]
+    fn schedule_close_kind_words() {
+        let auto = StatusLabel::from(ScheduleCloseKind::AutoCompleted);
+        assert_eq!(auto.label, "已完成");
+        assert_eq!(auto.variant, PillVariant::Green);
+        let manual = StatusLabel::from(ScheduleCloseKind::ManualStopped);
+        assert_eq!(manual.label, "已停止");
+        assert_eq!(manual.variant, PillVariant::Gray);
+        assert_eq!(schedule_close_kind_label("auto_completed"), auto);
+        assert_eq!(schedule_close_kind_label("manual_stopped"), manual);
+        assert_eq!(schedule_close_kind_label("replaced").label, "已替换");
+        assert_eq!(schedule_close_kind_label("ghost").label, UNKNOWN_STATUS);
+        assert_eq!(schedule_node_state_label(true, false).label, "已完成");
+        assert_eq!(schedule_node_state_label(false, true).label, "当前执行");
+        assert_eq!(schedule_node_state_label(false, false).label, "排队中");
     }
 
     #[test]

@@ -12,11 +12,13 @@ use gpui_kit::{Image, SharedString};
 
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
+use forge_dispatch::errors::DispatchError;
 use forge_dispatch::escalations::{
     BLOCKED_KINDS, StatusLeaveInput, kinds_for_left_status, resolve_for_restored,
     resolve_on_status_leave, resolve_open_kinds,
 };
 use forge_dispatch::pending::{PendingDecision, pending_decisions};
+use forge_dispatch::schedule::{ScheduleLog, ScheduleUpdate};
 use forge_dispatch::studio_read::{
     BugIdInput, GetBugResponse, ProjectInput, ProjectPaths, ReadError, ShellStatusInput,
     SqliteStudioReader, StudioReader, TaskDetailCard, TaskDetailCardInput,
@@ -417,6 +419,31 @@ pub trait DecisionWrite: Send + Sync {
 
 pub type SharedDecisionWrite = Arc<dyn DecisionWrite>;
 
+pub trait ScheduleWrite: Send + Sync {
+    fn create_chain(&self, project_key: &str, slugs: &[String]) -> Result<(), WriteFailure>;
+    fn update_chain(
+        &self,
+        project_key: &str,
+        chain_id: &str,
+        append: &[String],
+        remove: &[String],
+    ) -> Result<(), WriteFailure>;
+    fn reorder_chain(
+        &self,
+        project_key: &str,
+        chain_id: &str,
+        slugs: &[String],
+    ) -> Result<(), WriteFailure>;
+    fn stop_chain(
+        &self,
+        project_key: &str,
+        chain_id: &str,
+        reason: &str,
+    ) -> Result<(), WriteFailure>;
+}
+
+pub type SharedScheduleWrite = Arc<dyn ScheduleWrite>;
+
 /// 写径失败：`code` 为内核 typed 错误码，页面按 `[code] detail` 进错误 toast。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteFailure {
@@ -472,6 +499,7 @@ pub struct StudioDecisionFaces {
     milestone_ac_met: Option<MilestoneAcMetWrite>,
     task_transition: Option<TaskStatusWrite>,
     bug_resolve: Option<BugResolveWrite>,
+    schedule_dispatch: Option<DispatchService>,
 }
 
 type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
@@ -1003,7 +1031,7 @@ pub fn decision_faces_at(
                 SpecService::from_shared(Arc::clone(&conn)),
                 Arc::clone(&clock),
             );
-            let derive_fix = derive_fix_write(dispatch);
+            let derive_fix = derive_fix_write(dispatch.clone());
             let interrupt: TaskWrite = {
                 let write = Arc::clone(&transition_and_resolve);
                 Arc::new(move |project_key, task_id, note| {
@@ -1115,6 +1143,7 @@ pub fn decision_faces_at(
                 milestone_ac_met: Some(milestone_ac_met),
                 task_transition: Some(task_transition),
                 bug_resolve: Some(bug_resolve),
+                schedule_dispatch: Some(dispatch),
             }
         }
         Err(error) => degraded_faces(&error.to_string()),
@@ -1292,6 +1321,7 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
         milestone_ac_met: None,
         task_transition: None,
         bug_resolve: None,
+        schedule_dispatch: None,
     }
 }
 
@@ -1551,6 +1581,73 @@ impl DecisionWrite for StudioDecisionFaces {
         outcome: BugTransitionOutcome,
     ) -> Result<(), WriteFailure> {
         self.resolve_bug_status(project_key, bug_id, outcome)
+    }
+}
+
+impl StudioDecisionFaces {
+    fn with_schedule_log<T>(
+        &self,
+        op: impl FnOnce(&ScheduleLog<'_>) -> Result<T, DispatchError>,
+    ) -> Result<T, WriteFailure> {
+        let Some(dispatch) = self.schedule_dispatch.as_ref() else {
+            return Err(service_missing());
+        };
+        dispatch
+            .with_event_log(|conn, clock| op(&ScheduleLog::new(conn, clock)))
+            .map_err(|error| WriteFailure {
+                code: error.code().to_owned(),
+                detail: error.to_string(),
+            })
+    }
+}
+
+impl ScheduleWrite for StudioDecisionFaces {
+    fn create_chain(&self, project_key: &str, slugs: &[String]) -> Result<(), WriteFailure> {
+        self.with_schedule_log(|log| log.create_chain(project_key, slugs).map(|_| ()))
+    }
+
+    fn update_chain(
+        &self,
+        project_key: &str,
+        chain_id: &str,
+        append: &[String],
+        remove: &[String],
+    ) -> Result<(), WriteFailure> {
+        self.with_schedule_log(|log| {
+            log.update_chain(
+                project_key,
+                Some(chain_id),
+                &ScheduleUpdate {
+                    append: append.to_vec(),
+                    remove: remove.to_vec(),
+                },
+            )
+            .map(|_| ())
+        })
+    }
+
+    fn reorder_chain(
+        &self,
+        project_key: &str,
+        chain_id: &str,
+        slugs: &[String],
+    ) -> Result<(), WriteFailure> {
+        self.with_schedule_log(|log| {
+            log.reorder_chain(project_key, Some(chain_id), slugs)
+                .map(|_| ())
+        })
+    }
+
+    fn stop_chain(
+        &self,
+        project_key: &str,
+        chain_id: &str,
+        reason: &str,
+    ) -> Result<(), WriteFailure> {
+        self.with_schedule_log(|log| {
+            log.stop_chain(project_key, Some(chain_id), reason, false)
+                .map(|_| ())
+        })
     }
 }
 
@@ -2023,6 +2120,7 @@ mod tests {
             milestone_ac_met: None,
             task_transition: None,
             bug_resolve: None,
+            schedule_dispatch: None,
         };
         let error = faces
             .transition_roadmap_status("proj-a", "no-roadmap", ObjectiveStatus::Completed, "")
@@ -2882,5 +2980,70 @@ mod tests {
             .expect("读待裁决流");
         let open = fold_open(&events, &|_| Some("blocked".to_owned()));
         assert_eq!(open.len(), 0);
+    }
+
+    #[test]
+    fn schedule_write_routes_four_operations_and_reports_missing_service() {
+        let degraded = degraded_faces("test");
+        let missing = degraded
+            .create_chain("proj-a", &["spec-a".to_owned()])
+            .expect_err("缺席服务应返回 WriteFailure");
+        assert_eq!(missing.code, "ERR_STUDIO_SERVICE_UNAVAILABLE");
+
+        let root = tempfile::tempdir().expect("临时根");
+        let faces = decision_faces_at(root.path(), stub_runner(), Arc::new(TestClock));
+        faces
+            .create_chain("proj-a", &["spec-a".to_owned(), "spec-b".to_owned()])
+            .expect("创建队列成功");
+
+        let reader = reader_of(root.path());
+        let view = reader
+            .project_schedule(&ProjectInput {
+                project_key: "proj-a".to_owned(),
+            })
+            .expect("读取队列成功");
+        assert_eq!(view.open.len(), 1);
+        let chain_id = view.open[0].chain_id.clone();
+
+        faces
+            .reorder_chain(
+                "proj-a",
+                &chain_id,
+                &["spec-b".to_owned(), "spec-a".to_owned()],
+            )
+            .expect("重排队列成功");
+        faces
+            .update_chain(
+                "proj-a",
+                &chain_id,
+                &["spec-c".to_owned()],
+                &["spec-a".to_owned()],
+            )
+            .expect("更新队列成功");
+        let updated = reader
+            .project_schedule(&ProjectInput {
+                project_key: "proj-a".to_owned(),
+            })
+            .expect("读取更新后队列");
+        assert_eq!(
+            updated.open[0]
+                .nodes
+                .iter()
+                .map(|n| n.slug.as_str())
+                .collect::<Vec<_>>(),
+            vec!["spec-b", "spec-c"]
+        );
+
+        faces
+            .stop_chain("proj-a", &chain_id, "测试停止")
+            .expect("停止队列成功");
+        let stopped = reader
+            .project_schedule(&ProjectInput {
+                project_key: "proj-a".to_owned(),
+            })
+            .expect("读取停止后队列");
+        assert_eq!(stopped.open.len(), 0);
+        assert_eq!(stopped.history.len(), 1);
+        assert_eq!(stopped.history[0].reason.as_deref(), Some("测试停止"));
     }
 }
