@@ -145,6 +145,7 @@ pub fn commit_pill(
     let button = Button::new(id)
         .xsmall()
         .ghost()
+        .accessibility_label(full_hash.clone())
         .child(
             pill_preset(PillVariant::Gray).tag().child(
                 div()

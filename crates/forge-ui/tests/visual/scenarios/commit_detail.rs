@@ -453,7 +453,7 @@ fn bug_card_pill_scenario() -> Scenario {
         // Bug 卡在四视图卡之下：滚动中画布入视口（折叠线以下收不到绘制）。
         Step::Scroll {
             control: "规格详情中画布",
-            at: Anchor::By(eid("sd-canvas")),
+            at: Anchor::By(eid("sd-content")),
             delta: point(px(0.), px(900.)),
         },
         Step::Settle {
@@ -494,15 +494,8 @@ fn bug_card_pill_scenario() -> Scenario {
                 "登记现场分支应以带 ⑂ 的 chip 展示：{BUG_BRANCH}"
             );
         })),
-        Step::Act {
-            describe: "点击 bug 卡提交 pill（快照 bounds 定心真实点击）",
-            action: Box::new(|_, window, cx| {
-                let center = visible_snapshot_bounds(window, "bug-commit-pill")
-                    .unwrap_or_else(|| panic!("bug 卡「提交哈希」pill 应可见"))
-                    .center();
-                click_at(window, &Anchor::At(center), cx);
-            }),
-        },
+        crate::harness::settle_stable("弹窗入场动画收敛（提交 pill 位置稳定）", "bug-commit-pill"),
+        click("bug 卡提交 pill", id("bug-commit-pill")),
         Step::Settle {
             describe: "打开提交详情请求已上抛到页面实体状态",
             until: Box::new(|studio, _, cx| {

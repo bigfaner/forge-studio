@@ -14,7 +14,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, Window, point, px};
 
 use super::support::{
-    click, expect_nav, expect_sidebar, nav_entry, reload_studio, scenario,
+    click, click_sidebar, expect_nav, expect_sidebar, reload_studio, scenario,
     settle_projects_loaded, settle_sidebar_width,
 };
 use forge_ui::pages::PageId;
@@ -181,22 +181,26 @@ fn badge_inset_scenario() -> Scenario {
     )
 }
 pub(super) fn scenarios() -> Vec<Scenario> {
-    let toggle = scenario(
-        "sidebar-collapse-expand",
-        vec![
-            click("侧栏导航 → 专家团", nav_entry(10)),
-            Step::ExpectState(expect_current(PageId::Experts)),
-            Step::Snapshot("sidebar-expanded"),
-            click("侧栏收起", id("toggle-nav")),
-            settle_sidebar_width("折叠宽度动画收敛"),
-            Step::ExpectState(expect_nav(true)),
-            Step::Snapshot("sidebar-collapsed"),
-            click("侧栏展开", id("toggle-nav")),
-            settle_sidebar_width("展开宽度动画收敛"),
-            Step::ExpectState(expect_nav(false)),
-            Step::Snapshot("sidebar-reexpanded"),
-        ],
-    );
+    let mut toggle_steps = vec![
+        click("侧栏展开", id("toggle-nav")),
+        settle_sidebar_width("展开宽度动画收敛"),
+        Step::ExpectState(expect_nav(false)),
+        Step::Snapshot("sidebar-expanded-before-nav"),
+    ];
+    toggle_steps.extend(click_sidebar(PageId::Experts));
+    toggle_steps.extend(vec![
+        Step::ExpectState(expect_current(PageId::Experts)),
+        Step::Snapshot("sidebar-expanded"),
+        click("侧栏收起", id("toggle-nav")),
+        settle_sidebar_width("折叠宽度动画收敛"),
+        Step::ExpectState(expect_nav(true)),
+        Step::Snapshot("sidebar-collapsed"),
+        click("侧栏展开", id("toggle-nav")),
+        settle_sidebar_width("展开宽度动画收敛"),
+        Step::ExpectState(expect_nav(false)),
+        Step::Snapshot("sidebar-reexpanded"),
+    ]);
+    let toggle = scenario("sidebar-collapse-expand", toggle_steps);
     let resize = scenario(
         "sidebar-resize-drag",
         vec![

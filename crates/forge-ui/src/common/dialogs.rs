@@ -1173,15 +1173,7 @@ impl DetailValue {
         let id = SharedString::from(format!("detail-link-{ix}"));
         match self {
             Self::Text(text) => div().child(text.clone()).into_any_element(),
-            Self::Pill(variant, text) => h_flex()
-                .items_center()
-                .child(
-                    crate::common::widgets::pill_preset(*variant)
-                        .tag()
-                        .flex_none()
-                        .child(text.clone()),
-                )
-                .into_any_element(),
+            Self::Pill(variant, text) => crate::common::widgets::pill(cx, *variant, text.clone()),
             Self::Pills(pills) => div()
                 .flex()
                 .items_center()
@@ -2284,7 +2276,12 @@ fn bug_meta_rows(
         },
         DetailRow {
             label: "分支".into(),
-            value: bug_meta_text(row.branch.as_deref()),
+            value: row.branch.clone().map_or_else(
+                || bug_meta_text(None),
+                |branch| {
+                    DetailValue::Pill(PillVariant::Gray, SharedString::from(format!("⑂ {branch}")))
+                },
+            ),
         },
         DetailRow {
             label: "登记时间".into(),

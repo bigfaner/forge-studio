@@ -612,7 +612,7 @@ fn page_assembles_with_injected_forge_exe_without_real_forge_cli(cx: &mut TestAp
 
     let debug = app.page_debug(cx);
     assert!(
-        debug.contains(&format!("exe: Some(\"{}\")", exe.display())),
+        debug.contains(&format!("exe: Some({:?})", exe.display().to_string())),
         "{debug}"
     );
     assert!(
@@ -670,7 +670,10 @@ fn page_assembles_without_forge_exe_and_shows_banner(cx: &mut TestAppContext) {
     let debug = app.page_debug(cx);
     assert!(debug.contains("exe: None"), "{debug}");
     assert!(
-        debug.contains(&format!("forge_home: \"{}\"", app.home.path().display())),
+        debug.contains(&format!(
+            "forge_home: {:?}",
+            app.home.path().display().to_string()
+        )),
         "{debug}"
     );
     assert!(
