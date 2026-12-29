@@ -344,6 +344,8 @@ mod tests {
             BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(TestClock));
         bugs.record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: "proj-a".to_owned(),
                 summary: "开放缺陷".to_owned(),
                 bug_desc: "描述".to_owned(),
