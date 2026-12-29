@@ -20,7 +20,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::radio::Radio;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
@@ -1018,9 +1017,7 @@ fn render_scope_cell(
         }
         CellState::External => widgets::pill(cx, widgets::PillVariant::Gray, "已安装"),
         CellState::Disabled => widgets::pill(cx, widgets::PillVariant::Gray, "已禁用"),
-        CellState::Unsupported => {
-            return widgets::pill(cx, widgets::PillVariant::Gray, "不支持");
-        }
+        CellState::Unsupported => widgets::pill(cx, widgets::PillVariant::Gray, "不支持"),
         CellState::Registry => {
             widgets::pill(cx, widgets::PillVariant::Gray, "注册表（需手工核对）")
         }
@@ -1074,66 +1071,171 @@ fn render_scope_cell(
     }
 }
 
-fn render_detail_popover(row_ix: usize, row: &IntegrationRow, cx: &App) -> AnyElement {
+fn origin_pill_label(origin: IntegrationOrigin) -> &'static str {
+    match origin {
+        IntegrationOrigin::Builtin => "内置",
+        IntegrationOrigin::Custom => "自定义",
+        IntegrationOrigin::External => "外部",
+    }
+}
+
+fn popover_kv_line(label: &str, value: String, mono: &SharedString, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    let is_code_body = matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp);
-    let mut box_el = v_flex()
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(label.to_owned()),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(theme.radius)
+                .bg(theme.secondary)
+                .font_family(mono.clone())
+                .text_size(px(11.5))
+                .line_height(px(17.))
+                .text_color(theme.foreground)
+                .child(value),
+        )
+        .into_any_element()
+}
+
+fn render_detail_popover_body(
+    row: &IntegrationRow,
+    mono: &SharedString,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let theme = cx.theme();
+    match &row.detail {
+        catalog::IntegrationRowDetail::Hook {
+            matcher, command, ..
+        } => vec![
+            popover_kv_line(
+                "匹配器",
+                matcher.clone().unwrap_or_else(|| "—".to_owned()),
+                mono,
+                cx,
+            ),
+            popover_kv_line(
+                "命令",
+                if command.trim().is_empty() {
+                    "—".to_owned()
+                } else {
+                    command.clone()
+                },
+                mono,
+                cx,
+            ),
+        ],
+        catalog::IntegrationRowDetail::Mcp {
+            mcp_type,
+            command,
+            args,
+            url,
+            env,
+            ..
+        } => {
+            let mut items = vec![popover_kv_line("mcp type", mcp_type.clone(), mono, cx)];
+            if let Some(url) = url.as_ref().filter(|u| !u.trim().is_empty()) {
+                items.push(popover_kv_line("url", url.clone(), mono, cx));
+            }
+            if let Some(cmd) = command.as_ref().filter(|c| !c.trim().is_empty()) {
+                items.push(popover_kv_line("command", cmd.clone(), mono, cx));
+            }
+            if !args.is_empty() || command.is_some() {
+                let args_text = if args.is_empty() {
+                    "—".to_owned()
+                } else {
+                    args.join(" ")
+                };
+                items.push(popover_kv_line("args", args_text, mono, cx));
+            }
+            let env_text = if env.is_empty() {
+                "—".to_owned()
+            } else {
+                env.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            items.push(popover_kv_line("env", env_text, mono, cx));
+            items
+        }
+        catalog::IntegrationRowDetail::Description => {
+            let body_text = row.summary.trim();
+            let desc = if body_text.is_empty() {
+                "暂无描述".to_owned()
+            } else {
+                body_text.to_owned()
+            };
+            vec![
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(theme.secondary_foreground)
+                    .child(desc)
+                    .into_any_element(),
+            ]
+        }
+    }
+}
+
+fn render_detail_popover(row_ix: usize, row: &IntegrationRow, cx: &App) -> AnyElement {
+    let mono = cx.theme().mono_font_family.clone();
+    let title = match &row.detail {
+        catalog::IntegrationRowDetail::Hook { event_name, .. } => event_name.clone(),
+        catalog::IntegrationRowDetail::Mcp { service_name, .. } => service_name.clone(),
+        catalog::IntegrationRowDetail::Description => row.name.clone(),
+    };
+    v_flex()
         .id(SharedString::from(format!("detail-pop-{row_ix}-content")))
         .test_support()
         .w(px(420.))
+        .max_w(px(420.))
+        .overflow_hidden()
+        .whitespace_normal()
         .gap(px(8.))
         .p(px(2.))
         .child(
-            v_flex()
-                .gap(px(2.))
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.))
                 .child(
                     div()
                         .font_family(mono.clone())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(13.))
-                        .child(row.name.clone()),
+                        .child(title),
                 )
-                .child(div().text_size(px(11.5)).text_color(muted).child(format!(
-                    "{} · {}",
+                .child(widgets::pill(
+                    cx,
+                    widgets::PillVariant::Default,
                     row.kind.label(),
-                    row.origin.label()
-                ))),
-        );
-    let body_text = row.summary.trim();
-    if is_code_body {
-        if !body_text.is_empty() {
-            box_el = box_el.child(
-                div()
-                    .w_full()
-                    .max_h(px(240.))
-                    .overflow_y_scrollbar()
-                    .p(px(8.))
-                    .rounded(theme.radius)
-                    .bg(theme.secondary)
-                    .font_family(mono)
-                    .text_size(px(11.5))
-                    .line_height(px(17.))
-                    .child(body_text.to_owned()),
-            );
-        }
-    } else {
-        let desc = if body_text.is_empty() {
-            "暂无描述".to_owned()
-        } else {
-            body_text.to_owned()
-        };
-        box_el = box_el.child(
-            div()
-                .w_full()
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(theme.secondary_foreground)
-                .child(desc),
-        );
-    }
-    box_el.into_any_element()
+                ))
+                .child(widgets::pill(
+                    cx,
+                    widgets::PillVariant::Default,
+                    origin_pill_label(row.origin),
+                )),
+        )
+        .children(render_detail_popover_body(row, &mono, cx))
+        .into_any_element()
 }
 
 fn wrap_entry_popover(
@@ -3393,6 +3495,7 @@ mod tests {
             origin: IntegrationOrigin::Custom,
             name: "demo".into(),
             summary: String::new(),
+            detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
@@ -3864,6 +3967,7 @@ mod tests {
             origin: IntegrationOrigin::Builtin,
             name: "to-spec".into(),
             summary: String::new(),
+            detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
@@ -3873,6 +3977,7 @@ mod tests {
             origin: IntegrationOrigin::Custom,
             name: "grilling".into(),
             summary: String::new(),
+            detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
@@ -3882,6 +3987,7 @@ mod tests {
             origin: IntegrationOrigin::Builtin,
             name: "PreToolUse · Bash".into(),
             summary: "forge hook pre-tool".into(),
+            detail: catalog::IntegrationRowDetail::Description,
             hook_entry: Some(HookEntry::PreToolUse),
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
@@ -3891,6 +3997,7 @@ mod tests {
             origin: IntegrationOrigin::Builtin,
             name: "forge".into(),
             summary: "forge mcp".into(),
+            detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
@@ -3900,6 +4007,7 @@ mod tests {
             origin: IntegrationOrigin::External,
             name: "Stop".into(),
             summary: "echo hi".into(),
+            detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),
@@ -3909,6 +4017,7 @@ mod tests {
             origin: IntegrationOrigin::External,
             name: "github".into(),
             summary: "npx".into(),
+            detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell::absent(),
             project: ScopeCell::no_project(),

@@ -143,17 +143,7 @@ pub(crate) fn external_mcps(
             Ok(servers
                 .into_iter()
                 .filter(|(name, _)| name != mcpjson::SERVICE)
-                .map(|(name, entry)| crate::views::ExternalMcp {
-                    name,
-                    command: entry
-                        .get("command")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned),
-                    url: entry
-                        .get("url")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned),
-                })
+                .map(|(name, entry)| external_mcp_from_json(name, &entry))
                 .collect())
         }
         McpFormat::Toml => {
@@ -175,19 +165,96 @@ pub(crate) fn external_mcps(
             Ok(servers
                 .iter()
                 .filter(|(name, _)| *name != mcptoml::SERVICE)
-                .map(|(name, entry)| crate::views::ExternalMcp {
-                    name: name.to_owned(),
-                    command: entry
-                        .get("command")
-                        .and_then(toml_edit::Item::as_str)
-                        .map(str::to_owned),
-                    url: entry
-                        .get("url")
-                        .and_then(toml_edit::Item::as_str)
-                        .map(str::to_owned),
-                })
+                .map(|(name, entry)| external_mcp_from_toml(name.to_owned(), entry))
                 .collect())
         }
+    }
+}
+
+fn external_mcp_from_json(name: String, entry: &serde_json::Value) -> crate::views::ExternalMcp {
+    let transport = entry
+        .get("type")
+        .or_else(|| entry.get("transport"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let command = entry
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let args = entry
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    let url = entry
+        .get("url")
+        .or_else(|| entry.get("serverUrl"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let env = entry
+        .get("env")
+        .and_then(serde_json::Value::as_object)
+        .map_or_default(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect()
+        });
+    crate::views::ExternalMcp {
+        name,
+        transport,
+        command,
+        args,
+        url,
+        env,
+    }
+}
+
+fn external_mcp_from_toml(name: String, entry: &toml_edit::Item) -> crate::views::ExternalMcp {
+    let transport = entry
+        .get("type")
+        .or_else(|| entry.get("transport"))
+        .and_then(toml_edit::Item::as_str)
+        .map(str::to_owned);
+    let command = entry
+        .get("command")
+        .and_then(toml_edit::Item::as_str)
+        .map(str::to_owned);
+    let args = entry
+        .get("args")
+        .and_then(toml_edit::Item::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(toml_edit::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    let url = entry
+        .get("url")
+        .or_else(|| entry.get("serverUrl"))
+        .and_then(toml_edit::Item::as_str)
+        .map(str::to_owned);
+    let env = entry
+        .get("env")
+        .and_then(toml_edit::Item::as_table_like)
+        .map_or_default(|table| {
+            table
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.to_owned(), s.to_owned())))
+                .collect()
+        });
+    crate::views::ExternalMcp {
+        name,
+        transport,
+        command,
+        args,
+        url,
+        env,
     }
 }
 

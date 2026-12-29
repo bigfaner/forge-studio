@@ -107,8 +107,11 @@ pub struct ExternalHook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalMcp {
     pub name: String,
+    pub transport: Option<String>,
     pub command: Option<String>,
+    pub args: Vec<String>,
     pub url: Option<String>,
+    pub env: BTreeMap<String, String>,
 }
 
 #[must_use]
@@ -525,13 +528,19 @@ mod tests {
             Ok(vec![
                 ExternalMcp {
                     name: "context7".to_owned(),
+                    transport: None,
                     command: Some("npx".to_owned()),
+                    args: vec!["-y".to_owned(), "@upstash/context7-mcp".to_owned()],
                     url: None,
+                    env: BTreeMap::new(),
                 },
                 ExternalMcp {
                     name: "remote".to_owned(),
+                    transport: None,
                     command: None,
+                    args: Vec::new(),
                     url: Some("https://mcp.example.com/sse".to_owned()),
+                    env: BTreeMap::new(),
                 },
             ])
         );
@@ -563,13 +572,19 @@ url = "https://docs.example.com/mcp"
             Ok(vec![
                 ExternalMcp {
                     name: "github".to_owned(),
+                    transport: None,
                     command: Some("gh-mcp".to_owned()),
+                    args: Vec::new(),
                     url: None,
+                    env: BTreeMap::new(),
                 },
                 ExternalMcp {
                     name: "docs".to_owned(),
+                    transport: None,
                     command: None,
+                    args: Vec::new(),
                     url: Some("https://docs.example.com/mcp".to_owned()),
+                    env: BTreeMap::new(),
                 },
             ])
         );

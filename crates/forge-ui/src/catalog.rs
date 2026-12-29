@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
@@ -1297,12 +1297,32 @@ impl ScopeCell {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum IntegrationRowDetail {
+    #[default]
+    Description,
+    Hook {
+        event_name: String,
+        matcher: Option<String>,
+        command: String,
+    },
+    Mcp {
+        service_name: String,
+        mcp_type: String,
+        command: Option<String>,
+        args: Vec<String>,
+        url: Option<String>,
+        env: BTreeMap<String, String>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntegrationRow {
     pub kind: IntegrationKind,
     pub origin: IntegrationOrigin,
     pub name: String,
     pub summary: String,
+    pub detail: IntegrationRowDetail,
     pub hook_entry: Option<forge_agents::HookEntry>,
     pub user: ScopeCell,
     pub project: ScopeCell,
@@ -1581,6 +1601,7 @@ fn collect_capability_rows(
             origin: entry.origin.into(),
             name: entry.name.clone(),
             summary: entry.description.clone(),
+            detail: IntegrationRowDetail::Description,
             hook_entry: None,
             user,
             project,
@@ -1644,6 +1665,11 @@ fn collect_hook_rows(
             origin: IntegrationOrigin::Builtin,
             name,
             summary: u_entry.command.clone(),
+            detail: IntegrationRowDetail::Hook {
+                event_name: u_entry.event_name.to_owned(),
+                matcher: u_entry.matcher.map(str::to_owned),
+                command: u_entry.command.clone(),
+            },
             hook_entry: Some(u_entry.entry),
             user,
             project,
@@ -1698,6 +1724,12 @@ fn managed_mcp_row(
         }
         None => ScopeCell::no_project(),
     };
+    let exe_cmd = exe.map_or_else(
+        || FORGE_CLI_PLACEHOLDER.to_owned(),
+        |path| path.display().to_string(),
+    );
+    let mut env = BTreeMap::new();
+    env.insert("FORGE_HOME".to_owned(), forge_home.display().to_string());
     IntegrationRow {
         kind: IntegrationKind::Mcp,
         origin: IntegrationOrigin::Builtin,
@@ -1706,6 +1738,14 @@ fn managed_mcp_row(
             .command
             .clone()
             .unwrap_or_else(|| format!("\"{FORGE_CLI_PLACEHOLDER}\" mcp")),
+        detail: IntegrationRowDetail::Mcp {
+            service_name: user_mv.service_name.to_owned(),
+            mcp_type: "stdio".to_owned(),
+            command: Some(exe_cmd),
+            args: vec!["mcp".to_owned()],
+            url: None,
+            env,
+        },
         hook_entry: None,
         user,
         project,
@@ -1757,6 +1797,7 @@ fn collect_external_capability_rows(
             origin: IntegrationOrigin::External,
             name: u.name.clone(),
             summary: String::new(),
+            detail: IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
@@ -1783,6 +1824,7 @@ fn collect_external_capability_rows(
                 origin: IntegrationOrigin::External,
                 name: p.name.clone(),
                 summary: String::new(),
+                detail: IntegrationRowDetail::Description,
                 hook_entry: None,
                 user: ScopeCell::absent(),
                 project: ScopeCell {
@@ -1853,6 +1895,11 @@ fn collect_external_hook_rows(
             origin: IntegrationOrigin::External,
             name,
             summary: u.command.clone(),
+            detail: IntegrationRowDetail::Hook {
+                event_name: u.event_name.clone(),
+                matcher: u.matcher.clone(),
+                command: u.command.clone(),
+            },
             hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
@@ -1877,6 +1924,11 @@ fn collect_external_hook_rows(
                 origin: IntegrationOrigin::External,
                 name,
                 summary: p.command.clone(),
+                detail: IntegrationRowDetail::Hook {
+                    event_name: p.event_name.clone(),
+                    matcher: p.matcher.clone(),
+                    command: p.command.clone(),
+                },
                 hook_entry: None,
                 user: ScopeCell::absent(),
                 project: ScopeCell {
@@ -1886,6 +1938,24 @@ fn collect_external_hook_rows(
                 },
             });
         }
+    }
+}
+
+fn external_mcp_detail(entry: &forge_agents::ExternalMcp) -> IntegrationRowDetail {
+    let mcp_type = entry.transport.clone().unwrap_or_else(|| {
+        if entry.url.is_some() {
+            "streamable-http".to_owned()
+        } else {
+            "stdio".to_owned()
+        }
+    });
+    IntegrationRowDetail::Mcp {
+        service_name: entry.name.clone(),
+        mcp_type,
+        command: entry.command.clone(),
+        args: entry.args.clone(),
+        url: entry.url.clone(),
+        env: entry.env.clone(),
     }
 }
 
@@ -1935,6 +2005,7 @@ fn collect_external_mcp_rows(
             origin: IntegrationOrigin::External,
             name: u.name.clone(),
             summary,
+            detail: external_mcp_detail(u),
             hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
@@ -1960,6 +2031,7 @@ fn collect_external_mcp_rows(
                 origin: IntegrationOrigin::External,
                 name: p.name.clone(),
                 summary,
+                detail: external_mcp_detail(p),
                 hook_entry: None,
                 user: ScopeCell::absent(),
                 project: ScopeCell {
@@ -3076,7 +3148,11 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let bin = tempdir().expect("bin tempdir");
         let exe = bin.path().join("forge");
-        fs::write(&exe, "").expect("write forge");
+        fs::write(
+            &exe,
+            "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo '0.5.0'; exit 0; fi\nexit 1\n",
+        )
+        .expect("write forge");
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("chmod forge");
         forge_infra::forge_home::settings::store(
             home.path(),
@@ -3688,6 +3764,7 @@ mod integration_scan_tests {
             origin,
             name: "x".to_owned(),
             summary: String::new(),
+            detail: crate::catalog::IntegrationRowDetail::Description,
             hook_entry: None,
             user: ScopeCell {
                 state: CellState::External,
