@@ -48,7 +48,7 @@ flowchart LR
 4. `studio_dir`（Studio 可执行文件同目录；开发机 `target/release/` 受益）
 5. 进程 PATH（Windows 只认 `forge.exe`，不认 `.cmd/.bat` shim）
 
-`explicit` 非绝对、不存在或不可执行时视为无效候选，返回 `None`、不落级；`FORGE_CLI_PATH` 同一规则。设置页的即时提示只是调核心校验器做镜像。
+`explicit` 非绝对、不存在、不可执行或未通过身份校验（`<候选> version` 退出 0 且输出单行 semver）时视为无效候选，返回 `None`、不落级；`FORGE_CLI_PATH` 同一规则。第 3–5 级候选采用前同样执行身份校验，未通过则视为未命中继续向下探测。设置页的即时提示只是调核心校验器做镜像。
 
 调用方传根：Studio 侧以 `studio.forge_root` 经 `IntegrationPageEnv.forge_home` 注入，`IntegrationPageEnv::system()` 不再自行发现；集成页、Hooks 页、MCP 页都经它取路径，未找到时 Hooks 页胶囊文案「未找到 Forge CLI」。CLI 侧传 `discover_forge_home(&SystemProbe)` 成功返回的 `root`，`Err` 以 `InstallError` typed 变体报错。
 
@@ -66,7 +66,7 @@ flowchart LR
 
 ### 3. 设置项
 
-设置页新增「Forge CLI 可执行文件路径」：用户级项，随当前 forge 根持久化（`<forge 根>/studio-settings.json`），切根需重设；留空自动探测。读写下沉 `forge-infra::forge_home::settings`，结构只含 `forge_cli_path: Option<PathBuf>`，口径对齐 `crates/forge-agents/src/capabilities/manifest.rs` 先例（`#[serde(default)]`、原子写、损坏回默认）；forge-infra 新增 `serde` / `serde_json` 依赖。路径校验只有两条：非空且不存在 → 即时提示「路径不存在」、不落盘；非绝对 → 即时提示「请填绝对路径」、不落盘。`ui-design.md 4.20` 与 `studio-settings-page` 同步增补本项与 PATH 开关。
+设置页新增「Forge CLI 可执行文件路径」：用户级项，随当前 forge 根持久化（`<forge 根>/studio-settings.json`），切根需重设；留空自动探测。读写下沉 `forge-infra::forge_home::settings`，结构只含 `forge_cli_path: Option<PathBuf>`，口径对齐 `crates/forge-agents/src/capabilities/manifest.rs` 先例（`#[serde(default)]`、原子写、损坏回默认）；forge-infra 新增 `serde` / `serde_json` 依赖。路径校验三条：非绝对 → 即时提示「请填绝对路径」、不落盘；非空且不存在 → 即时提示「路径不存在」、不落盘；存在但未通过 Forge CLI 身份校验 → 即时提示「这不是 Forge CLI」、不落盘。`ui-design.md 4.20` 与 `studio-settings-page` 同步增补本项与 PATH 开关。
 
 macOS「将 Forge CLI 加入 PATH」开关：开启态由 `~/.zshrc` 中带 `# forge-studio` 标记的 `export PATH="<forge 根>/bin:$PATH"` 行是否存在决定，不另存字段；开启追加、再点移除、幂等、旁常显手抄。只对交互式 zsh 生效，服务人手敲命令，不影响 MCP（已绝对路径 + env）。`~/.zshrc` 缺失 / 只读 / dotfiles 软链 / `$HOME` 缺席时返回 typed 错误、不创建也不改写该文件。
 

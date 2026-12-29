@@ -32,6 +32,9 @@ pub trait EnvProbe: Send + Sync {
     fn path_is_executable(&self, path: &Path) -> bool {
         self.path_exists(path)
     }
+    fn is_forge_cli(&self, path: &Path) -> bool {
+        self.path_is_executable(path)
+    }
     fn cwd(&self) -> PathBuf;
 }
 
@@ -161,7 +164,12 @@ impl EnvProbe for SystemProbe {
 
     #[cfg(unix)]
     fn path_is_executable(&self, path: &Path) -> bool {
-        std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+        std::fs::metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    }
+
+    fn is_forge_cli(&self, path: &Path) -> bool {
+        self.path_is_executable(path) && crate::forge_home::probe_forge_cli_identity(path)
     }
 
     fn cwd(&self) -> PathBuf {

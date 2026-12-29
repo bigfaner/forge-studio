@@ -43,6 +43,7 @@ const PATH_LINE_ID: &str = "settings-path-line";
 const PATH_ERROR_ID: &str = "settings-forge-cli-path-error";
 const PATH_ERROR_NOT_FOUND: &str = "路径不存在";
 const PATH_ERROR_NOT_ABSOLUTE: &str = "请填绝对路径";
+const PATH_ERROR_NOT_FORGE_CLI: &str = "这不是 Forge CLI";
 const FORGE_HOME_PLACEHOLDER: &str = "输入绝对路径切换，留空恢复默认定位";
 const FORGE_HOME_ACTIVE_ID: &str = "settings-forge-home-active";
 const FORGE_HOME_INPUT_ID: &str = "settings-forge-home-input";
@@ -169,6 +170,7 @@ fn forge_home_save_toast(clearing: bool) -> &'static str {
 enum PathError {
     NotFound,
     NotAbsolute,
+    InvalidCli,
 }
 
 impl PathError {
@@ -176,8 +178,19 @@ impl PathError {
         match self {
             Self::NotFound => PATH_ERROR_NOT_FOUND,
             Self::NotAbsolute => PATH_ERROR_NOT_ABSOLUTE,
+            Self::InvalidCli => PATH_ERROR_NOT_FORGE_CLI,
         }
     }
+}
+
+fn check_cli_path(path: &Path) -> Option<PathError> {
+    if !SystemProbe.path_exists(path) {
+        return Some(PathError::NotFound);
+    }
+    if !forge_infra::forge_home::validate_explicit(Some(path), &SystemProbe) {
+        return Some(PathError::InvalidCli);
+    }
+    None
 }
 
 #[derive(Debug, Default)]
@@ -911,12 +924,11 @@ impl SettingsPage {
                 self.path_check.in_flight = Some(seq);
                 cx.notify();
                 cx.spawn(async move |page, cx| {
-                    let exists = cx
-                        .background_spawn(async move { SystemProbe.path_exists(&path) })
+                    let error = cx
+                        .background_spawn(async move { check_cli_path(&path) })
                         .await;
                     let _ = page.update(cx, |page, cx| {
-                        page.path_check
-                            .settle_unless_stale(seq, (!exists).then_some(PathError::NotFound));
+                        page.path_check.settle_unless_stale(seq, error);
                         cx.notify();
                     });
                 })

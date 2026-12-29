@@ -862,6 +862,112 @@ fn windows_fixed_levels_only_accept_forge_exe() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn locate_forge_cli_rejects_foreign_executable_and_falls_through_in_path()
+-> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct PathOverrideProbe {
+        path_var: String,
+        cwd: PathBuf,
+    }
+
+    impl EnvProbe for PathOverrideProbe {
+        fn env_var(&self, name: &str) -> Option<String> {
+            (name == "PATH").then(|| self.path_var.clone())
+        }
+
+        fn path_exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+
+        fn path_is_executable(&self, path: &Path) -> bool {
+            fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        }
+
+        fn is_forge_cli(&self, path: &Path) -> bool {
+            self.path_is_executable(path) && forge_infra::forge_home::probe_forge_cli_identity(path)
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.cwd.clone()
+        }
+    }
+
+    let tmp = tempfile::tempdir()?;
+    let foreign_dir = tmp.path().join("foundry-bin");
+    let real_dir = tmp.path().join("forge-bin");
+    let empty_home = tmp.path().join("empty-home");
+    fs::create_dir_all(&foreign_dir)?;
+    fs::create_dir_all(&real_dir)?;
+    fs::create_dir_all(&empty_home)?;
+
+    let foreign_exe = foreign_dir.join("forge");
+    fs::write(
+        &foreign_exe,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'forge Version: 0.2.0'; exit 0; fi\necho \"error: unrecognized subcommand '$1'\" >&2\nexit 2\n",
+    )?;
+    fs::set_permissions(&foreign_exe, fs::Permissions::from_mode(0o755))?;
+
+    let real_exe = real_dir.join("forge");
+    fs::write(
+        &real_exe,
+        "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo '0.5.0'; exit 0; fi\nexit 1\n",
+    )?;
+    fs::set_permissions(&real_exe, fs::Permissions::from_mode(0o755))?;
+
+    let joined_path = std::env::join_paths([&foreign_dir, &real_dir])?
+        .to_string_lossy()
+        .into_owned();
+    let probe = PathOverrideProbe {
+        path_var: joined_path,
+        cwd: tmp.path().to_path_buf(),
+    };
+
+    assert!(
+        !validate_explicit(Some(&foreign_exe), &probe),
+        "Foundry 等同名外部 forge 不得通过显式校验"
+    );
+    assert!(
+        validate_explicit(Some(&real_exe), &probe),
+        "输出单行 semver 的 Forge CLI 应通过显式校验"
+    );
+    assert_eq!(
+        locate_forge_cli(Some(&foreign_exe), &empty_home, &probe, None),
+        None,
+        "第 1 级指向同名外部 forge 应视为无效候选、返回 None 不落级"
+    );
+    let found = locate_forge_cli(None, &empty_home, &probe, None)
+        .expect("PATH 中应跳过外部 forge 命中后续真 Forge CLI");
+    assert_eq!(found.path, real_exe);
+    assert_eq!(found.level, ForgeCliLevel::ProcessPath);
+
+    let root_with_foreign = tmp.path().join("foreign-root");
+    fs::create_dir_all(root_with_foreign.join("bin"))?;
+    fs::copy(&foreign_exe, root_with_foreign.join("bin").join("forge"))?;
+    let fallback = locate_forge_cli(None, &root_with_foreign, &probe, Some(&real_dir))
+        .expect("第 3 级身份校验失败时应继续落到第 4 级");
+    assert_eq!(fallback.path, real_exe);
+    assert_eq!(fallback.level, ForgeCliLevel::StudioDir);
+    Ok(())
+}
+
+#[test]
+fn is_single_line_semver_accepts_forge_version_and_rejects_foreign_outputs() {
+    use forge_infra::forge_home::is_single_line_semver;
+
+    assert!(is_single_line_semver("0.5.0"));
+    assert!(is_single_line_semver("0.5.0\n"));
+    assert!(is_single_line_semver("1.2.3-rc.1+build.42\r\n"));
+    assert!(!is_single_line_semver(""));
+    assert!(!is_single_line_semver("forge Version: 0.2.0\n"));
+    assert!(!is_single_line_semver("v0.5.0\n"));
+    assert!(!is_single_line_semver("0.5.0\nextra\n"));
+}
+
 fn write_placement_source(root: &Path, content: &[u8]) -> Result<PathBuf, Box<dyn Error>> {
     let studio_dir = root.join("studio");
     fs::create_dir_all(&studio_dir)?;

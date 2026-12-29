@@ -119,7 +119,11 @@ fn wait_forge_cli_ready(settings: &Entity<SettingsPage>, cx: &mut TestAppContext
 
 fn write_executable(path: &Path) {
     std::fs::create_dir_all(path.parent().expect("父目录")).expect("建目录");
-    std::fs::write(path, "#!/bin/sh\n").expect("写可执行文件");
+    std::fs::write(
+        path,
+        "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo '0.5.0'; exit 0; fi\nexit 1\n",
+    )
+    .expect("写可执行文件");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -421,47 +425,43 @@ mod path_validation {
     }
 
     #[gpui_kit::test]
-    fn existing_non_executable_path_saves_and_effective_reports_not_found(cx: &mut TestAppContext) {
+    fn non_forge_executable_shows_error_and_disables_save(cx: &mut TestAppContext) {
         let home = tempfile::tempdir().expect("forge 根");
         let home = home.path();
-        let plain = home.join("custom").join("forge-cli");
-        std::fs::create_dir_all(plain.parent().expect("父目录")).expect("建目录");
-        std::fs::write(&plain, "not executable").expect("写普通文件");
+        let foreign = home.join("custom").join("forge");
+        std::fs::create_dir_all(foreign.parent().expect("父目录")).expect("建目录");
+        std::fs::write(&foreign, "#!/bin/sh\necho 'forge Version: 0.2.0'\nexit 2\n")
+            .expect("写同名外部二进制");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o755))
+                .expect("加执行位");
+        }
+        let before = settings_file(home);
 
         let (window, page) = open_settings(home, cx);
         wait_forge_cli_ready(&page, cx);
-        set_input(&page, window, cx, &plain.display().to_string());
+        set_input(&page, window, cx, &foreign.display().to_string());
         wait_check_settled(&page, window, cx);
         assert_eq!(
             page.read_with(cx, |page, _| page.path_error()),
-            None,
-            "存在性不查执行位"
+            Some("这不是 Forge CLI"),
+            "同名外部二进制须即时提示「这不是 Forge CLI」"
         );
-        assert!(find(window, cx, ERROR_ID).is_none(), "无错误行");
         assert!(
-            page.read_with(cx, |page, _| page.save_enabled()),
-            "存在但不可执行的文件允许保存"
+            find(window, cx, ERROR_ID).is_some_and(|snapshot| snapshot.visible()),
+            "显示身份校验错误行"
+        );
+        assert_eq!(
+            save_disabled(window, cx),
+            Some(true),
+            "身份校验失败时保存禁用"
         );
 
         click(window, cx, SAVE_ID);
         cx.run_until_parked();
-        assert_eq!(
-            settings::load(home).0.forge_cli_path,
-            Some(plain.clone()),
-            "新值落盘"
-        );
-        #[cfg(unix)]
-        assert_eq!(
-            page.read_with(cx, |page, _| page.effective_path_label()),
-            "当前生效：未找到",
-            "解析器 fail-closed 显示「未找到」"
-        );
-        #[cfg(windows)]
-        assert_eq!(
-            page.read_with(cx, |page, _| page.effective_path_label()),
-            format!("当前生效：{}", plain.display()),
-            "Windows 以存在性判可执行，无执行位可查"
-        );
+        assert_eq!(settings_file(home), before, "非 Forge CLI 不得落盘");
     }
 }
 

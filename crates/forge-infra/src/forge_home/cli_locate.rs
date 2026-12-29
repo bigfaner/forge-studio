@@ -1,9 +1,17 @@
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use super::non_empty_env;
-use crate::ports::EnvProbe;
+use crate::ports::{EnvProbe, spawn_and_collect};
 
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+const IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeCliLevel {
@@ -67,14 +75,14 @@ pub fn locate_forge_cli(
         });
     }
     let root_bin = forge_cli_path(forge_home);
-    if probe.path_is_executable(&root_bin) {
+    if probe.is_forge_cli(&root_bin) {
         return Some(ForgeCliLocation {
             path: root_bin,
             level: ForgeCliLevel::ForgeRootBin,
         });
     }
     if let Some(sibling) = studio_dir.map(forge_cli_sibling)
-        && probe.path_is_executable(&sibling)
+        && probe.is_forge_cli(&sibling)
     {
         return Some(ForgeCliLocation {
             path: sibling,
@@ -92,9 +100,57 @@ pub fn validate_explicit(path: Option<&Path>, probe: &impl EnvProbe) -> bool {
     path.is_none_or(|path| user_candidate(probe, path).is_some())
 }
 
+#[must_use]
+pub fn is_single_line_semver(stdout: &str) -> bool {
+    let trimmed = stdout.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+        return false;
+    }
+    let (without_build, build) = match trimmed.split_once('+') {
+        Some((head, b)) => (head, Some(b)),
+        None => (trimmed, None),
+    };
+    if build.is_some_and(|b| !is_semver_ident_list(b)) {
+        return false;
+    }
+    let (core, pre) = match without_build.split_once('-') {
+        Some((head, p)) => (head, Some(p)),
+        None => (without_build, None),
+    };
+    if pre.is_some_and(|p| !is_semver_ident_list(p)) {
+        return false;
+    }
+    let mut parts = core.split('.');
+    let valid_core = (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+    });
+    valid_core && parts.next().is_none()
+}
+
+fn is_semver_ident_list(s: &str) -> bool {
+    !s.is_empty()
+        && s.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+#[must_use]
+pub fn probe_forge_cli_identity(path: &Path) -> bool {
+    let mut command = Command::new(path);
+    command.arg("version");
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    match spawn_and_collect(command, Some(IDENTITY_PROBE_TIMEOUT)) {
+        Ok(output) => output.code == 0 && is_single_line_semver(&output.stdout),
+        Err(_) => false,
+    }
+}
+
 #[cfg(not(windows))]
 fn user_candidate(probe: &impl EnvProbe, path: &Path) -> Option<PathBuf> {
-    (path.is_absolute() && probe.path_is_executable(path)).then(|| path.to_path_buf())
+    (path.is_absolute() && probe.is_forge_cli(path)).then(|| path.to_path_buf())
 }
 
 #[cfg(windows)]
@@ -102,12 +158,12 @@ fn user_candidate(probe: &impl EnvProbe, path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
-    if probe.path_is_executable(path) {
+    if probe.is_forge_cli(path) {
         return Some(path.to_path_buf());
     }
     pathext_candidates(path, non_empty_env(probe, "PATHEXT").as_deref())
         .into_iter()
-        .find(|candidate| probe.path_is_executable(candidate))
+        .find(|candidate| probe.is_forge_cli(candidate))
 }
 
 #[must_use]
@@ -130,5 +186,5 @@ fn search_path(probe: &impl EnvProbe) -> Option<PathBuf> {
     let path_var = non_empty_env(probe, "PATH")?;
     std::env::split_paths(&path_var)
         .map(|dir| forge_cli_sibling(&dir))
-        .find(|candidate| probe.path_is_executable(candidate))
+        .find(|candidate| probe.is_forge_cli(candidate))
 }
