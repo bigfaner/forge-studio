@@ -20,7 +20,7 @@ use crate::errors::DispatchError;
 use crate::escalations::fold_open;
 use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType, ProgressScenario, Stream};
 use crate::runs::RunLog;
-use crate::schedule::{GateRejection, check_gate, fold as fold_schedule};
+use crate::schedule::{MultiGateRejection, check_gate_multi, fold_schedules};
 use crate::triage::triage_branch;
 
 /// 领取后无匹配 worker 启动信号的退回阈值（秒）：超过即在下一次步进经内核认领退回。
@@ -35,6 +35,7 @@ pub struct ClaimStepInput<'a> {
     pub slug: &'a str,
     /// 规范会话号：带 agent 前缀（`claude-code:` / `agy:`），由调用方经 `session_identity::qualify` 换号后传入。
     pub session_id: &'a str,
+    pub worktree: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +78,7 @@ pub struct TriageRequiredReceipt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScheduleBlockedReceipt {
+    pub chain_id: String,
     pub slug: String,
     pub reason_code: String,
     pub reason: String,
@@ -145,6 +147,7 @@ pub fn claim_step(
         project_key,
         slug,
         session_id,
+        ..
     } = *input;
     release_timed_out_attempts(conn, clock, input)?;
     if let Some(items) = open_escalations(conn, clock, input)? {
@@ -347,32 +350,39 @@ fn schedule_gate(
 ) -> Result<Option<ScheduleBlockedReceipt>, DispatchError> {
     let events =
         EventLog::new(conn, clock).list_by_scope(input.project_key, Stream::Schedule, None)?;
-    let state = fold_schedule(&events);
-    match check_gate(&state, input.slug) {
+    let state = fold_schedules(&events);
+    match check_gate_multi(&state, input.slug) {
         Ok(()) => Ok(None),
-        Err(rejection) => Ok(Some(ScheduleBlockedReceipt {
-            slug: input.slug.to_owned(),
-            reason_code: rejection.code().to_owned(),
-            current_head: rejection_head(&rejection).to_owned(),
-            reason: gate_rejection_reason(&rejection),
-            chain: state.slugs,
-        })),
-    }
-}
-
-fn rejection_head(rejection: &GateRejection) -> &str {
-    match rejection {
-        GateRejection::NotInSchedule { head }
-        | GateRejection::NotHead { head }
-        | GateRejection::PrevNotCompleted { head, .. } => head,
-    }
-}
-
-fn gate_rejection_reason(rejection: &GateRejection) -> String {
-    match rejection {
-        GateRejection::NotInSchedule { head } => format!("本容器不在编排链内，当前链头是 {head}"),
-        GateRejection::PrevNotCompleted { prev, .. } => format!("上一节点 {prev} 尚未收口"),
-        GateRejection::NotHead { head } => format!("本容器尚不是链头，当前链头是 {head}"),
+        Err(rejection) => {
+            let reason_code = rejection.code().to_owned();
+            Ok(Some(match rejection {
+                MultiGateRejection::PrevNotCompleted {
+                    chain_id,
+                    prev,
+                    head,
+                    chain,
+                } => ScheduleBlockedReceipt {
+                    chain_id,
+                    slug: input.slug.to_owned(),
+                    reason_code,
+                    reason: format!("上一节点 {prev} 尚未收口"),
+                    current_head: head,
+                    chain,
+                },
+                MultiGateRejection::NotHead {
+                    chain_id,
+                    head,
+                    chain,
+                } => ScheduleBlockedReceipt {
+                    chain_id,
+                    slug: input.slug.to_owned(),
+                    reason_code,
+                    reason: format!("本容器尚不是链头，当前链头是 {head}"),
+                    current_head: head,
+                    chain,
+                },
+            }))
+        }
     }
 }
 
@@ -415,6 +425,11 @@ fn record_attempt_in_open_transaction(
     let seq = attempt_seq(&attempt_events, &outcome.task_id);
     let resumed = seq > 1;
     let attempt_id = uuid::Uuid::new_v4().to_string();
+    let worktree = input
+        .worktree
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     log.append_in_open_transaction(&DispatchAppend {
         project_key: input.project_key.to_owned(),
         slug: Some(input.slug.to_owned()),
@@ -427,7 +442,7 @@ fn record_attempt_in_open_transaction(
             local_id: outcome.local_id.clone(),
             attempt_seq: seq,
             expert: expert.clone(),
-            worktree: None,
+            worktree,
         })?,
     })?;
     let scenario = if resumed {

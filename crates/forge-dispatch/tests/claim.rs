@@ -147,14 +147,25 @@ fn step(
     shared: &forge_db::SharedConn,
     clock: &FixedClock,
 ) -> Result<ClaimReceipt, forge_dispatch::errors::DispatchError> {
+    step_with_worktree(shared, clock, SLUG, None)
+}
+
+#[cfg(test)]
+fn step_with_worktree(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    slug: &str,
+    worktree: Option<&str>,
+) -> Result<ClaimReceipt, forge_dispatch::errors::DispatchError> {
     let mut guard = lock(shared);
     claim_step(
         &mut guard,
         clock,
         &ClaimStepInput {
             project_key: PROJECT_KEY,
-            slug: SLUG,
+            slug,
             session_id: SESSION,
+            worktree,
         },
     )
 }
@@ -602,7 +613,7 @@ fn append_escalation_opened(
 }
 
 #[cfg(test)]
-fn create_chain(shared: &forge_db::SharedConn, slugs: &[&str]) {
+fn create_chain(shared: &forge_db::SharedConn, slugs: &[&str]) -> String {
     let guard = lock(shared);
     ScheduleLog::new(&guard, &fixed_clock())
         .create_chain(
@@ -612,7 +623,8 @@ fn create_chain(shared: &forge_db::SharedConn, slugs: &[&str]) {
                 .map(|slug| (*slug).to_owned())
                 .collect::<Vec<_>>(),
         )
-        .expect("create chain");
+        .expect("create chain")
+        .chain_id
 }
 
 #[cfg(test)]
@@ -643,11 +655,12 @@ fn schedule_gate_passes_without_open_chain_and_names_head_on_rejection() {
     assert_eq!(claimed.task_id, task.task_id, "没有开链时编排门放行");
     program(&lock(&shared), &clock, &task.task_id, TaskStatus::Completed);
 
-    create_chain(&shared, &["prev-spec", SLUG]);
+    let c1 = create_chain(&shared, &["prev-spec", SLUG]);
     let receipt = step(&shared, &clock).expect("gate check");
     let ClaimReceipt::ScheduleBlocked(blocked) = receipt else {
         panic!("expected ScheduleBlocked, got {receipt:?}");
     };
+    assert_eq!(blocked.chain_id, c1);
     assert_eq!(blocked.reason_code, "prev_not_completed");
     assert_eq!(blocked.current_head, "prev-spec");
     assert!(blocked.reason.contains("prev-spec"), "回执指名上一节点");
@@ -656,23 +669,47 @@ fn schedule_gate_passes_without_open_chain_and_names_head_on_rejection() {
     let receipt = step(&shared, &clock).expect("gate check with the head reached");
     assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks { .. }));
 
+    node_done(&shared, SLUG);
     create_chain(&shared, &["other-a", "other-b", "other-c"]);
 
-    let receipt = step(&shared, &clock).expect("gate check off chain");
-    let ClaimReceipt::ScheduleBlocked(blocked) = receipt else {
-        panic!("expected ScheduleBlocked, got {receipt:?}");
-    };
-    assert_eq!(blocked.reason_code, "not_in_schedule");
-    assert_eq!(blocked.current_head, "other-a");
+    let receipt = step(&shared, &clock).expect("off-chain free spec passes gate");
+    assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks { .. }));
 
-    create_chain(&shared, &["later-a", "later-b", "later-c", SLUG]);
+    let c3 = create_chain(&shared, &["later-a", "later-b", "later-c", SLUG]);
     node_done(&shared, "later-a");
     let receipt = step(&shared, &clock).expect("gate check behind the head");
     let ClaimReceipt::ScheduleBlocked(blocked) = receipt else {
         panic!("expected ScheduleBlocked, got {receipt:?}");
     };
+    assert_eq!(blocked.chain_id, c3);
     assert_eq!(blocked.reason_code, "not_head");
     assert_eq!(blocked.current_head, "later-b");
+}
+
+#[test]
+fn claim_step_records_worktree_and_allows_parallel_chain_heads() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+
+    create_chain(&shared, &["other-head", "other-tail"]);
+    create_chain(&shared, &[SLUG, "follow-up"]);
+
+    let claimed = expect_claimed(
+        step_with_worktree(&shared, &clock, SLUG, Some("  /tmp/wt-1  "))
+            .expect("parallel chain head claims"),
+    );
+    assert_eq!(claimed.task_id, task.task_id);
+
+    let events = attempt_events(&shared);
+    let claimed_event = events
+        .iter()
+        .find(|e| e.event_type == EventType::AttemptClaimed)
+        .expect("attempt.claimed");
+    let payload: serde_json::Value =
+        serde_json::from_str(&claimed_event.payload_json).expect("json");
+    assert_eq!(payload["worktree"], "/tmp/wt-1");
 }
 
 #[test]

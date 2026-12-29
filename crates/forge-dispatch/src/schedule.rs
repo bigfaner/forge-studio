@@ -424,47 +424,53 @@ impl<'c> ScheduleLog<'c> {
         Self { conn, clock }
     }
 
-    /// 建开链；同项目已有的开链被新链替换（折叠层 created 覆盖整状态）。
     pub fn create_chain(
         &self,
         project_key: &str,
         slugs: &[String],
-    ) -> Result<ScheduleState, DispatchError> {
+    ) -> Result<ActiveSchedule, DispatchError> {
         let slugs = normalize_chain_slugs(slugs)?;
         self.transact(|log| {
+            let multi = read_multi_state(log, project_key)?;
+            ensure_no_cross_chain_conflict(&multi.open, None, &slugs)?;
+            let chain_id = uuid::Uuid::new_v4().to_string();
             log.append_in_open_transaction(&DispatchAppend {
                 project_key: project_key.to_owned(),
                 slug: None,
                 event_type: EventType::ScheduleCreated,
-                entity_id: Some(uuid::Uuid::new_v4().to_string()),
+                entity_id: Some(chain_id.clone()),
                 session_id: None,
                 payload: serde_json::to_value(ScheduleCreatedPayload { slugs })?,
             })?;
-            read_state(log, project_key)
+            let multi = read_multi_state(log, project_key)?;
+            multi
+                .open
+                .into_iter()
+                .find(|chain| chain.chain_id == chain_id)
+                .ok_or(DispatchError::ScheduleClosed)
         })
     }
 
-    /// 向开链追加与移除节点；已完成节点清单收敛到新清单内（折叠层保证）。
     pub fn update_chain(
         &self,
         project_key: &str,
+        chain_id: Option<&str>,
         update: &ScheduleUpdate,
     ) -> Result<ScheduleState, DispatchError> {
         let append = normalize_slug_list(&update.append)?;
         let remove = normalize_slug_list(&update.remove)?;
         self.transact(|log| {
-            let state = read_state(log, project_key)?;
-            if !state.open {
-                return Err(DispatchError::ScheduleClosed);
-            }
-            if updated_slugs(&state.slugs, &append, &remove).is_empty() {
+            let multi = read_multi_state(log, project_key)?;
+            let target = resolve_target_chain(&multi.open, chain_id)?.clone();
+            ensure_no_cross_chain_conflict(&multi.open, Some(&target.chain_id), &append)?;
+            if updated_slugs(&target.slugs, &append, &remove).is_empty() {
                 return Err(DispatchError::EmptyChain);
             }
             log.append_in_open_transaction(&DispatchAppend {
                 project_key: project_key.to_owned(),
                 slug: None,
                 event_type: EventType::ScheduleUpdated,
-                entity_id: state.chain_id.clone(),
+                entity_id: Some(target.chain_id.clone()),
                 session_id: None,
                 payload: serde_json::to_value(ScheduleUpdatedPayload {
                     append,
@@ -472,38 +478,67 @@ impl<'c> ScheduleLog<'c> {
                     order: None,
                 })?,
             })?;
-            read_state(log, project_key)
-        })
-    }
-
-    /// 关闭开链并记原因；关闭后编排门恒过（回到无链状态）。
-    pub fn stop_chain(
-        &self,
-        project_key: &str,
-        reason: &str,
-        auto_completed: bool,
-    ) -> Result<ScheduleState, DispatchError> {
-        let reason = reason.trim();
-        if reason.is_empty() {
-            return Err(DispatchError::ReasonRequired);
-        }
-        self.transact(|log| {
-            let state = read_state(log, project_key)?;
-            if !state.open {
-                return Err(DispatchError::ScheduleClosed);
+            let multi = read_multi_state(log, project_key)?;
+            let updated = multi
+                .open
+                .iter()
+                .find(|chain| chain.chain_id == target.chain_id)
+                .ok_or(DispatchError::ScheduleClosed)?;
+            if active_head_of(updated).is_some() {
+                return Ok(active_to_state(updated));
             }
             log.append_in_open_transaction(&DispatchAppend {
                 project_key: project_key.to_owned(),
                 slug: None,
                 event_type: EventType::ScheduleStopped,
-                entity_id: state.chain_id.clone(),
+                entity_id: Some(target.chain_id.clone()),
+                session_id: None,
+                payload: serde_json::to_value(ScheduleStoppedPayload {
+                    reason: CHAIN_COMPLETED_REASON.to_owned(),
+                    auto_completed: true,
+                })?,
+            })?;
+            let multi = read_multi_state(log, project_key)?;
+            let closed = multi
+                .history
+                .iter()
+                .find(|chain| chain.chain_id == target.chain_id)
+                .ok_or(DispatchError::ScheduleClosed)?;
+            Ok(closed_to_state(closed))
+        })
+    }
+
+    pub fn stop_chain(
+        &self,
+        project_key: &str,
+        chain_id: Option<&str>,
+        reason: &str,
+        auto_completed: bool,
+    ) -> Result<ClosedSchedule, DispatchError> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(DispatchError::ReasonRequired);
+        }
+        self.transact(|log| {
+            let multi = read_multi_state(log, project_key)?;
+            let target = resolve_target_chain(&multi.open, chain_id)?.clone();
+            log.append_in_open_transaction(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: None,
+                event_type: EventType::ScheduleStopped,
+                entity_id: Some(target.chain_id.clone()),
                 session_id: None,
                 payload: serde_json::to_value(ScheduleStoppedPayload {
                     reason: reason.to_owned(),
                     auto_completed,
                 })?,
             })?;
-            read_state(log, project_key)
+            let multi = read_multi_state(log, project_key)?;
+            multi
+                .history
+                .into_iter()
+                .find(|chain| chain.chain_id == target.chain_id)
+                .ok_or(DispatchError::ScheduleClosed)
         })
     }
 
@@ -515,53 +550,66 @@ impl<'c> ScheduleLog<'c> {
     ) -> Result<NodeDoneOutcome, DispatchError> {
         let slug = normalize_slug(slug)?;
         self.transact(|log| {
-            let state = read_state(log, project_key)?;
-            let already_done = !state.open
-                || !state.slugs.iter().any(|s| s == &slug)
-                || state.done.iter().any(|s| s == &slug);
-            if already_done {
+            let multi = read_multi_state(log, project_key)?;
+            let Some(target) = multi
+                .open
+                .iter()
+                .find(|chain| chain.slugs.contains(&slug) && !chain.done.contains(&slug))
+                .cloned()
+            else {
+                let state = multi
+                    .open
+                    .iter()
+                    .find(|chain| chain.slugs.contains(&slug))
+                    .map_or_default(active_to_state);
                 return Ok(NodeDoneOutcome {
                     applied: false,
                     chain_closed: false,
                     state,
                 });
-            }
-            let chain_id = state
-                .chain_id
-                .clone()
-                .ok_or(DispatchError::ScheduleClosed)?;
+            };
             log.append_in_open_transaction(&DispatchAppend {
                 project_key: project_key.to_owned(),
                 slug: None,
                 event_type: EventType::ScheduleNodeDone,
-                entity_id: Some(chain_id.clone()),
+                entity_id: Some(target.chain_id.clone()),
                 session_id: None,
                 payload: serde_json::to_value(ScheduleNodeDonePayload { slug })?,
             })?;
-            let state = read_state(log, project_key)?;
-            if chain_head_of(&state).is_some() {
+            let multi = read_multi_state(log, project_key)?;
+            let updated = multi
+                .open
+                .iter()
+                .find(|chain| chain.chain_id == target.chain_id)
+                .ok_or(DispatchError::ScheduleClosed)?;
+            if active_head_of(updated).is_some() {
                 return Ok(NodeDoneOutcome {
                     applied: true,
                     chain_closed: false,
-                    state,
+                    state: active_to_state(updated),
                 });
             }
             log.append_in_open_transaction(&DispatchAppend {
                 project_key: project_key.to_owned(),
                 slug: None,
                 event_type: EventType::ScheduleStopped,
-                entity_id: Some(chain_id),
+                entity_id: Some(target.chain_id.clone()),
                 session_id: None,
                 payload: serde_json::to_value(ScheduleStoppedPayload {
                     reason: CHAIN_COMPLETED_REASON.to_owned(),
                     auto_completed: true,
                 })?,
             })?;
-            let state = read_state(log, project_key)?;
+            let multi = read_multi_state(log, project_key)?;
+            let closed = multi
+                .history
+                .iter()
+                .find(|chain| chain.chain_id == target.chain_id)
+                .ok_or(DispatchError::ScheduleClosed)?;
             Ok(NodeDoneOutcome {
                 applied: true,
                 chain_closed: true,
-                state,
+                state: closed_to_state(closed),
             })
         })
     }
@@ -581,9 +629,79 @@ impl<'c> ScheduleLog<'c> {
     }
 }
 
-fn read_state(log: &EventLog<'_>, project_key: &str) -> Result<ScheduleState, DispatchError> {
+fn read_multi_state(
+    log: &EventLog<'_>,
+    project_key: &str,
+) -> Result<MultiScheduleState, DispatchError> {
     let events = log.list_by_scope(project_key, crate::events::Stream::Schedule, None)?;
-    Ok(fold(&events))
+    Ok(fold_schedules(&events))
+}
+
+fn resolve_target_chain<'a>(
+    open: &'a [ActiveSchedule],
+    chain_id: Option<&str>,
+) -> Result<&'a ActiveSchedule, DispatchError> {
+    match chain_id {
+        Some(id) => {
+            let id = id.trim();
+            open.iter()
+                .find(|chain| chain.chain_id == id)
+                .ok_or(DispatchError::ScheduleClosed)
+        }
+        None => match open {
+            [] => Err(DispatchError::ScheduleClosed),
+            [only] => Ok(only),
+            many => {
+                let active_chains = many
+                    .iter()
+                    .map(|chain| {
+                        let head = active_head_of(chain).unwrap_or("none");
+                        format!("{} (head: {head})", chain.chain_id)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err(DispatchError::ScheduleAmbiguous { active_chains })
+            }
+        },
+    }
+}
+
+fn ensure_no_cross_chain_conflict(
+    open: &[ActiveSchedule],
+    exclude_chain_id: Option<&str>,
+    slugs: &[String],
+) -> Result<(), DispatchError> {
+    for slug in slugs {
+        if let Some(conflict) = open.iter().find(|chain| {
+            exclude_chain_id != Some(chain.chain_id.as_str())
+                && chain.slugs.contains(slug)
+                && !chain.done.contains(slug)
+        }) {
+            return Err(DispatchError::ScheduleSlugConflict {
+                slug: slug.clone(),
+                chain_id: conflict.chain_id.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn active_to_state(chain: &ActiveSchedule) -> ScheduleState {
+    ScheduleState {
+        chain_id: Some(chain.chain_id.clone()),
+        slugs: chain.slugs.clone(),
+        done: chain.done.clone(),
+        open: true,
+    }
+}
+
+fn closed_to_state(chain: &ClosedSchedule) -> ScheduleState {
+    ScheduleState {
+        chain_id: Some(chain.chain_id.clone()),
+        slugs: chain.slugs.clone(),
+        done: chain.done.clone(),
+        open: false,
+    }
 }
 
 fn normalize_chain_slugs(slugs: &[String]) -> Result<Vec<String>, DispatchError> {
