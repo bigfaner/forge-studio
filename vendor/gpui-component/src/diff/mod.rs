@@ -1579,6 +1579,7 @@ fn file_header_bar(
     // paint the viewport is unknown; the row's own width stands in.
     let pin = placement.pin;
     let viewport = placement.viewport;
+    let state_btn = state.clone();
     v_flex()
         .id("file-header")
         .map(|this| {
@@ -1593,12 +1594,17 @@ fn file_header_bar(
         .border_color(border)
         .child(
             h_flex()
+                .id(("file-header-bar", file))
                 .w_full()
                 .min_w_0()
                 .pl_1()
                 .pr_3()
                 .py_1()
                 .gap_1()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |state, cx| state.toggle_file_collapsed(file, cx))
+                })
                 .child(
                     Button::new("collapse-file")
                         .ghost()
@@ -1617,7 +1623,8 @@ fn file_header_bar(
                             .to_string(),
                         )
                         .on_click(move |_, _, cx| {
-                            state.update(cx, |state, cx| state.toggle_file_collapsed(file, cx))
+                            cx.stop_propagation();
+                            state_btn.update(cx, |state, cx| state.toggle_file_collapsed(file, cx))
                         }),
                 )
                 .child(div().flex_1().min_w_0().child(content)),
