@@ -213,14 +213,9 @@ fn spec_ac_totals(
     project_key: &str,
     specs: &[SpecMeta],
 ) -> Result<HashMap<String, ac_projection::SpecAcTotals>, ReadError> {
-    let spec_ids: Vec<String> = specs.iter().map(|spec| spec.id.clone()).collect();
-    let goals = ac_projection::goals_with_acs(conn, &spec_ids)?;
-    specs
+    let pairs: Vec<(String, String)> = specs
         .iter()
-        .map(|spec| {
-            let goals = goals.get(&spec.id).cloned().unwrap_or_default();
-            let state = ac_projection::spec_ac_state(conn, project_key, &spec.slug, &goals)?;
-            Ok((spec.id.clone(), state.totals))
-        })
-        .collect()
+        .map(|spec| (spec.id.clone(), spec.slug.clone()))
+        .collect();
+    ac_projection::spec_ac_totals_batch(conn, project_key, &pairs)
 }

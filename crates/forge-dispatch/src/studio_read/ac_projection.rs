@@ -342,11 +342,11 @@ pub enum AcAggregate {
 pub(crate) fn aggregate(tasks: &[ContainerTask], criterion: &str) -> AcAggregate {
     let mut matched = false;
     for task in tasks {
-        if !task_aligns(task, criterion) {
+        let Some(index) = aligned_index(task, criterion) else {
             continue;
-        }
+        };
         matched = true;
-        if !task_settled_met(task, criterion) {
+        if !task_index_settled_met(task, index) {
             return AcAggregate::Unmet;
         }
     }
@@ -363,10 +363,7 @@ fn aligned_index(task: &ContainerTask, criterion: &str) -> Option<usize> {
     align_settled_criterion(criterion, &definition, 0, allow_prefix)
 }
 
-fn task_settled_met(task: &ContainerTask, criterion: &str) -> bool {
-    let Some(index) = aligned_index(task, criterion) else {
-        return false;
-    };
+fn task_index_settled_met(task: &ContainerTask, index: usize) -> bool {
     task.status != "blocked"
         && task
             .settlement
@@ -379,6 +376,47 @@ fn task_settled_met(task: &ContainerTask, criterion: &str) -> bool {
 /// 判据达标判定：`aggregate` 的布尔投影（三态单源，达标 = Met）。
 pub(crate) fn criterion_met(tasks: &[ContainerTask], criterion: &str) -> bool {
     aggregate(tasks, criterion) == AcAggregate::Met
+}
+
+pub(crate) fn spec_ac_state_from_tasks(
+    tasks: Vec<ContainerTask>,
+    goals: &[GoalAcs],
+) -> SpecAcState {
+    let mut acs = Vec::new();
+    for goal in goals {
+        for ac in &goal.acs {
+            let mut state = ac.clone();
+            state.met = criterion_met(&tasks, &ac.criterion);
+            acs.push(state);
+        }
+    }
+    let totals = SpecAcTotals {
+        met: u64::try_from(acs.iter().filter(|ac| ac.met).count()).unwrap_or(0),
+        total: u64::try_from(acs.len()).unwrap_or(0),
+    };
+    SpecAcState { totals, acs, tasks }
+}
+
+pub(crate) fn spec_ac_totals_batch(
+    conn: &Connection,
+    project_key: &str,
+    specs: &[(String, String)],
+) -> Result<HashMap<String, SpecAcTotals>, ReadError> {
+    if specs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let spec_ids: Vec<String> = specs.iter().map(|(id, _)| id.clone()).collect();
+    let slugs: Vec<String> = specs.iter().map(|(_, slug)| slug.clone()).collect();
+    let goals_by_spec = goals_with_acs(conn, &spec_ids)?;
+    let mut tasks_by_slug = load_tasks_for_slugs(conn, project_key, &slugs)?;
+    let mut totals = HashMap::with_capacity(specs.len());
+    for (spec_id, slug) in specs {
+        let goals = goals_by_spec.get(spec_id).map_or(&[][..], Vec::as_slice);
+        let tasks = tasks_by_slug.remove(slug).unwrap_or_default();
+        let state = spec_ac_state_from_tasks(tasks, goals);
+        totals.insert(spec_id.clone(), state.totals);
+    }
+    Ok(totals)
 }
 
 /// 单 spec 的 AC 现态（spec_cards / overview / spec_detail 共用的单源聚合）。
@@ -395,19 +433,7 @@ pub(crate) fn spec_ac_state(
     )?
     .remove(spec_slug)
     .unwrap_or_default();
-    let mut acs = Vec::new();
-    for goal in goals {
-        for ac in &goal.acs {
-            let mut state = ac.clone();
-            state.met = criterion_met(&tasks, &ac.criterion);
-            acs.push(state);
-        }
-    }
-    let totals = SpecAcTotals {
-        met: u64::try_from(acs.iter().filter(|ac| ac.met).count()).unwrap_or(0),
-        total: u64::try_from(acs.len()).unwrap_or(0),
-    };
-    Ok(SpecAcState { totals, acs, tasks })
+    Ok(spec_ac_state_from_tasks(tasks, goals))
 }
 
 /// AC 证据行：命中任务一条 ref（commit / gate / artifacts / debt 只来自最新

@@ -1072,14 +1072,25 @@ impl OverviewPage {
     /// 项目名经种子注入（壳项目清单投影），本装配不再新增读面调用。
     pub fn reload_config(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
+        let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         let project_name = self.project_name.clone().unwrap_or_default();
         let task = cx.background_spawn(async move {
             let forge_home = crate::catalog::forge_home();
-            let worktrees = crate::studio_read::list_project_worktrees(&project_key);
+            let doc_root = reader
+                .project_paths(&forge_dispatch::studio_read::ProjectInput {
+                    project_key: project_key.clone(),
+                })
+                .ok()
+                .flatten()
+                .map_or_default(|paths| {
+                    crate::studio_read::doc_root_of(Path::new(&paths.forge_dir))
+                });
+            let worktrees =
+                forge_project::list_worktree_entries(&forge_infra::ports::SystemRunner, &doc_root);
             config::load_project_config(
                 &forge_home,
-                &crate::studio_read::decision_doc_root(&project_key),
+                &doc_root,
                 &project_key,
                 &project_name,
                 worktrees,
@@ -3412,17 +3423,12 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
                     page.kpi = overview_data::settle_result(&mut page.kpi_failure, kpi_loaded);
                     page.first_roadmap = first_roadmap;
                     page.tree = tree_cache;
-                    page.reload_decisions(cx);
-                    page.reload_active(cx);
-                    page.reload_specs(cx);
-                    page.reload_bugs(cx);
-                    page.reload_config(cx);
                     cx.notify();
                 })
                 .ok();
         })
         .detach();
-        OverviewPage {
+        let mut page = OverviewPage {
             _escape_filter: crate::shell::EscapeExits::register_filter(
                 cx,
                 |page: &OverviewPage, _| page.spec_milestone_filter.is_some(),
@@ -3484,7 +3490,13 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
-        }
+        };
+        page.reload_decisions(cx);
+        page.reload_active(cx);
+        page.reload_specs(cx);
+        page.reload_bugs(cx);
+        page.reload_config(cx);
+        page
     })
 }
 

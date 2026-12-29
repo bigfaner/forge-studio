@@ -48,7 +48,6 @@ fn active_spec_total(conn: &Connection, project_key: &str) -> Result<u64, ReadEr
     Ok(u64::try_from(count).unwrap_or(0))
 }
 
-/// 全项目 AC 投影总量：spec 清单 + goals/ACs + 容器任务 + 最新结算，常量条数查询。
 fn project_ac_totals(conn: &Connection, project_key: &str) -> Result<(u64, u64), ReadError> {
     let mut statement = conn.prepare("SELECT id, slug FROM spec_specs WHERE project_key = ?1")?;
     let specs = statement
@@ -56,15 +55,8 @@ fn project_ac_totals(conn: &Connection, project_key: &str) -> Result<(u64, u64),
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut met = 0u64;
-    let mut total = 0u64;
-    for (spec_id, slug) in &specs {
-        let goals = ac_projection::goals_with_acs(conn, std::slice::from_ref(spec_id))?
-            .remove(spec_id)
-            .unwrap_or_default();
-        let state = ac_projection::spec_ac_state(conn, project_key, slug, &goals)?;
-        met += state.totals.met;
-        total += state.totals.total;
-    }
+    let totals = ac_projection::spec_ac_totals_batch(conn, project_key, &specs)?;
+    let met = totals.values().map(|t| t.met).sum();
+    let total = totals.values().map(|t| t.total).sum();
     Ok((met, total))
 }

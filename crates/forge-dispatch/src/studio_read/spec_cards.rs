@@ -91,14 +91,15 @@ fn assemble(
     page: Vec<SpecRow>,
 ) -> Result<Vec<SpecCard>, ReadError> {
     let slugs: Vec<String> = page.iter().map(|row| row.slug.clone()).collect();
-    let tasks_by_slug = ac_projection::load_tasks_for_slugs(conn, project_key, &slugs)?;
+    let mut tasks_by_slug = ac_projection::load_tasks_for_slugs(conn, project_key, &slugs)?;
     let spec_ids: Vec<String> = page.iter().map(|row| row.id.clone()).collect();
     let goals_by_spec = ac_projection::goals_with_acs(conn, &spec_ids)?;
     let mut cards = Vec::with_capacity(page.len());
     for row in page {
-        let goals = goals_by_spec.get(&row.id).cloned().unwrap_or_default();
-        let state = ac_projection::spec_ac_state(conn, project_key, &row.slug, &goals)?;
-        let tasks = tasks_by_slug.get(&row.slug).cloned().unwrap_or_default();
+        let goals = goals_by_spec.get(&row.id).map_or(&[][..], Vec::as_slice);
+        let tasks = tasks_by_slug.remove(&row.slug).unwrap_or_default();
+        let state = ac_projection::spec_ac_state_from_tasks(tasks, goals);
+        let tasks = &state.tasks;
         cards.push(SpecCard {
             slug: row.slug,
             title: row.title,

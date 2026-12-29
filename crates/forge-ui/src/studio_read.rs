@@ -1743,7 +1743,10 @@ fn registered_projects(
     face: &str,
     sink: &ReadDiagSink,
 ) -> Option<Vec<ProjectSummary>> {
-    let conn = open_forge_db(forge_root, &SystemClock)
+    if !forge_db_path(forge_root).exists() {
+        return Some(Vec::new());
+    }
+    let conn = forge_compose::open_forge_db_readonly(forge_root)
         .inspect_err(|error| report_degraded(sink, face, "-", "none", &error.to_string()))
         .ok()?;
     let guard = conn

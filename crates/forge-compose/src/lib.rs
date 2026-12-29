@@ -7,6 +7,13 @@ use std::path::Path;
 use forge_db::OpenError;
 use forge_infra::ports::Clock;
 
+pub fn open_forge_db_readonly(forge_root: &Path) -> Result<forge_db::SharedConn, OpenError> {
+    let file = forge_root.join("db").join("forge").join("forge.db");
+    let conn = forge_db::open_readonly(&file)?;
+    conn.busy_timeout(std::time::Duration::from_millis(forge_db::BUSY_TIMEOUT_MS))?;
+    Ok(std::sync::Arc::new(std::sync::Mutex::new(conn)))
+}
+
 pub fn open_forge_db(
     forge_root: &Path,
     clock: &dyn Clock,
