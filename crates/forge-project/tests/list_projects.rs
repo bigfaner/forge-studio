@@ -49,6 +49,8 @@ fn register_project(
 
 fn record_open_bug(service: &BugService, project_key: &str, summary: &str) -> String {
     let input = RecordBugInput {
+        branch: None,
+        commit_hash: None,
         project_key: project_key.to_owned(),
         summary: summary.to_owned(),
         bug_desc: format!("desc of {summary}"),

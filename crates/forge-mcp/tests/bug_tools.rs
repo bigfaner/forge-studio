@@ -717,3 +717,79 @@ async fn list_bugs_rejects_negative_offset_and_out_of_vocab_status_sort() {
         "{sort}"
     );
 }
+
+// ── 登记现场证据：缺省取项目仓库 HEAD，显式入参优先 ──
+
+const HEAD_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// git 替身：身份按注入回答，`rev-parse` 按脚本回答，其余失败。
+struct GitDiscoveryRunner;
+
+impl CommandRunner for GitDiscoveryRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[&str],
+        _cwd: Option<&Path>,
+    ) -> Result<RunOutput, RunError> {
+        let stdout = match (program, args) {
+            ("git", ["config", "user.name"]) => "Walker".to_owned(),
+            ("git", ["config", "user.email"]) => "walker@example.com".to_owned(),
+            ("git", ["rev-parse", "--abbrev-ref", "HEAD"]) => "feat/discovery\n".to_owned(),
+            ("git", ["rev-parse", "HEAD"]) => format!("{HEAD_HASH}\n"),
+            _ => {
+                return Err(RunError {
+                    message: "unscripted git command".to_owned(),
+                    timed_out: false,
+                });
+            }
+        };
+        Ok(RunOutput {
+            stdout,
+            stderr: String::new(),
+            code: 0,
+        })
+    }
+}
+
+fn last_discovery(session: &TestSession) -> (Option<String>, Option<String>) {
+    let conn = forge_db::open_readonly(&db_file(&session.forge_home)).expect("只读开库失败");
+    conn.query_row(
+        "SELECT branch, commit_hash FROM project_bugs ORDER BY rowid DESC LIMIT 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .expect("branch/commit 查询失败")
+}
+
+#[tokio::test]
+async fn record_bug_captures_head_evidence_and_prefers_explicit_values() {
+    let session = fixture_session_with(Arc::new(GitDiscoveryRunner));
+    let receipt = call_tool(&session, "record_bug", record_args())
+        .await
+        .expect("缺省登记应成功");
+    assert!(receipt.starts_with("✓ Bug registered (open)"), "{receipt}");
+    assert_eq!(
+        last_discovery(&session),
+        (
+            Some("feat/discovery".to_owned()),
+            Some(HEAD_HASH.to_owned())
+        ),
+        "缺省按项目仓库 HEAD 采集分支与 commit"
+    );
+
+    let mut explicit = record_args();
+    explicit["branch"] = json!("reporter/branch");
+    explicit["commit_hash"] = json!("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC".to_lowercase());
+    call_tool(&session, "record_bug", explicit)
+        .await
+        .expect("显式证据登记应成功");
+    assert_eq!(
+        last_discovery(&session),
+        (
+            Some("reporter/branch".to_owned()),
+            Some("cccccccccccccccccccccccccccccccccccccccc".to_owned())
+        ),
+        "显式入参优先，commit 归一为小写"
+    );
+}

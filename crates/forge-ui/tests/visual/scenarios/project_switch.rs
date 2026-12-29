@@ -131,6 +131,8 @@ fn seed_projects() {
     );
     bugs.record_bug(
         &RecordBugInput {
+            branch: None,
+            commit_hash: None,
             project_key: PROJ_BETA.to_owned(),
             summary: "弹层走查开放缺陷".to_owned(),
             bug_desc: "描述".to_owned(),

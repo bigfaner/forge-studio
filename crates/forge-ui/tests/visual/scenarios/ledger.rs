@@ -77,6 +77,8 @@ fn record_rich(
 ) -> String {
     bugs.record_bug(
         &RecordBugInput {
+            branch: None,
+            commit_hash: None,
             project_key: String::new(),
             summary: summary.to_owned(),
             bug_desc: "描述".to_owned(),

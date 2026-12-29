@@ -1,10 +1,16 @@
 {
-  "$dsh_source": "dsh-forge@91a4736d plugins/project/host/tools/bug-tools.ts (dsh structure; descriptions stripped, hook transport keys session_id/cwd not in dsh schema)",
+  "$dsh_source": "dsh-forge@91a4736d plugins/project/host/tools/bug-tools.ts (dsh structure; descriptions stripped, hook transport keys session_id/cwd not in dsh schema; branch/commit_hash are Forge Studio extensions for discovery evidence)",
   "properties": {
     "actual": {
       "type": "string"
     },
+    "branch": {
+      "type": "string"
+    },
     "bug_desc": {
+      "type": "string"
+    },
+    "commit_hash": {
       "type": "string"
     },
     "error_type": {

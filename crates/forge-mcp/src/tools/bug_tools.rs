@@ -158,6 +158,14 @@ pub struct RecordBugArgs {
         description = "Predecessor bug_id of the SAME problem; omit on first occurrence (dangling reference is rejected)."
     )]
     pub recurrence_of: Option<String>,
+    #[schemars(
+        description = "Branch where the bug was found (optional); omit to let the kernel read the project repo HEAD."
+    )]
+    pub branch: Option<String>,
+    #[schemars(
+        description = "Full 40-char HEAD commit where the bug was found (optional); omit to let the kernel read it."
+    )]
+    pub commit_hash: Option<String>,
     #[serde(flatten)]
     pub transport: BugTransport,
 }
@@ -189,6 +197,8 @@ async fn handle_record_bug(ctx: &ServerCtx, args: RecordBugArgs) -> Result<Strin
         worktree_dir: address.workspace_root.to_string_lossy().into_owned(),
     };
     let input = RecordBugInput {
+        branch: trimmed(args.branch.as_deref()),
+        commit_hash: trimmed(args.commit_hash.as_deref()).map(|hash| hash.to_ascii_lowercase()),
         project_key: address.project_key,
         summary: args.summary,
         bug_desc: args.bug_desc,

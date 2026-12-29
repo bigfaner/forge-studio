@@ -283,6 +283,8 @@ pub(crate) mod write_fixtures {
             recurrence_of: None,
             source_task_id: None,
             container_slug: None,
+            branch: None,
+            commit_hash: None,
         }
     }
 

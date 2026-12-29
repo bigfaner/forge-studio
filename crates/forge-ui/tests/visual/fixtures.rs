@@ -887,6 +887,8 @@ pub(crate) fn fx_bug_types_20(env: &FixtureEnv) -> Vec<String> {
         .map(|error_type| {
             bugs.record_bug(
                 &RecordBugInput {
+                    branch: None,
+                    commit_hash: None,
                     project_key: FIX_PROJECT_KEY.to_owned(),
                     summary: format!("夹具缺陷：{error_type}"),
                     bug_desc: "夹具缺陷描述（经生产写径构造）".to_owned(),
@@ -924,6 +926,8 @@ pub(crate) fn fx_recurrence_chain(env: &FixtureEnv) -> RecurrenceChain {
         let card = bugs
             .record_bug(
                 &RecordBugInput {
+                    branch: None,
+                    commit_hash: None,
                     project_key: FIX_PROJECT_KEY.to_owned(),
                     summary: format!("夹具复发链第 {seq} 环"),
                     bug_desc: "夹具复发缺陷描述".to_owned(),
@@ -1008,6 +1012,8 @@ pub(crate) fn fx_bug_filters(bugs: &BugService) -> BugFilters {
     let record = |bugs: &BugService, error_type: &str, recurrence_of: Option<&str>| {
         bugs.record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: String::new(),
                 summary: format!("筛选夹具缺陷：{error_type}"),
                 bug_desc: "筛选夹具缺陷描述（经生产写径构造）".to_owned(),
@@ -1111,6 +1117,8 @@ pub(crate) fn fx_bug_table(bugs: &BugService) -> BugTable {
                   recurrence_of: Option<String>| {
         bugs.record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: String::new(),
                 summary,
                 bug_desc: "全表夹具缺陷描述（经生产写径构造）".to_owned(),
@@ -1477,6 +1485,8 @@ fn record_multigoal_bug(env: &FixtureEnv) -> String {
     env.bugs()
         .record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: FIX_PROJECT_KEY.to_owned(),
                 summary: "夹具缺陷：挂接多目标规格".to_owned(),
                 bug_desc: "夹具带 container_slug 的缺陷描述（经生产写径构造）".to_owned(),

@@ -2192,6 +2192,8 @@ fn build_bug_fixture() -> (&'static str, &'static str) {
     let root = bugs
         .record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: PROJECT_KEY.to_owned(),
                 summary: "走查缺陷根因：Bug 卡行缺席".to_owned(),
                 bug_desc: "Bug 卡未渲染".to_owned(),
@@ -2213,6 +2215,8 @@ fn build_bug_fixture() -> (&'static str, &'static str) {
     let recur = bugs
         .record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: PROJECT_KEY.to_owned(),
                 summary: "走查缺陷复发：弹窗入口未接".to_owned(),
                 bug_desc: "行点击无弹窗".to_owned(),

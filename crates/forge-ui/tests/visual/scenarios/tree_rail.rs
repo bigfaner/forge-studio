@@ -220,6 +220,8 @@ fn build_fixture() {
     let bugs = BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(WallClock));
     bugs.record_bug(
         &RecordBugInput {
+            branch: None,
+            commit_hash: None,
             project_key: PROJECT_KEY.to_owned(),
             summary: "左树走查开放缺陷".to_owned(),
             bug_desc: "描述".to_owned(),

@@ -54,6 +54,9 @@ pub struct RecordBugInput {
     pub recurrence_of: Option<String>,
     pub source_task_id: Option<String>,
     pub container_slug: Option<String>,
+    /// 登记现场：给了就用调用方的；缺省由内核在 forge 根所在仓库取 HEAD。
+    pub branch: Option<String>,
+    pub commit_hash: Option<String>,
 }
 
 /// 首次为尚未在 Studio 登记的目录记账时，同一事务内写入 `project_projects` 行所需的三项。
@@ -307,8 +310,26 @@ impl BugService {
         session: &SessionContext,
     ) -> Result<RecordBugResult, ProjectError> {
         validate_record_input(input)?;
+        if let Some(hash) = input
+            .commit_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
+            crate::git::validate_commit_hash(hash)?;
+        }
         let recurrence_of = normalized_recurrence_ref(input.recurrence_of.as_deref())?;
         let reporter = self.resolve_reporter(session);
+        // 登记现场按报告项目所在仓库取：首次登记时项目根来自 registration，否则退回 forge 根。
+        let project_git_cwd = registration
+            .map(|registration| Path::new(registration.forge_dir.as_str()))
+            .or(self.git_cwd.as_deref());
+        let discovery = crate::git::resolve_discovery_evidence(
+            self.runner.as_ref(),
+            project_git_cwd,
+            input.branch.as_deref(),
+            input.commit_hash.as_deref(),
+        );
         let mut conn = self.lock_conn()?;
         let now = self.now();
         let bug_id = Uuid::new_v4().to_string();
@@ -318,6 +339,7 @@ impl BugService {
             reporter: &reporter,
             session_id: session.session_id.as_deref(),
             now: &now,
+            discovery: &discovery,
         };
         let outcome = record_in_tx(&mut conn, &bug_id, input, registration, &audit);
         match outcome {
@@ -614,6 +636,7 @@ struct RecordAudit<'a> {
     reporter: &'a str,
     session_id: Option<&'a str>,
     now: &'a str,
+    discovery: &'a crate::git::DiscoveryEvidence,
 }
 
 fn record_in_tx(
@@ -639,7 +662,9 @@ fn record_in_open_transaction(
         reporter,
         session_id,
         now,
+        ..
     } = *audit;
+    let discovery = audit.discovery;
     if !crate::repos::project_exists(conn, &input.project_key)? {
         match registration {
             Some(registration) => {
@@ -674,9 +699,9 @@ fn record_in_open_transaction(
             suspected: normalized_optional(input.suspected.as_deref()),
             error_type: normalized_optional(input.error_type.as_deref()),
             bug_status: BugStatus::Open,
-            commit_hash: None,
+            commit_hash: discovery.commit_hash.clone(),
             worktree: None,
-            branch: None,
+            branch: discovery.branch.clone(),
             unresolved_reason: None,
             fix_approach: None,
             close_kind: None,

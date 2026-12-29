@@ -241,3 +241,73 @@ fn reporter_resolution_falls_back_to_email_then_unknown_with_trace() {
 
     assert_eq!(card.row.reporter, "solo@example.com");
 }
+
+#[cfg(test)]
+const HEAD_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn record_bug_captures_discovery_branch_and_head_from_git() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut runner = ScriptedRunner::default();
+    runner.ok("rev-parse --abbrev-ref HEAD", "feature/x\n");
+    runner.ok("rev-parse HEAD", &format!("{HEAD_HASH}\n"));
+    let (service, _) = open_with(dir.path(), runner);
+    let card = service
+        .record_bug(
+            &fx_record_input("discovery from git", None),
+            &fx_session("fx", "fx"),
+        )
+        .expect("record")
+        .card;
+    assert_eq!(card.row.branch.as_deref(), Some("feature/x"));
+    assert_eq!(card.row.commit_hash.as_deref(), Some(HEAD_HASH));
+}
+
+#[test]
+fn record_bug_prefers_caller_evidence_and_rejects_malformed_hash() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut runner = ScriptedRunner::default();
+    runner.ok("rev-parse --abbrev-ref HEAD", "main\n");
+    runner.ok("rev-parse HEAD", &format!("{HEAD_HASH}\n"));
+    let (service, _) = open_with(dir.path(), runner);
+    let mut input = fx_record_input("explicit evidence", None);
+    input.branch = Some("reporter/branch".to_owned());
+    input.commit_hash = Some(HIT_HASH.to_owned());
+    let card = service
+        .record_bug(&input, &fx_session("fx", "fx"))
+        .expect("record")
+        .card;
+    assert_eq!(card.row.branch.as_deref(), Some("reporter/branch"));
+    assert_eq!(card.row.commit_hash.as_deref(), Some(HIT_HASH));
+
+    input.summary = "malformed hash".to_owned();
+    input.commit_hash = Some("abc".to_owned());
+    let error = service
+        .record_bug(&input, &fx_session("fx", "fx"))
+        .expect_err("malformed hash must be rejected");
+    assert!(
+        matches!(
+            error,
+            forge_project::errors::ProjectError::CommitHashInvalid(_)
+        ),
+        "expect CommitHashInvalid, got {error:?}"
+    );
+}
+
+#[test]
+fn record_bug_outside_git_leaves_evidence_empty() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut runner = ScriptedRunner::default();
+    runner.fail("rev-parse --abbrev-ref HEAD");
+    runner.fail("rev-parse HEAD");
+    let (service, _) = open_with(dir.path(), runner);
+    let card = service
+        .record_bug(
+            &fx_record_input("outside git", None),
+            &fx_session("fx", "fx"),
+        )
+        .expect("record")
+        .card;
+    assert_eq!(card.row.branch, None);
+    assert_eq!(card.row.commit_hash, None);
+}

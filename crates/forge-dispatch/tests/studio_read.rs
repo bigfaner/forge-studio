@@ -2084,6 +2084,8 @@ fn fx_session() -> forge_project::service::SessionContext {
 
 fn fx_record_input(summary: &str, error_type: Option<&str>) -> forge_project::RecordBugInput {
     forge_project::RecordBugInput {
+        branch: None,
+        commit_hash: None,
         project_key: KEY.to_owned(),
         summary: summary.to_owned(),
         bug_desc: format!("desc of {summary}"),

@@ -1992,6 +1992,8 @@ mod tests {
             BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(TestClock));
         bugs.record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: "proj-b".to_owned(),
                 summary: "开放缺陷".to_owned(),
                 bug_desc: "描述".to_owned(),
@@ -2105,6 +2107,8 @@ mod tests {
             BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(TestClock));
         bugs.record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: "proj-b".to_owned(),
                 summary: "开放缺陷".to_owned(),
                 bug_desc: "描述".to_owned(),
@@ -2320,6 +2324,8 @@ mod tests {
         let res = service
             .record_bug(
                 &RecordBugInput {
+                    branch: None,
+                    commit_hash: None,
                     project_key: project_key.to_owned(),
                     summary: "短哈希测试".to_owned(),
                     bug_desc: "desc".to_owned(),

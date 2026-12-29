@@ -208,6 +208,8 @@ fn seed_fixture(home: &Path) {
     let record = |summary: &str| {
         bugs.record_bug(
             &RecordBugInput {
+                branch: None,
+                commit_hash: None,
                 project_key: PROJECT_KEY.to_owned(),
                 summary: summary.to_owned(),
                 bug_desc: "描述".to_owned(),

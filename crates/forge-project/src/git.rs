@@ -27,6 +27,46 @@ pub struct FixEvidence {
     pub branch: Option<String>,
 }
 
+/// 登记现场：发现 bug 时所在分支与 HEAD commit；非 git 仓库或零提交时两者皆空。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiscoveryEvidence {
+    pub branch: Option<String>,
+    pub commit_hash: Option<String>,
+}
+
+/// 调用方给了分支 / commit 就用调用方的，缺省在 `cwd` 取
+/// `git rev-parse --abbrev-ref HEAD` / `git rev-parse HEAD`；任一失败只留空，不阻断登记。
+#[must_use]
+pub fn resolve_discovery_evidence(
+    runner: &dyn CommandRunner,
+    cwd: Option<&Path>,
+    branch: Option<&str>,
+    commit_hash: Option<&str>,
+) -> DiscoveryEvidence {
+    let branch = branch
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            run_git(runner, cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .map(|out| out.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        });
+    let commit_hash = commit_hash
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .or_else(|| {
+            run_git(runner, cwd, &["rev-parse", "HEAD"])
+                .map(|out| out.trim().to_ascii_lowercase())
+                .filter(|value| is_full_commit_hash(value))
+        });
+    DiscoveryEvidence {
+        branch,
+        commit_hash,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreePorcelainEntry {
     pub path: String,

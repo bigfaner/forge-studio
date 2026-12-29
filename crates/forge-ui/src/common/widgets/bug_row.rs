@@ -296,12 +296,9 @@ fn meta_line(
         );
 
     if let Some(branch) = branch.map(str::trim).filter(|b| !b.is_empty()) {
-        line = line.child(meta_sep()).child(
-            div()
-                .flex_shrink_0()
-                .font_family(theme.mono_font_family.clone())
-                .child(branch.to_owned()),
-        );
+        line = line
+            .child(meta_sep())
+            .child(pill(cx, PillVariant::Gray, format!("⑂ {branch}")));
     }
 
     if let Some(hash) = commit_hash.map(str::trim).filter(|h| !h.is_empty()) {
@@ -530,6 +527,11 @@ mod tests {
                 .try_find(ElementId::from("test-bug-commit"))
                 .expect("commit pill should exist");
             assert!(commit_pill.bounds().size.width > px(0.));
+
+            let branch_chip = window
+                .try_find(ElementId::from("tag-⑂ feat/bug-row"))
+                .expect("branch chip with ⑂ should exist");
+            assert!(branch_chip.bounds().size.width > px(0.));
 
             let error_type = window
                 .try_find(ElementId::from("test-bug-type"))

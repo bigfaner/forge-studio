@@ -357,6 +357,8 @@ fn build_bugs(env: &FixtureEnv, factor: usize) -> Duration {
         for error_type in FIX_ERROR_TYPES {
             bugs.record_bug(
                 &RecordBugInput {
+                    branch: None,
+                    commit_hash: None,
                     project_key: FIX_PROJECT_KEY.to_owned(),
                     summary: format!("scale 缺陷 r{round}：{error_type}"),
                     bug_desc: "scale 缺陷描述（经生产写径构造）".to_owned(),
@@ -380,6 +382,8 @@ fn build_bugs(env: &FixtureEnv, factor: usize) -> Duration {
             let card = bugs
                 .record_bug(
                     &RecordBugInput {
+                        branch: None,
+                        commit_hash: None,
                         project_key: FIX_PROJECT_KEY.to_owned(),
                         summary: format!("scale 复发链 {chain_seq} 第 {link} 环"),
                         bug_desc: "scale 复发缺陷描述".to_owned(),
