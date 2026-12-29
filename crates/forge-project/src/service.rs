@@ -975,7 +975,7 @@ fn resolve_in_open_transaction(
             status: terminal_status(input.outcome),
             commit_hash,
             worktree: evidence.worktree.as_deref(),
-            branch: evidence.branch.as_deref(),
+            branch: evidence.branch.as_deref().or(current.branch.as_deref()),
             unresolved_reason,
             fix_approach,
             close_kind: input.close_kind,

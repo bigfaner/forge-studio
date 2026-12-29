@@ -311,3 +311,27 @@ fn record_bug_outside_git_leaves_evidence_empty() {
     assert_eq!(card.row.branch, None);
     assert_eq!(card.row.commit_hash, None);
 }
+
+#[test]
+fn resolve_without_git_evidence_keeps_registered_branch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut runner = ScriptedRunner::default();
+    runner.fail("worktree list --porcelain");
+    runner.fail("branch --contains bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let (service, _) = open_with(dir.path(), runner);
+    let mut input = fx_record_input("keep branch", None);
+    input.branch = Some("reporter/branch".to_owned());
+    let bug_id = service
+        .record_bug(&input, &fx_session("fx", "fx"))
+        .expect("record")
+        .card
+        .row
+        .id;
+
+    let card = service
+        .resolve_bug(&resolve_fixed(&bug_id, MISS_HASH), &fx_session("fx", "fx"))
+        .expect("fixed 行照落");
+
+    assert_eq!(card.row.branch.as_deref(), Some("reporter/branch"));
+    assert_eq!(card.row.commit_hash.as_deref(), Some(MISS_HASH));
+}

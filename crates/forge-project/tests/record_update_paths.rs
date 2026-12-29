@@ -114,12 +114,12 @@ fn record_resolves_reporter_from_real_runner_shape() {
             _cwd: Option<&std::path::Path>,
         ) -> Result<RunOutput, RunError> {
             assert_eq!(program, "git");
-            let value = if args == ["config", "user.name"] {
-                "carol"
-            } else if args == ["config", "user.email"] {
-                "carol@example.com"
-            } else {
-                panic!("unexpected git args: {args:?}");
+            let value = match args {
+                ["config", "user.name"] => "carol",
+                ["config", "user.email"] => "carol@example.com",
+                ["rev-parse", "--abbrev-ref", "HEAD"] => "main",
+                ["rev-parse", "HEAD"] => "0123456789abcdef0123456789abcdef01234567",
+                _ => panic!("unexpected git args: {args:?}"),
             };
             Ok(RunOutput {
                 stdout: format!("{value}\n"),
@@ -140,6 +140,11 @@ fn record_resolves_reporter_from_real_runner_shape() {
         .record_bug(&input("git identity"), &SessionContext::default())
         .expect("record");
     assert_eq!(card.card.row.reporter, "carol <carol@example.com>");
+    assert_eq!(card.card.row.branch.as_deref(), Some("main"));
+    assert_eq!(
+        card.card.row.commit_hash.as_deref(),
+        Some("0123456789abcdef0123456789abcdef01234567")
+    );
 }
 
 #[test]
