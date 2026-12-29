@@ -1838,7 +1838,7 @@ impl OverviewPage {
                     slug: slug.clone(),
                     note: note.to_owned(),
                 };
-                let _ = page.update_in(cx, |page, _, cx| {
+                let _ = page.update(cx, |page, cx| {
                     page.run_decision_write(job, cx);
                 });
             }),
@@ -1906,7 +1906,7 @@ impl OverviewPage {
                     to,
                     note: note.to_owned(),
                 };
-                let _ = page.update_in(cx, |page, _, cx| {
+                let _ = page.update(cx, |page, cx| {
                     page.run_decision_write(job, cx);
                 });
             }),
@@ -3805,11 +3805,15 @@ mod tests {
 
         fn transition_spec(
             &self,
-            _: &str,
-            _: &str,
-            _: SpecStatus,
+            project_key: &str,
+            slug: &str,
+            to: SpecStatus,
             _: &str,
         ) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("transition_spec {project_key}:{slug}->{to:?}"));
             Ok(())
         }
 
@@ -4217,6 +4221,51 @@ mod tests {
         assert_eq!(
             delegate.item(IndexPath::default().row(1)),
             Some(&WorktreeOptionItem::custom("agy".to_owned()))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn spec_transition_dialog_confirm_executes_write_inside_window_click(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let decisions = Arc::new(Mutex::new(Vec::new()));
+        let write: SharedDecisionWrite = Arc::new(FakeDecisionWrite {
+            fail_accept: false,
+            calls: Arc::clone(&calls),
+            decisions: Arc::clone(&decisions),
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page =
+                cx.new(|cx| test_overview_page(write, Arc::new(MutableDecisions(decisions)), cx));
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let page = entity.expect("页面实体应在开窗时构造");
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| {
+                page.open_spec_transition_dialog("spec-a", SpecStatus::InProgress, window, cx);
+            });
+            window.render_frame(cx);
+            window.click(ElementId::from("tr-edge-0"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("tr-confirm"), cx);
+            window.render_frame(cx);
+        })
+        .expect("弹窗流转点击");
+        cx.run_until_parked();
+        assert_eq!(
+            *calls.lock().expect("calls 锁"),
+            vec!["transition_spec proj:spec-a->AwaitingAcceptance".to_owned()],
+            "弹窗内点击确认切换必须经 page.update 触发后台写径，不得因 update_in 重入窗口而静默丢弃"
         );
     }
 }
