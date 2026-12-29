@@ -120,7 +120,9 @@ pub(super) fn format_spec_copy_text(
         if row.is_dir || row.rel == Path::new("spec.md") {
             continue;
         }
-        other_files.push(base.join(&row.rel));
+        other_files.push(row.rel.components().fold(base.clone(), |path, component| {
+            path.join(component.as_os_str())
+        }));
     }
     let mut out = String::new();
     let _ = writeln!(out, "# Spec: {}\n", head.title.trim());
@@ -235,9 +237,16 @@ mod tests {
             },
         ];
         let text = format_spec_copy_text(&head, &rows);
+        let base = PathBuf::from(".forge").join("specs").join("studio-v5");
+        let spec_md = base.join("spec.md");
+        let design_md = base.join("design").join("ui-design.md");
         assert_eq!(
             text,
-            "# Spec: Forge Studio v5\n\n- Slug: `studio-v5`\n- Spec 文档: `.forge/specs/studio-v5/spec.md`\n- 相关文件:\n  - `.forge/specs/studio-v5/design/ui-design.md`"
+            format!(
+                "# Spec: Forge Studio v5\n\n- Slug: `studio-v5`\n- Spec 文档: `{}`\n- 相关文件:\n  - `{}`",
+                spec_md.display(),
+                design_md.display()
+            )
         );
     }
 }
