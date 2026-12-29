@@ -20,6 +20,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::radio::Radio;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
@@ -1077,49 +1078,11 @@ fn render_detail_popover(row_ix: usize, row: &IntegrationRow, cx: &App) -> AnyEl
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
-    let scope_line = |label: &str, cell: &ScopeCell| {
-        let status = match &cell.state {
-            CellState::Status(status) => widgets::status_word(catalog::entry_status(*status)),
-            CellState::Registry => "注册表（需手工核对）",
-            CellState::External => "已安装（外部）",
-            CellState::Disabled => "已禁用",
-            CellState::NoProject => "未选项目",
-            CellState::Absent => "无",
-            CellState::Unsupported => "不支持",
-        };
-        let path_text = cell
-            .rel_path
-            .clone()
-            .filter(|p| !p.is_empty())
-            .or_else(|| cell.path.as_ref().map(|path| path.display().to_string()))
-            .unwrap_or_else(|| "—".to_owned());
-        v_flex()
-            .gap(px(2.))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label.to_owned()),
-                    )
-                    .child(div().text_size(px(11.5)).text_color(muted).child(status)),
-            )
-            .child(
-                div()
-                    .font_family(mono.clone())
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child(path_text),
-            )
-    };
+    let is_code_body = matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp);
     let mut box_el = v_flex()
         .id(SharedString::from(format!("detail-pop-{row_ix}-content")))
         .test_support()
-        .w(px(380.))
+        .w(px(420.))
         .gap(px(8.))
         .p(px(2.))
         .child(
@@ -1138,20 +1101,60 @@ fn render_detail_popover(row_ix: usize, row: &IntegrationRow, cx: &App) -> AnyEl
                     row.origin.label()
                 ))),
         );
-    if !row.summary.is_empty() {
+    let body_text = row.summary.trim();
+    if is_code_body {
+        if !body_text.is_empty() {
+            box_el = box_el.child(
+                div()
+                    .w_full()
+                    .max_h(px(240.))
+                    .overflow_y_scrollbar()
+                    .p(px(8.))
+                    .rounded(theme.radius)
+                    .bg(theme.secondary)
+                    .font_family(mono)
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .child(body_text.to_owned()),
+            );
+        }
+    } else {
+        let desc = if body_text.is_empty() {
+            "暂无描述".to_owned()
+        } else {
+            body_text.to_owned()
+        };
         box_el = box_el.child(
             div()
-                .p(px(8.))
-                .rounded(theme.radius)
-                .bg(theme.secondary)
-                .font_family(mono.clone())
-                .text_size(px(11.5))
-                .child(row.summary.clone()),
+                .w_full()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(theme.secondary_foreground)
+                .child(desc),
         );
     }
-    box_el
-        .child(scope_line("用户级", &row.user))
-        .child(scope_line("项目级", &row.project))
+    box_el.into_any_element()
+}
+
+fn wrap_entry_popover(
+    row_ix: usize,
+    row: IntegrationRow,
+    trigger_body: impl IntoElement,
+) -> AnyElement {
+    let trigger_btn = Button::new(SharedString::from(format!(
+        "integration-row-{row_ix}-entry-btn"
+    )))
+    .ghost()
+    .w_full()
+    .min_w_0()
+    .h_auto()
+    .p_0()
+    .child(trigger_body);
+    Popover::new(SharedString::from(format!("detail-pop-{row_ix}")))
+        .anchor(Anchor::BottomLeft)
+        .offset(px(6.))
+        .trigger(trigger_btn)
+        .content(move |_: &mut PopoverState, _, cx| render_detail_popover(row_ix, &row, cx))
         .into_any_element()
 }
 
@@ -1197,12 +1200,15 @@ impl IntegrationDelegate {
             (Some(_), Some(at)) => meta[..at].to_owned(),
             _ => meta.clone(),
         };
-        v_flex()
+        let row_owned = row.clone();
+        let entry_trigger = v_flex()
             .id(SharedString::from(format!(
                 "integration-row-{row_ix}-entry"
             )))
             .test_support()
             .test_text(format!("{}|{}", row.name, meta))
+            .w_full()
+            .cursor_pointer()
             .gap(px(2.))
             .min_w_0()
             .child(
@@ -1240,8 +1246,8 @@ impl IntegrationDelegate {
                     .when_some(full_summary.filter(|_| !is_placeholder), |el, tip| {
                         el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     }),
-            )
-            .into_any_element()
+            );
+        wrap_entry_popover(row_ix, row_owned, entry_trigger)
     }
 
     fn render_shortcut(&self, row_ix: usize, row: &IntegrationRow) -> AnyElement {
@@ -1264,26 +1270,6 @@ impl IntegrationDelegate {
                         }),
                 )
             })
-            .when(
-                matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp),
-                |cell| {
-                    let row_owned = row.clone();
-                    cell.child(
-                        Popover::new(SharedString::from(format!("detail-pop-{row_ix}")))
-                            .anchor(Anchor::TopRight)
-                            .offset(px(6.))
-                            .trigger(
-                                Button::new(SharedString::from(format!("detail-{row_ix}")))
-                                    .outline()
-                                    .small()
-                                    .label("详情"),
-                            )
-                            .content(move |_: &mut PopoverState, _, cx| {
-                                render_detail_popover(row_ix, &row_owned, cx)
-                            }),
-                    )
-                },
-            )
             .when(row.can_adopt(), |cell| {
                 let page = self.page.clone();
                 let row_for_adopt = row.clone();
