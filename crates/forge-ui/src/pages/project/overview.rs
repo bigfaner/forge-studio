@@ -37,7 +37,7 @@ use gpui_kit::{
 use forge_dispatch::studio_read::{AttemptRow, SpecCard, WorkerCard};
 use forge_dispatch::timeline::TimelineFilter;
 use forge_infra::worktree::{
-    CompletionInputs, CompletionRole, WorktreeDeps, collect_candidates, probe_completion_inputs,
+    CompletionRole, WorktreeDeps, collect_candidates, probe_completion_inputs,
 };
 
 use crate::Studio;
@@ -684,6 +684,7 @@ pub struct OverviewPage {
     bug_pending_open: bool,
     commit_open_request: Option<String>,
     commit_host: CommitDialogHost,
+    create_wt_dialog_open: Rc<Cell<bool>>,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
@@ -752,26 +753,21 @@ impl OverviewPage {
         self.commit_open_request.as_deref()
     }
 
-    /// 提交 pill 点击：上抛「打开提交详情」请求并开提交详情弹窗。
     pub fn request_commit_detail(
         &mut self,
         commit_hash: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.commit_open_request = Some(commit_hash.to_owned());
+        let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        let hash = commit_hash.to_owned();
-        let task =
-            cx.background_spawn(async move { crate::studio_read::commit_read_deps(&project_key) });
-        cx.spawn(async move |page, cx| {
-            let deps = task.await;
-            let _ = page.update_in(cx, |page, window, cx| {
-                page.commit_host.consume(&hash, deps, window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        self.commit_host.open_with_loader(
+            commit_hash,
+            move || crate::studio_read::commit_read_deps_with_reader(&reader, &project_key),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -1107,14 +1103,22 @@ impl OverviewPage {
         .detach();
     }
 
-    /// 新建 Worktree：先在后台探测候选（规格 slug / 本地与 origin 分支），再开表单；
-    /// 非 git 仓库时候选为空，名称字段仍可自由输入。
-    pub fn open_create_worktree_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_create_worktree_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.create_wt_dialog_open.get() {
+            return;
+        }
         let Some(project_root) = self.config.as_ref().map(|cfg| cfg.project_root.clone()) else {
             return;
         };
-        let page = cx.entity().downgrade();
-        let probe_root = project_root.clone();
+        self.create_wt_dialog_open.set(true);
+        let (name_state, from_state) = Self::show_create_worktree_dialog(
+            &project_root,
+            &self.create_wt_dialog_open,
+            window,
+            cx,
+        );
+        let window_handle = window.window_handle();
+        let probe_root = project_root;
         cx.spawn(async move |_, cx| {
             let inputs = cx
                 .background_spawn(async move {
@@ -1127,8 +1131,25 @@ impl OverviewPage {
                     )
                 })
                 .await;
-            let _ = page.update_in(cx, |_, window, cx| {
-                Self::show_create_worktree_dialog(&project_root, inputs.as_ref(), window, cx);
+            let Some(inputs) = inputs else {
+                return;
+            };
+            let name_candidates = collect_candidates(&inputs, CompletionRole::CreateName);
+            let branch_candidates = collect_candidates(&inputs, CompletionRole::BranchRef);
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                name_state.update(cx, |state, cx| {
+                    let query = state.query(cx);
+                    let mut delegate = WorktreeNameDelegate::new(&name_candidates);
+                    delegate.apply_filter(&query);
+                    state.set_items(delegate, window, cx);
+                });
+                from_state.update(cx, |state, cx| {
+                    state.set_items(
+                        SearchableVec::new(worktree_option_items(&branch_candidates)),
+                        window,
+                        cx,
+                    );
+                });
             });
         })
         .detach();
@@ -1136,46 +1157,36 @@ impl OverviewPage {
 
     fn show_create_worktree_dialog(
         project_root: &Path,
-        inputs: Option<&CompletionInputs>,
+        open_flag: &Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) -> (
+        Entity<ComboboxState<WorktreeNameDelegate>>,
+        Entity<SelectState<SearchableVec<WorktreeOptionItem>>>,
     ) {
-        let candidates = |role| {
-            inputs
-                .as_ref()
-                .map_or_else(Vec::new, |inputs| collect_candidates(inputs, role))
-        };
         let name_state = cx.new(|cx| {
-            ComboboxState::new(
-                WorktreeNameDelegate::new(&candidates(CompletionRole::CreateName)),
-                Vec::new(),
-                window,
-                cx,
-            )
-            .searchable(true)
+            ComboboxState::new(WorktreeNameDelegate::new(&[]), Vec::new(), window, cx)
+                .searchable(true)
         });
         let from_state = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(worktree_option_items(&candidates(
-                    CompletionRole::BranchRef,
-                ))),
-                None,
-                window,
-                cx,
-            )
-            .searchable(true)
+            SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
         });
+        let name_out = name_state.clone();
+        let from_out = from_state.clone();
         let page = cx.entity().downgrade();
         let root_for_ok = project_root.to_path_buf();
+        let flag = Rc::clone(open_flag);
         window.open_dialog(cx, move |dialog, _, cx| {
             let name_for_ok = name_state.clone();
             let from_for_ok = from_state.clone();
             let page_for_ok = page.clone();
             let root_for_ok = root_for_ok.clone();
+            let flag = Rc::clone(&flag);
             let name_combobox = Self::worktree_name_combobox(&name_state);
             dialog
                 .title("新建 Worktree")
                 .w(px(440.))
+                .on_close(move |_, _, _| flag.set(false))
                 .child(
                     v_flex()
                         .gap_3()
@@ -1232,6 +1243,7 @@ impl OverviewPage {
                     },
                 ))
         });
+        (name_out, from_out)
     }
     fn worktree_name_combobox(
         name_state: &Entity<ComboboxState<WorktreeNameDelegate>>,
@@ -3487,6 +3499,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             bug_pending_open: false,
             commit_open_request: None,
             commit_host: CommitDialogHost::default(),
+            create_wt_dialog_open: Rc::new(Cell::new(false)),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -3895,6 +3908,7 @@ mod tests {
             bug_pending_open: false,
             commit_open_request: None,
             commit_host: CommitDialogHost::default(),
+            create_wt_dialog_open: Rc::new(Cell::new(false)),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),

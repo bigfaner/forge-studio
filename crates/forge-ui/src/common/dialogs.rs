@@ -2372,7 +2372,7 @@ pub struct CommitDetailDialogState {
     current_hash: String,
     generation: u64,
     phase: CommitPhase,
-    deps: CommitReadDeps,
+    deps: Option<CommitReadDeps>,
     read_requests: usize,
     diff: Option<Entity<DiffState>>,
 }
@@ -2389,7 +2389,6 @@ impl std::fmt::Debug for CommitDetailDialogState {
 }
 
 impl CommitDetailDialogState {
-    /// 打开（首次点击 pill）：置 Loading 并发后台读。
     pub fn open(hash: &str, deps: CommitReadDeps, cx: &mut App) -> Entity<Self> {
         let normalized = hash.trim().to_ascii_lowercase();
         cx.new(|cx| {
@@ -2397,17 +2396,69 @@ impl CommitDetailDialogState {
                 current_hash: normalized,
                 generation: 0,
                 phase: CommitPhase::Loading,
-                deps: CommitReadDeps {
+                deps: Some(CommitReadDeps {
                     runner: deps.runner,
                     project_root: deps.project_root,
                     ledger_worktree: deps.ledger_worktree,
-                },
+                }),
                 read_requests: 0,
                 diff: None,
             };
             state.spawn_read(cx);
             state
         })
+    }
+
+    pub fn open_deferred(
+        hash: &str,
+        deps_loader: impl FnOnce() -> CommitReadDeps + Send + 'static,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let normalized = hash.trim().to_ascii_lowercase();
+        cx.new(|cx| {
+            let state = Self {
+                current_hash: normalized.clone(),
+                generation: 0,
+                phase: CommitPhase::Loading,
+                deps: None,
+                read_requests: 1,
+                diff: None,
+            };
+            let entity = cx.entity().downgrade();
+            cx.spawn(async move |_, cx| {
+                let (deps, outcome) = cx
+                    .background_spawn(async move {
+                        let deps = deps_loader();
+                        let outcome = read_commit(
+                            deps.runner.as_ref(),
+                            &deps.project_root,
+                            deps.ledger_worktree.as_deref(),
+                            &normalized,
+                        );
+                        (deps, outcome)
+                    })
+                    .await;
+                let _ = entity.update(cx, |state: &mut Self, cx| {
+                    state.finish_deferred(deps, outcome, cx);
+                });
+            })
+            .detach();
+            state
+        })
+    }
+
+    fn finish_deferred(
+        &mut self,
+        deps: CommitReadDeps,
+        outcome: Result<CommitDetail, CommitReadError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.deps = Some(deps);
+        if self.generation == 0 {
+            self.apply_read(0, outcome, cx);
+        } else {
+            self.spawn_read(cx);
+        }
     }
 
     #[must_use]
@@ -2452,11 +2503,14 @@ impl CommitDetailDialogState {
     }
 
     fn spawn_read(&mut self, cx: &mut Context<Self>) {
+        let Some(deps) = self.deps.as_ref() else {
+            return;
+        };
         self.read_requests += 1;
         let generation = self.generation;
-        let runner = Arc::clone(&self.deps.runner);
-        let root = self.deps.project_root.clone();
-        let worktree = self.deps.ledger_worktree.clone();
+        let runner = Arc::clone(&deps.runner);
+        let root = deps.project_root.clone();
+        let worktree = deps.ledger_worktree.clone();
         let hash = self.current_hash.clone();
         let state = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
@@ -2512,6 +2566,34 @@ impl CommitDialogHost {
     #[must_use]
     pub fn state(&self) -> Option<Entity<CommitDetailDialogState>> {
         self.state.clone()
+    }
+
+    pub fn open_with_loader(
+        &mut self,
+        hash: &str,
+        deps_loader: impl FnOnce() -> CommitReadDeps + Send + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let normalized = hash.trim().to_ascii_lowercase();
+        match self.state.clone() {
+            Some(state) if state.read(cx).current_hash() == normalized => {}
+            Some(state) => state.update(cx, |state, cx| state.request(&normalized, cx)),
+            None => {
+                let opened = CommitDetailDialogState::open_deferred(&normalized, deps_loader, cx);
+                open_commit_dialog(&opened, &self.dialog_open, window, cx);
+                self.state = Some(opened);
+                return;
+            }
+        }
+        if let Some(state) = self.state.as_ref()
+            && (!self.dialog_open.get() || !window.has_active_dialog(cx))
+        {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            open_commit_dialog(state, &self.dialog_open, window, cx);
+        }
     }
 
     /// 消费请求：同哈希已装载且提交弹窗仍在开 → 忽略；异哈希 → 同实体换请求

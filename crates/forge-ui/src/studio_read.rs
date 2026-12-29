@@ -863,6 +863,28 @@ pub fn list_project_worktrees_in(
 }
 
 #[must_use]
+pub fn commit_read_deps_with_reader(reader: &SharedReader, project_key: &str) -> CommitReadDeps {
+    let Some(paths) = reader
+        .project_paths(&ProjectInput {
+            project_key: project_key.to_owned(),
+        })
+        .ok()
+        .flatten()
+    else {
+        return CommitReadDeps {
+            runner: Arc::new(SystemRunner),
+            project_root: PathBuf::new(),
+            ledger_worktree: None,
+        };
+    };
+    CommitReadDeps {
+        runner: Arc::new(SystemRunner),
+        project_root: doc_root_of(Path::new(&paths.forge_dir)),
+        ledger_worktree: (!paths.worktree_dir.is_empty()).then_some(paths.worktree_dir),
+    }
+}
+
+#[must_use]
 pub fn commit_read_deps(project_key: &str) -> CommitReadDeps {
     commit_read_deps_in(&crate::catalog::forge_home(), project_key)
 }

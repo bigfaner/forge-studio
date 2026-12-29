@@ -496,22 +496,18 @@ impl LedgerPage {
     pub fn request_commit_detail(
         &mut self,
         commit_hash: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.commit_open_request = Some(commit_hash.to_owned());
+        let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        let hash = commit_hash.to_owned();
-        let task =
-            cx.background_spawn(async move { crate::studio_read::commit_read_deps(&project_key) });
-        cx.spawn(async move |page, cx| {
-            let deps = task.await;
-            let _ = page.update_in(cx, |page, window, cx| {
-                page.commit_host.consume(&hash, deps, window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        self.commit_host.open_with_loader(
+            commit_hash,
+            move || crate::studio_read::commit_read_deps_with_reader(&reader, &project_key),
+            window,
+            cx,
+        );
         cx.notify();
     }
 

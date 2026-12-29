@@ -29,9 +29,7 @@ use crate::pages::project::milestone_data::{MilestoneBundle, module_ac_node, spe
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::{
-    SharedReader, StudioDecisionFaces, StudioReaderHandle, commit_read_deps, decision_faces,
-};
+use crate::studio_read::{SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces};
 use crate::theme::{DIM_NODE_OPACITY, border_strong};
 use forge_dispatch::studio_read::{
     AcNode, BugCard, GetBugResponse, MilestoneModuleAc, SpecProgress,
@@ -1094,20 +1092,17 @@ impl MilestonePage {
     fn request_commit_detail(
         &mut self,
         commit_hash: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        let hash = commit_hash.to_owned();
-        let task = cx.background_spawn(async move { commit_read_deps(&project_key) });
-        cx.spawn(async move |page, cx| {
-            let deps = task.await;
-            let _ = page.update_in(cx, |page, window, cx| {
-                page.commit_host.consume(&hash, deps, window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        self.commit_host.open_with_loader(
+            commit_hash,
+            move || crate::studio_read::commit_read_deps_with_reader(&reader, &project_key),
+            window,
+            cx,
+        );
         cx.notify();
     }
 
