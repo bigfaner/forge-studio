@@ -52,6 +52,14 @@
 - 排序在 SQL 侧表达并禁 UUID 字典序 tiebreak（规则 `read-sql-no-uuid-id-tiebreak`）。
 - 跨函数边界的「取全表再筛」AST 判不准，不落 lint，靠评审与本条。
 
+<a id="read-perf"></a>
+## 读面性能与并发边界
+
+- **纯读走只读连接，禁走读写建库入口**：纯查询路径一律走 `open_forge_db_readonly` 或 `SqliteStudioReader` 只读连接池，禁止调 `open_forge_db`——后者会执行 `PRAGMA journal_mode = WAL`、建表与全量迁移摘要校验，与活进程争用 SQLite 写锁；UI 线程禁止同步开库。
+- **批量读取禁止循环补查（零 N+1）**：多规格/多容器聚合须批量一次拉齐（`goals_with_acs` + `load_tasks_for_slugs` + `spec_ac_totals_batch` / `spec_ac_state_from_tasks`），禁止在已取回批量数据后再循环逐条调 `spec_ac_state` 或重复查库；热点对齐计算（如 `aligned_index`）不重复执行。
+- **挂载并行派发与读池复用**：页面挂载时互不依赖的区块（KPI / 待裁决 / 规格 / Bug / 配置等）须并行 `background_spawn`，禁止串行瀑布等待；复用页面已持有的 `SharedReader` 连接池，不在单次装配中重复构造 `production_reader`。
+- 跨函数边界的 N+1 组装与挂载瀑布无法静态 AST 判准，不落 lint，靠本条、单次调用计数测试与真实库 `--release` 计时取证守门。
+
 ## 产品分层与界面硬约束
 
 - 换一个宿主项目仍成立的能力（目录解析、项目键算法、状态边表等）必须落进程序与工具。

@@ -20,8 +20,9 @@ pub fn milestone_view(conn: &Connection, milestone_id: &str) -> Result<Milestone
     let goals_by_spec = ac_projection::goals_with_acs(conn, &spec_ids(&specs))?;
     let mut states: HashMap<String, SpecAcState> = HashMap::new();
     for (spec_id, meta) in &specs {
-        let goals = goals_by_spec.get(spec_id).cloned().unwrap_or_default();
-        let state = ac_projection::spec_ac_state(conn, &milestone.project_key, &meta.slug, &goals)?;
+        let goals = goals_by_spec.get(spec_id).map_or(&[][..], Vec::as_slice);
+        let tasks = tasks_by_slug.get(&meta.slug).cloned().unwrap_or_default();
+        let state = ac_projection::spec_ac_state_from_tasks(tasks, goals);
         states.insert(meta.slug.clone(), state);
     }
 

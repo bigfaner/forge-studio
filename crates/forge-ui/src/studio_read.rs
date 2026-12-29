@@ -773,7 +773,10 @@ pub fn source_task_label(project_key: &str, source_task_id: Option<&str>) -> Opt
 
 #[must_use]
 pub fn source_task_label_in(forge_root: &Path, project_key: &str, task_id: &str) -> Option<String> {
-    let conn = open_forge_db(forge_root, &SystemClock)
+    if !forge_db_path(forge_root).exists() {
+        return None;
+    }
+    let conn = forge_compose::open_forge_db_readonly(forge_root)
         .inspect_err(|error| {
             report_degraded(
                 stderr_diag_sink(),
