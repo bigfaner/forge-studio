@@ -26,15 +26,12 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $BundleForge = Join-Path $ReleaseDir "bundle\exe\forge.exe"
-$StaleForge = "$BundleForge.old"
-if (Test-Path -LiteralPath $StaleForge) {
-    Remove-Item -LiteralPath $StaleForge -Force -ErrorAction SilentlyContinue
-}
-# 运行中的 forge.exe（Studio 拉起的 MCP / hook 进程）不能覆盖，但可以改名让位。
+Get-ChildItem -LiteralPath (Split-Path $BundleForge) -Filter "forge.exe.*.old" -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+# 运行中的 forge.exe（Studio 拉起的 MCP / hook 进程）不能覆盖，但可以改名让位；文件名带时间戳避免与仍被占用的旧残留撞名。
 if (Test-Path -LiteralPath $BundleForge) {
-    Move-Item -LiteralPath $BundleForge -Destination $StaleForge -Force
+    Move-Item -LiteralPath $BundleForge -Destination "$BundleForge.$(Get-Date -Format yyyyMMddHHmmss).old"
 }
 Copy-Item -LiteralPath (Join-Path $ReleaseDir "forge.exe") -Destination $BundleForge -Force
-Remove-Item -LiteralPath $StaleForge -Force -ErrorAction SilentlyContinue
 Write-Host "Bundle: $(Join-Path $ReleaseDir 'bundle\exe')"
 Pop-Location
