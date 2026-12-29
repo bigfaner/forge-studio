@@ -1175,6 +1175,21 @@ fn dispatch_flow_source(skill_doc: &str) -> String {
     after_fence[..close].to_owned()
 }
 
+/// 正本里的 `{{tool:<name>}}` 按 Agent 渲染时才映射成宿主工具名；图只关心标签文字，
+/// 这里统一展开为规范工具名。
+fn expand_tool_placeholders(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("{{tool:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "{{tool:".len()..];
+        let end = after.find("}}").expect("tool 占位未闭合");
+        out.push_str(&after[..end]);
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
 const RUN_TASKS_NODE_LABELS: &[&str] = &[
     "用户要求调度某容器的任务",
     "首次调 claim_task(slug)",
@@ -1239,7 +1254,7 @@ fn assert_labels_present(svg: &str, labels: &[&str]) {
 fn run_tasks_dispatch_flow_renders_full_label_set(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx| {
         let theme = studio_theme(cx);
-        let source = dispatch_flow_source(RUN_TASKS_SKILL_DOC);
+        let source = expand_tool_placeholders(&dispatch_flow_source(RUN_TASKS_SKILL_DOC));
         assert!(
             source.starts_with("flowchart TD"),
             "截取的应为「调度流程」flowchart 块，实际开头：{:?}",
@@ -1257,7 +1272,7 @@ fn run_tasks_dispatch_flow_renders_full_label_set(cx: &mut gpui_kit::TestAppCont
 fn run_tasks_dispatch_flow_edges_do_not_cross_nodes(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx| {
         let theme = studio_theme(cx);
-        let source = dispatch_flow_source(RUN_TASKS_SKILL_DOC);
+        let source = expand_tool_placeholders(&dispatch_flow_source(RUN_TASKS_SKILL_DOC));
         let svg = render_svg(&source, &theme).expect("run-tasks 调度流程图应渲染成功");
         let reports = svg_node_crossing_reports(&svg, SamplingDensity::Full);
         assert!(
