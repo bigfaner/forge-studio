@@ -562,7 +562,8 @@ pub fn doc_sequence_dialog(
             cx,
         );
     };
-    let body_cap = px(viewport.height.as_f32() * 0.8 - 190.).max(px(120.));
+    let image_cap = px((viewport.height.as_f32() * 0.72).max(240.));
+    let default_height = px((viewport.height.as_f32() * 0.90).max(320.));
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
@@ -687,7 +688,7 @@ pub fn doc_sequence_dialog(
             image_block(
                 ix,
                 slot,
-                body_cap,
+                image_cap,
                 zoomed == Some(ix),
                 weak.clone(),
                 mono.clone(),
@@ -698,7 +699,6 @@ pub fn doc_sequence_dialog(
 
     let weak_arrows = weak.clone();
 
-    // 箭头列高固定为 body_cap：两页间 bounds 固定，不随页内容高度漂移。
     let page_arrow = |id: &'static str,
                       icon: gpui_kit::component::IconName,
                       delta: isize,
@@ -706,7 +706,7 @@ pub fn doc_sequence_dialog(
                       weak: WeakEntity<DocSequenceState>| {
         div()
             .flex_shrink_0()
-            .h(body_cap)
+            .self_stretch()
             .flex()
             .items_center()
             .child(
@@ -735,13 +735,9 @@ pub fn doc_sequence_dialog(
             .into_any_element()
     };
 
-    // 正文行高度固定为 body_cap：body origin 不随页内容高度漂移，
-    // 超高内容走行内滚动），翻页箭头 bounds 因此两页间相同。
     let body = h_flex()
         .id("doc-body")
         .test_support()
-        .h(body_cap)
-        .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
         .track_focus(&dialog_state.focus)
         .on_key_down(move |event: &KeyDownEvent, _, cx| {
             let key = event.keystroke.key.clone();
@@ -841,6 +837,7 @@ pub fn doc_sequence_dialog(
             .max_w(crate::common::widgets::dialog::dialog_max_width(
                 viewport.width,
             ))
+            .h(default_height)
             .title(header)
             .close_button(true)
             .overlay_closable(true)
@@ -1644,7 +1641,6 @@ pub fn detail_dialog_with_status_action(
                 .id("detail-md")
                 .test_support()
                 .w_full()
-                .max_h(px(420.))
                 .child(TextView::new(markdown).w_full()),
         );
     }
@@ -3816,6 +3812,11 @@ mod tests {
                     <= crate::common::widgets::dialog::DIALOG_MAX_WIDTH + 1.
             );
             assert!(doc_md.size.width.as_f32() > 860.);
+            assert!(
+                surface.size.height.as_f32() >= 760.,
+                "900px 视口下文档弹窗默认高应接近 90vh，实测 {}",
+                surface.size.height.as_f32()
+            );
         })
         .expect("断言文档弹窗铺满宽度");
     }
