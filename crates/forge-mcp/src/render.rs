@@ -43,7 +43,7 @@ pub fn next_step_hint(status: SpecStatus) -> &'static str {
             "做设计（用户要求时走 to-design 技能）；拆解任务走 to-tasks 技能，是否执行由用户明确指示，首次派发时转入实现中"
         }
         SpecStatus::InProgress => {
-            "继续、暂停或停止任务循环（dispatch_task / stop_task_loop）；全部 Goal 完成后送验收：transition_spec to=awaiting_acceptance"
+            "继续、暂停或停止任务循环（claim_task / stop_task_loop）；全部 Goal 完成后送验收：transition_spec to=awaiting_acceptance"
         }
         SpecStatus::AwaitingAcceptance => {
             "呈交 AC 投影（query_spec include=acProjection）与提交清单，不做新改动；完成需用户决定（human-only）；退回（transition_spec to=in_progress）须附理由"
