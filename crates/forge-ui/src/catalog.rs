@@ -580,9 +580,11 @@ pub fn agent_display_names() -> Vec<&'static str> {
         .collect()
 }
 
+const AGENT_PICKER_ORDER: [Agent; 3] = [Agent::Antigravity, Agent::Codex, Agent::ClaudeCode];
+
 #[must_use]
 pub fn agent_picker_options() -> Vec<widgets::AgentPickerOption> {
-    AGENTS
+    AGENT_PICKER_ORDER
         .iter()
         .map(|agent| {
             let def = agent.definition();
@@ -2971,6 +2973,15 @@ mod tests {
             .collect();
         assert_eq!(agent_display_names(), expected);
         assert_eq!(agent_display_names().len(), AGENTS.len());
+    }
+
+    #[test]
+    fn agent_picker_options_places_claude_code_last() {
+        let names: Vec<String> = agent_picker_options()
+            .into_iter()
+            .map(|opt| opt.display_name)
+            .collect();
+        assert_eq!(names, vec!["Antigravity", "Codex", "Claude Code"]);
     }
 
     #[test]
