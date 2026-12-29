@@ -209,4 +209,17 @@ mod tests {
         })
         .expect("second render window update");
     }
+
+    #[gpui_kit::test]
+    fn warm_up_initializes_font_context_and_renderer_in_background(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx: &mut App| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+            warm_up(cx);
+        });
+        cx.run_until_parked();
+        assert!(render::is_environment_ready());
+    }
 }

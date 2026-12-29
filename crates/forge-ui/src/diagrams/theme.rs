@@ -77,16 +77,17 @@ impl DiagramTheme {
         hasher.finish()
     }
 
-    #[must_use]
-    pub fn to_lib_theme(&self) -> MermanTheme {
-        let bg = self.background;
-        let appearance = if bg.l < 0.5 {
+    fn appearance(&self) -> Appearance {
+        if self.background.l < 0.5 {
             Appearance::Dark
         } else {
             Appearance::Light
-        };
+        }
+    }
+
+    fn theme_document(&self) -> Option<ThemeDocument> {
+        let bg = self.background;
         let background = hex(bg, bg);
-        let background_color = merman_color(bg, bg);
         let text_color = hex(self.foreground, bg);
         let primary = hex(self.primary, bg);
         let surface_node = hex(self.popover, bg);
@@ -108,6 +109,7 @@ impl DiagramTheme {
                 "ink": text_color,
                 "accent": primary,
                 "surface": surface_node,
+                "callout": surface_callout,
             },
             "roles": {
                 "canvas": background,
@@ -133,8 +135,19 @@ impl DiagramTheme {
             },
         });
 
-        let selection = serde_json::from_value::<ThemeDocument>(document)
-            .ok()
+        serde_json::from_value::<ThemeDocument>(document).ok()
+    }
+
+    #[must_use]
+    pub fn to_lib_theme(&self) -> MermanTheme {
+        let bg = self.background;
+        let appearance = self.appearance();
+        let background = hex(bg, bg);
+        let background_color = merman_color(bg, bg);
+        let text_color = hex(self.foreground, bg);
+
+        let selection = self
+            .theme_document()
             .and_then(|doc| ThemeSelection::document(doc, Some(appearance)).ok())
             .unwrap_or_else(|| ThemeSelection::preset(BuiltinPreset::Studio, Some(appearance)))
             .with_background(background_color);
@@ -156,7 +169,7 @@ pub(crate) fn test_theme() -> DiagramTheme {
         primary_foreground: color(0xff_ffff),
         secondary: color(0xf1_f3f6),
         secondary_foreground: color(0x4b_5563),
-        muted: color(0xf1_f3f6),
+        muted: color(0xec_eff3),
         accent: color(0xee_f1f5),
         accent_foreground: color(0x11_1827),
         border: color(0xe5_e7eb),
@@ -165,6 +178,26 @@ pub(crate) fn test_theme() -> DiagramTheme {
         background: color(0xf7_f8fa),
         popover: color(0xff_ffff),
         font_size: 13.,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn dark_test_theme() -> DiagramTheme {
+    let color = |value: u32| gpui_kit::rgb(value).into();
+    DiagramTheme {
+        primary: color(0x60_a5fa),
+        primary_foreground: color(0x0b_1120),
+        secondary: color(0x24_3042),
+        secondary_foreground: color(0xcb_d5e1),
+        muted: color(0x1e_293b),
+        accent: color(0x33_4155),
+        accent_foreground: color(0xf8_fafc),
+        border: color(0x47_5569),
+        foreground: color(0xf9_fafb),
+        muted_foreground: color(0x94_a3b8),
+        background: color(0x11_1827),
+        popover: color(0x1f_2937),
+        font_size: 14.,
     }
 }
 
@@ -236,13 +269,70 @@ mod tests {
 
     #[test]
     fn maps_dark_background_without_falling_back() {
-        let mut dark = test_theme();
-        dark.background = rgb(0x11_1827).into();
-        dark.foreground = rgb(0xf9_fafb).into();
-        dark.popover = rgb(0x1f_2937).into();
-        dark.muted = rgb(0x1f_2937).into();
+        let dark = dark_test_theme();
         let mapped = dark.to_lib_theme();
         assert_eq!(mapped.background, "#111827");
         assert_eq!(mapped.text_color, "#f9fafb");
+        assert_eq!(mapped.background_color, Color::rgb(0x11, 0x18, 0x27));
+    }
+
+    fn assert_all_tokens_mapped(diagram: &DiagramTheme, expected_appearance: Appearance) {
+        let document = diagram.theme_document().expect("theme document parses");
+        let resolved = merman::theme::ThemeCompiler::new()
+            .compile(&document, Some(diagram.appearance()))
+            .expect("theme document compiles");
+        assert_eq!(resolved.appearance(), expected_appearance);
+
+        let bg = diagram.background;
+        let roles = resolved.roles();
+        assert_eq!(
+            roles.canvas,
+            merman::theme::Paint::Solid(merman_color(bg, bg))
+        );
+        assert_eq!(roles.surface_node, merman_color(diagram.popover, bg));
+        assert_eq!(roles.surface_container, merman_color(diagram.muted, bg));
+        assert_eq!(roles.surface_callout, merman_color(diagram.secondary, bg));
+        assert_eq!(roles.surface_emphasis, merman_color(diagram.accent, bg));
+        assert_eq!(roles.stroke_border, merman_color(diagram.border, bg));
+        assert_eq!(
+            roles.stroke_connector,
+            merman_color(bg.blend(diagram.muted_foreground.opacity(0.65)), bg)
+        );
+        assert_eq!(
+            roles.stroke_guide,
+            merman_color(bg.blend(diagram.border.opacity(0.85)), bg)
+        );
+        assert_eq!(roles.text_primary, merman_color(diagram.foreground, bg));
+        assert_eq!(roles.text_title, merman_color(diagram.foreground, bg));
+        assert_eq!(roles.text_muted, merman_color(diagram.muted_foreground, bg));
+        assert_eq!(
+            roles.text_callout,
+            merman_color(diagram.secondary_foreground, bg)
+        );
+        assert_eq!(
+            roles.text_on_emphasis,
+            merman_color(diagram.accent_foreground, bg)
+        );
+        assert_eq!(roles.status_info, merman_color(diagram.primary, bg));
+
+        let form_json = serde_json::to_value(resolved.form()).expect("serialize form");
+        assert_eq!(form_json["edge_label_bg"], "canvas");
+        assert!(
+            (resolved.typography().base_size_px - f64::from(diagram.font_size.clamp(10., 24.)))
+                .abs()
+                < f64::EPSILON
+        );
+    }
+
+    #[gpui_kit::test]
+    fn maps_all_light_theme_tokens_without_fallback(cx: &mut gpui_kit::TestAppContext) {
+        let (studio_light, _) = studio_app(cx);
+        assert_all_tokens_mapped(&studio_light, Appearance::Light);
+        assert_all_tokens_mapped(&test_theme(), Appearance::Light);
+    }
+
+    #[test]
+    fn maps_all_dark_theme_tokens_without_fallback() {
+        assert_all_tokens_mapped(&dark_test_theme(), Appearance::Dark);
     }
 }
