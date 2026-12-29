@@ -1,105 +1,138 @@
 # diagrams 模块规范
 
-Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid 源文本与主题 token，输出可渲染元素。库能渲染的图类型全部渲染，只有库不支持或解析/渲染失败才回退为等宽代码块加一行错误提示。
+Markdown 预览中 ` ```mermaid ` 代码块的统一渲染入口：输入 mermaid 源文本与主题 token，输出可渲染元素。仅在图类型不支持、源超限或解析/渲染失败时回退为等宽代码块加一行提示 pill。
 
-## 1. 支持清单
+## 1. 渲染架构与引擎
 
-渲染库：mermaid-rs-renderer `0.2.2 + forge 补丁 5`（`DIAGRAMS_LIB_VERSION = "0.2.2+forge.5"`）。vendor 副本在 `vendor/mermaid-rs-renderer/`，经根 `Cargo.toml` 的 `[patch.crates-io]` 引入；补丁逐条说明见 `vendor/mermaid-rs-renderer/FORGE-PATCHES.md`（位置 / 改动 / 为什么，随补丁递增），forge.1 的 diff 正本在 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/upstream-pr.diff`（Spike 产物，不入 git）。
+```mermaid
+flowchart LR
+    IN["render(window, cx, source)"] --> CACHE{"LRU 缓存命中?"}
+    CACHE -->|"命中"| SVG["svg_element 尺寸适配并展示"]
+    CACHE -->|"未命中"| FAIL{"FAILED 表命中?"}
+    FAIL -->|"命中"| FB["fallback_element 回退"]
+    FAIL -->|"未命中"| CLS{"parse::classify"}
+    CLS -->|"Unsupported"| FB
+    CLS -->|"Supported"| PH["返回渲染中占位<br/>IN_FLIGHT 去重"]
+    PH --> BG["background_executor<br/>merman 0.14.0 渲染"]
+    BG -->|"Ok(svg)"| PUT["写入 LRU 缓存<br/>window.refresh()"]
+    BG -->|"Err(fallback)"| FPUT["写入 FAILED 表<br/>window.refresh()"]
+```
 
-补丁内容：forge.1——CJK 文本测量从固定回退系数 0.568em 改为经 fontdb 真实测量，消除中文长标签溢出；forge.2——连线圆角/斜段平滑、开放箭头、线宽 1.5、成环回边的标签外抬与通道重建、标签绕行不穿节点、画布边界计入标签；forge.3——折行标签的整串单行占位在标签落位后计入画布右缘，多行标签经共享锚点量测不再越出 viewBox；forge.4——密集布线对相邻 rank 短边收紧候选长度上限，跨层避让由长边承担；forge.5——带标签短边禁用与自身标签障碍相交的斜向直连候选，settle 的盒-线相交判定修正为角点约定并对无 pad 盒残差推出；退出条件——上游发布版含等价修复后，删除 vendor 副本与 `[patch.crates-io]` 条目、改回 crates.io 依赖，并同步递增 `DIAGRAMS_LIB_VERSION`。
+- **渲染引擎**：`merman 0.14.0`（启用 `all-diagrams`、`svg`、`parity-svg`、`layout-shoal`、`system-fonts`，不启用 `layout-elk`）与 `merman-export 0.14.0`（启用 `system-fonts`）。
+- **版本常量**：`DIAGRAMS_LIB_VERSION = "merman-0.14.0"`（`render.rs`）。
+- **请求配置**：启用 `with_auto_output_profile()`（兼容含 `<br/>` 折行标签的流程图）与 `with_prefer_shoal_layout(true)`（优先使用 Shoal 布局），并注入应用主题与画布底色。
+- **单例与后台预热**：
+  - 进程级 `OnceLock` 复用 `merman::Renderer` 与 `SvgEnvironment`（内含 `NativeFontOptions::default().with_system_fonts(true)` 加载的 `NativeFontContext`）。
+  - 应用启动时调用 `diagrams::warm_up(cx)`，在 `cx.background_executor()` 后台线程用最小流程图（`WARMUP_SOURCE`）完成系统字体加载与渲染器预热，不阻塞 UI 主线程。
+- **异步渲染**：缓存未命中且通过关键字分类后，经 `IN_FLIGHT` 去重派发至后台线程渲染，主线程先显示「渲染中…」占位；完成后回主线程写入缓存或 `FAILED` 表并触发 `window.refresh()`。
 
-支持判定按源文首个非空行首关键字（`parse.rs::classify`）。矩阵即 Spike 实测结果（耗时列为 release、同进程 10 次渲染中位数；来源 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/report.md`）：
+## 2. 支持清单（35 种图族）
 
-| 类型 | 支持态 | Spike report.md 行号 | 备注 |
+支持判定按源文首个非空行首关键字查静态表（`parse.rs::classify`），完整覆盖 `merman` `all-diagrams` 全部 35 种图族及其别名：
+
+| # | 图族主关键字 | 别名关键字 | 支持态 |
 |:--|:--|:--|:--|
-| flowchart LR | 支持 | report.md:23 | 仓库正本主用类型 |
-| flowchart TB | 支持 | report.md:24 | |
-| subgraph | 支持 | report.md:25 | |
-| 带条件标签的边 | 支持 | report.md:26 | 每次渲染 ≈15ms，疑似边标签测量未吃缓存，其余类型 0.02–0.47ms |
-| sequenceDiagram | 支持 | report.md:27 | |
-| classDiagram | 支持 | report.md:28 | |
-| stateDiagram / stateDiagram-v2 | 支持 | report.md:29 | |
-| erDiagram | 支持 | report.md:30 | |
-| pie | 支持 | report.md:31 | |
-| gantt | 支持 | report.md:32 | |
-| journey | 支持 | report.md:33 | |
-| timeline | 支持 | report.md:34 | |
-| mindmap | 支持 | report.md:35 | |
-| gitGraph | 支持 | report.md:36 | |
-| xychart-beta | 支持 | report.md:37 | |
-| quadrantChart | 支持 | report.md:38 | |
-| sankey-beta | 支持 | report.md:39 | |
-| kanban | 支持 | report.md:40 | |
-| C4Context | 支持 | report.md:41 | 服务图标走内嵌 PNG |
-| block-beta | 支持 | report.md:42 | |
-| architecture-beta | 支持（已知瑕疵） | report.md:43 | 服务图标位渲染为字号 45 的占位 `?`，标签/布局/连线正常，照常渲染不回退 |
-| requirementDiagram | 支持 | report.md:44 | |
-| zenuml | 支持 | report.md:45 | |
-| packet-beta | 支持 | report.md:46 | |
-| radar-beta | 不支持 | report.md:47 | 解析 Ok 但输出 680×680 空白画布，按不支持回退 |
-| treemap | 支持 | report.md:48 | |
-| 其余任何关键字 | 不支持 | report.md:74 | 库无运行时支持清单 API，静态表即本矩阵 |
+| 1 | `agentflow` | `agentflow-beta` | 支持 |
+| 2 | `architecture-beta` | `architecture` | 支持 |
+| 3 | `block-beta` | `block` | 支持 |
+| 4 | `C4Context` | `C4Container`、`C4Component`、`C4Dynamic`、`C4Deployment`、`c4-beta` | 支持 |
+| 5 | `classDiagram` | `classDiagram-v2` | 支持 |
+| 6 | `cynefin-beta` | — | 支持 |
+| 7 | `erDiagram` | — | 支持 |
+| 8 | `eventmodeling` | — | 支持 |
+| 9 | `flowchart` | `flowchart-v2`、`flowchart-elk`、`graph` | 支持 |
+| 10 | `gantt` | — | 支持 |
+| 11 | `gitGraph` | — | 支持 |
+| 12 | `info` | — | 支持 |
+| 13 | `ishikawa-beta` | `ishikawa` | 支持 |
+| 14 | `journey` | — | 支持 |
+| 15 | `json` | `json-beta`、`yaml`、`yaml-beta` | 支持 |
+| 16 | `kanban` | — | 支持 |
+| 17 | `mindmap` | — | 支持 |
+| 18 | `packet-beta` | `packet` | 支持 |
+| 19 | `pie` | — | 支持 |
+| 20 | `quadrantChart` | — | 支持 |
+| 21 | `radar-beta` | — | 支持 |
+| 22 | `railroad-beta` | `railroad-ebnf-beta`、`railroad-abnf-beta`、`railroad-peg-beta` | 支持 |
+| 23 | `requirementDiagram` | `requirement` | 支持 |
+| 24 | `sankey-beta` | `sankey` | 支持 |
+| 25 | `sequenceDiagram` | — | 支持 |
+| 26 | `stateDiagram-v2` | `stateDiagram` | 支持 |
+| 27 | `swimlane-beta` | — | 支持 |
+| 28 | `timeline` | — | 支持 |
+| 29 | `treeView-beta` | — | 支持 |
+| 30 | `treemap` | `treemap-beta` | 支持 |
+| 31 | `usecase-beta` | — | 支持 |
+| 32 | `venn-beta` | — | 支持 |
+| 33 | `wardley-beta` | — | 支持 |
+| 34 | `xychart-beta` | `xychart` | 支持 |
+| 35 | `zenuml` | — | 支持 |
 
-## 2. 回退规则
+- 其余未识别关键字返回 `Verdict::Unsupported("无法识别图类型")`。
 
-四类原因枚举（`fallback.rs::Fallback`），命中任何一类都以等宽代码块显示源文，附一行 pill 提示；不静默吞掉、不降级为其它图形形态：
+## 3. 回退规则
+
+四类原因枚举（`fallback.rs::Fallback`），命中任何一类均以等宽代码块显示源文，附一行 pill 提示；不静默吞掉，不降级为其它图形形态：
 
 | 原因 | 归属 | 提示文案 | Pill 样式 |
 |:--|:--|:--|:--|
-| `Unsupported(reason)`：关键字不在支持清单，或清单明列不可用（radar-beta、无法识别图类型） | 不支持 | 原因原文（如「库未实现 radar-beta，输出空白画布」「无法识别图类型」） | Default |
+| `Unsupported(reason)`：关键字不在支持清单 | 不支持 | 原因原文（如「无法识别图类型」） | Default |
 | `TooLong`：源超过 32 KiB | 不支持 | 「源超过 32 KiB 上限」 | Default |
-| `Parse(message)`：库解析源文报错 | 失败 | 「解析失败：{message}」 | Red |
-| `Render(message)`：布局/渲染阶段报错 | 失败 | 库错误信息原文 | Red |
+| `Parse(message)`：SVG 尺寸/头解析失败 | 渲染失败 | 「解析失败：{message}」 | Red |
+| `Render(message)`：渲染或字体环境初始化失败 | 渲染失败 | 错误信息原文 | Red |
 
-「不支持」与「失败」的区分标准：前者在渲染开始前即可判定（关键字分类、长度检查），后者是库实际处理后的报错。已知瑕疵类型（architecture-beta）不回退。
+- 「不支持」与「渲染失败」的区分：前者在分类或长度校验阶段即可判定，后者发生在引擎处理或 SVG 解析阶段。
 
-## 3. 主题映射表
+## 4. 主题映射表
 
-`DiagramTheme`（`theme.rs`）在渲染入口从 `cx.theme()` 取 token，经 `to_lib_theme()` 映射为库 `Theme` 字段。所有颜色以背景为底 `background.blend(color)` 后转十六进制（blend 接收者是底色，参数是叠于其上的色；底不透明时结果即参数色），全部走主题 token，无硬编码色值：
+- `DiagramTheme::from_app(cx)`（`theme.rs`）从 `cx.theme()` 采集 token，按 `background.l < 0.5` 判定 `Appearance::Dark` / `Appearance::Light`。
+- `to_lib_theme()` 组装 `schema_version: 2`、继承 `BuiltinPreset::Studio` 的 `ThemeDocument`（异常时回落 `ThemeSelection::preset(BuiltinPreset::Studio, Some(appearance))`），并调用 `.with_background(background_color)`。
+- 所有颜色以画布底色为底做 `background.blend(color)` 后量化为 6 位不透明十六进制 `#rrggbb`（或 `Color::rgb`），无硬编码色值。
+- **边标签遮线**：设置 `form.edge_label_bg = "canvas"`，使边标签背景 rect（`merman-edge-label-background`）以不透明画布底色绘制在 `edgePaths` 之后、标签文字之前，遮住下方连线。
 
-| cx.theme() token | DiagramTheme 字段 | 库 Theme 字段 | 说明 |
-|:--|:--|:--|:--|
-| popover | popover | primary_color、sequence_note_fill | 节点主体填充——库的 primary 是节点色（浅）非强调色 |
-| primary | — | primary_text_color、primary_border_color | 节点文字与描边：primary 以 0.85 / 0.55 的不透明度叠在背景上的淡色（`tint`） |
-| foreground | foreground | text_color | 通用文字与边标签文字 |
-| border | border | cluster_border、sequence_actor_border、sequence_actor_line、sequence_note_border | 分组/序列图描边 |
-| muted_foreground | — | line_color | 连线与箭头：muted_foreground 以 0.55 不透明度叠在背景上的淡色 |
-| secondary | secondary | secondary_color、sequence_actor_fill | |
-| muted | muted | tertiary_color、cluster_background | |
-| accent / accent_foreground | accent / accent_foreground | sequence_activation_fill / sequence_activation_border | |
-| background | background | background、edge_label_background | 画布底色与边标签底（遮线），也是 blend 的底 |
-| primary_foreground / secondary_foreground | — | （不映射，仅参与 token_hash） | 无对应库字段 |
-| font_size | font_size | font_size | |
+| `cx.theme()` token | `merman` ThemeDocument / 请求字段 | 说明 |
+|:--|:--|:--|
+| `background` | `seed.canvas`、`roles.canvas`、`with_background`、`form.edge_label_bg = "canvas"` | 画布底色、边标签不透明遮线底色，也是 blend 底色 |
+| `foreground` | `seed.ink`、`roles.text.primary`、`roles.text.title` | 主文字与标题文字 |
+| `primary` | `seed.accent`、`roles.status.info` | 强调色与信息态 |
+| `popover` | `seed.surface`、`roles.surface.node` | 节点主体填充 |
+| `muted` | `roles.surface.container` | 分组与容器底色 |
+| `secondary` | `seed.callout`、`roles.surface.callout` | 标注/调用块底色 |
+| `accent` | `roles.surface.emphasis` | 高亮表面 |
+| `border` | `roles.stroke.border`、`roles.stroke.guide` | 边框线；`stroke.guide` 为 `border` 以 0.85 不透明度叠在背景上 |
+| `muted_foreground` | `roles.text.muted`、`roles.stroke.connector` | 辅助文字；`stroke.connector` 为 `muted_foreground` 以 0.65 不透明度叠在背景上 |
+| `secondary_foreground` | `roles.text.callout` | 标注/调用块文字 |
+| `accent_foreground` | `roles.text.on_emphasis` | 高亮表面文字 |
+| `primary_foreground` | （不映射，仅参与 `token_hash`） | 无对应主题字段 |
+| `font_size` | `typography.base_size_px` | 夹紧在 `[10, 24]` px |
 
-无字体字段：库按 `Theme` 公开字段走统一字体栈（默认 `Inter,…,Segoe UI`），没有 per-主题字体注入点，设置字体无处生效；Spike 亦实测应用侧补救均无效（`recommendation.md` 第 6 条），故不映射字体。
+## 5. 资源上限与渲染耗时
 
-## 4. 资源上限
+- **源长度上限 32 KiB**（`render.rs::MAX_SOURCE_LEN`，按 UTF-8 字节数）：超限返回 `Fallback::TooLong`，不进入引擎渲染。
+- **后台预热与异步耗时**：
+  - `NativeFontContext` 系统字体扫描由启动期 `diagrams::warm_up(cx)` 在后台线程一次性消化，不阻塞 UI 启动与首帧。
+  - 复杂中文流程图（如 `to-tasks`、`studio-schedule-manage`）经 `parity-svg` + `layout-shoal` + `NativeFontContext` 热渲染中位数约 121–125 ms；因渲染运行在 `background_executor` 且命中 LRU 缓存后零重算，不阻塞 UI 线程。
+- **去重与无硬超时**：同一 `CacheKey` 通过 `IN_FLIGHT` 集合去重，避免并发重复渲染；不设硬超时与熔断。
 
-- **源长度上限 32 KiB**（`render.rs::MAX_SOURCE_LEN`，按 UTF-8 字节数）：超限直接按「不支持」回退，不进入渲染。仓库正本单图均 <2 KiB，上限是防极端输入的自定值（ADR 决策 7）。
-- **不设耗时上限**：同步渲染实测单图 0.02–0.47ms（带边标签流程图 ≈15ms），最慢样例仍比一帧预算低两个数量级；首次渲染 415ms 为 fontdb 系统字体扫描，由启动时后台预热（`warm_up` 预渲染最小流程图）消化。同步路径下无后台队列，超时无法判定也无触发场景（ADR 决策 6）。
-- **不设并发上限、不熔断**：渲染在同一 UI 线程串行发生，不存在并发争用或连续超限场景（ADR 决策 12）。
+## 6. 缓存与失效
 
-## 5. 缓存与失效
+- **LRU 图像缓存**（`cache.rs`）：进程内全局容量 64 条，存渲染产出的 `Arc<Image>`（SVG 字节）；命中直接复用同一 `Arc`，零拷贝、不重建 `Image`。
+- **缓存键三元组**（`CacheKey`）：`source_hash`（源文本哈希）、`lib_version`（`DIAGRAMS_LIB_VERSION`）、`theme_hash`（全部主题 token + 字号哈希）；任一变化即未命中并重算。
+- **失效策略**：仅由键变化驱动，无 TTL、不持久化，进程重启即冷缓存；尺寸换算在展示时基于缓存的 SVG 字节计算，不影响 `CacheKey`。
+- **失败记录**：后台渲染返回的回退结果写入进程内 `FAILED` 表（不进 LRU 缓存），避免 UI 刷新时重复派发必然失败的渲染任务。
 
-- 进程内全局 LRU 缓存（`cache.rs`），容量 64 条，存渲染产出的 `Arc<Image>`（Image 载体是 SVG 字节，不是光栅化位图）；命中直接复用同一 Arc，零字节拷贝、不重建 Image。
-- 缓存键三元组（`CacheKey`）：`source_hash`（源文本哈希）、`lib_version`（`DIAGRAMS_LIB_VERSION`）、`theme_hash`（全部主题 token + 字号的哈希）。任一变化即未命中，重新渲染。尺寸换算在读取时从缓存的 SVG 字节解析，`CacheKey` 不变。
-- 失效仅由键变化驱动：源文本修改、库版本（含补丁）变更、主题切换或字号变化。无 TTL，不做持久化——SVG 可由源文本确定性重建，进程重启即冷缓存。
-- 回退结果（不支持/失败/超限）不进缓存，每次重算。
+## 7. 尺寸契约与已知限制
 
-## 6. 尺寸契约与已知限制
-
-### 6.1 责任边界
-
-尺寸分两方承担，各管一段：
+### 7.1 责任边界
 
 | 责任方 | 职责 | 落点 |
 |:--|:--|:--|
-| 渲染器（vendor 补丁 forge.2 / forge.3） | viewBox 包住全部可见墨迹（含端点与边标签外沿、折行标签的整串单行占位），不裁切；输出固定像素 width/height + 完整 viewBox | `vendor/mermaid-rs-renderer/`（说明见 `FORGE-PATCHES.md`） |
+| 渲染器（`merman 0.14.0`） | 产出含完整 `viewBox`（及/或 `width`/`height`）的 SVG | `render.rs` |
 | 显示侧 | 只做适配：按容器宽在 `[min_w, max_w]` 内等比缩放，不猜尺寸、不重排、不重渲染 | `mod.rs::svg_element` + `sizing.rs` |
 
-`svg_size`（`render.rs`）从 SVG 头读固有尺寸：优先 width/height 属性，缺省时回落 viewBox 尾两个数——这正是渲染器「固定像素 + 完整 viewBox」契约的消费端。
+- `svg_size`（`render.rs`）从根 `<svg>` 标签读取固有尺寸：优先 `width`/`height` 数值属性，缺省或为百分比时回落 `viewBox` 尾两个数。
 
-### 6.2 尺寸公式
+### 7.2 尺寸公式
 
 常量与公式全部在 `sizing.rs`：
 
@@ -110,12 +143,11 @@ Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid �
 - 高度封顶：显示高超过 `viewport_h × 0.8` 时按比例收窄显示宽，收窄不破字号下限；破不下限就让超高交给页面滚动（`HEIGHT_VIEWPORT_FRACTION`）。
 - 显示字号：`min_font × display_w / inherent_w`，随缩放同比例变化。
 
-### 6.3 已知限制
+### 7.3 已知限制
 
 SVG 按固有尺寸**一次性光栅化为位图**，显示侧只是对这张位图的等比缩放：
 
-- 缩小是降采样：缩得越小文字越虚。「11px 可读」靠走查取证，不靠公式保证。
+- 缩小是降采样：缩得越小文字越虚，「11px 可读」靠走查取证，不靠公式保证。
 - 高密度屏上位图按 1.0× 光栅化，先天偏软，再缩小更差。
 - 光栅化有 8192px 上限，超宽图在光栅化阶段就会失真，与显示侧缩放无关。
-
-缓存层不得下沉到位图或预光栅化。
+- 缓存层不得下沉到位图或预光栅化。
