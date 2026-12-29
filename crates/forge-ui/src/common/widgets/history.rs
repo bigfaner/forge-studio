@@ -14,8 +14,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, div, px,
 };
 
-use super::tag::tagged;
-use super::{PillVariant, head_count, pill_preset, section_block};
+use super::{PillVariant, chip, head_count, pill_preset, section_block};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryVerdict {
@@ -53,21 +52,24 @@ fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElem
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(tagged(
-                SharedString::from(format!("history-from-{ix}")),
-                pill_preset(from.variant).tag().child(from.label.clone()),
+            .child(chip(
+                format!("history-from-{ix}"),
+                pill_preset(from.variant),
+                from.label.clone(),
             ))
             .child(div().text_size(px(12.5)).text_color(tx4).child("→"))
-            .child(tagged(
-                SharedString::from(format!("history-to-{ix}")),
-                pill_preset(to.variant).tag().child(to.label.clone()),
+            .child(chip(
+                format!("history-to-{ix}"),
+                pill_preset(to.variant),
+                to.label.clone(),
             )),
         HistoryLine::Review { verdict } => {
             let status =
                 crate::common::labels::review_verdict_label(*verdict == HistoryVerdict::Passed);
-            h_flex().items_center().child(tagged(
-                SharedString::from(format!("history-verdict-{ix}")),
-                pill_preset(status.variant).tag().child(status.label),
+            h_flex().items_center().child(chip(
+                format!("history-verdict-{ix}"),
+                pill_preset(status.variant),
+                status.label,
             ))
         }
     };
@@ -100,14 +102,11 @@ fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElem
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    div().font_family(mono.clone()).child(tagged(
-                        SharedString::from(format!("history-actor-{ix}")),
-                        pill_preset(PillVariant::Gray)
-                            .tag()
-                            .child(entry.actor.clone()),
-                    )),
-                )
+                .child(div().font_family(mono.clone()).child(chip(
+                    format!("history-actor-{ix}"),
+                    pill_preset(PillVariant::Gray),
+                    entry.actor.clone(),
+                )))
                 .child(
                     div()
                         .id(SharedString::from(format!("history-time-{ix}")))

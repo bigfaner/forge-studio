@@ -1407,11 +1407,13 @@ impl DetailValue {
                     pills
                         .iter()
                         .map(|item| {
-                            let pill_el = crate::common::widgets::pill_preset(item.variant)
-                                .tag()
-                                .child(item.label.clone());
+                            let pill_el = crate::common::widgets::chip(
+                                SharedString::from(format!("{}-chip", item.id)),
+                                crate::common::widgets::pill_preset(item.variant),
+                                item.label.clone(),
+                            );
                             match &item.on_click {
-                                None => div().child(pill_el).into_any_element(),
+                                None => pill_el,
                                 Some(on_click) => {
                                     let on_click = Rc::clone(on_click);
                                     div()
@@ -1486,11 +1488,11 @@ fn link_value(
             .text_color(cx.theme().link)
             .child(text.clone())
             .into_any_element(),
-        Some(variant) => crate::common::widgets::pill_preset(variant)
-            .tag()
-            .flex_none()
-            .child(text.clone())
-            .into_any_element(),
+        Some(variant) => crate::common::widgets::chip(
+            SharedString::from(format!("{id}-chip")),
+            crate::common::widgets::pill_preset(variant),
+            text.clone(),
+        ),
     };
     h_flex()
         .id(id)
@@ -1595,11 +1597,13 @@ fn ac_section_rows(ix: usize, rows: Vec<(String, String, bool)>, cx: &App) -> An
                                 .test_support()
                                 .test_text(status.label)
                                 .flex_shrink_0()
-                                .child(
-                                    crate::common::widgets::pill_preset(status.variant)
-                                        .tag()
-                                        .child(status.label),
-                                ),
+                                .child(crate::common::widgets::chip(
+                                    SharedString::from(format!(
+                                        "detail-section-{ix}-ac-pill-{row_ix}-chip"
+                                    )),
+                                    crate::common::widgets::pill_preset(status.variant),
+                                    status.label,
+                                )),
                         )
                 }),
         )
@@ -1718,11 +1722,11 @@ fn detail_title_row(
                             .id("detail-status")
                             .test_support()
                             .test_text(label.clone())
-                            .child(
-                                crate::common::widgets::pill_preset(*variant)
-                                    .tag()
-                                    .child(SharedString::from(format!("{label} ▾"))),
-                            ),
+                            .child(crate::common::widgets::chip(
+                                "detail-status-chip",
+                                crate::common::widgets::pill_preset(*variant),
+                                SharedString::from(format!("{label} ▾")),
+                            )),
                     )
                     .on_click(move |_, window, cx| on_click(window, cx))
                     .into_any_element(),
@@ -1731,11 +1735,11 @@ fn detail_title_row(
                     .test_support()
                     .test_text(label.clone())
                     .flex_shrink_0()
-                    .child(
-                        crate::common::widgets::pill_preset(*variant)
-                            .tag()
-                            .child(label.clone()),
-                    )
+                    .child(crate::common::widgets::chip(
+                        "detail-status-chip",
+                        crate::common::widgets::pill_preset(*variant),
+                        label.clone(),
+                    ))
                     .into_any_element(),
             }
         }))
@@ -1744,11 +1748,11 @@ fn detail_title_row(
                 .id("detail-badge")
                 .test_support()
                 .flex_shrink_0()
-                .child(
-                    crate::common::widgets::pill_preset(PillVariant::Accent)
-                        .tag()
-                        .child(badge),
-                )
+                .child(crate::common::widgets::chip(
+                    "detail-badge-chip",
+                    crate::common::widgets::pill_preset(PillVariant::Accent),
+                    badge,
+                ))
         }))
         .child(div().flex_1())
         .into_any_element()
@@ -2127,13 +2131,11 @@ impl TransitionDialogState {
 }
 
 fn transition_pill(variant: PillVariant, text: SharedString) -> AnyElement {
-    div()
-        .child(
-            crate::common::widgets::pill_preset(variant)
-                .tag()
-                .child(text),
-        )
-        .into_any_element()
+    crate::common::widgets::chip(
+        SharedString::from(format!("tr-pill-{text}")),
+        crate::common::widgets::pill_preset(variant),
+        text,
+    )
 }
 
 #[expect(

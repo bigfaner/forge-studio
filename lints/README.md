@@ -114,6 +114,13 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 - **正确写法**：页面装配期与写径完成后经 `cx.spawn` + `background_spawn` 调 `catalog::scan_two_level` 把两级快照存入页状态，render 与事件处理器只读内存；删除对话框的级联扫描在 `cx.spawn` 后台闭包内完成，回 UI 线程再开对话框。
 - **已知漏报面（review 兜底）**：`render_list` / `render_detail` 等 render 辅助函数内的 `scan_delete_targets`、事件处理器方法体内的同步级联扫描、alias use 引入后的短名调用——AST 无法判型，靠 review 收口。
 
+## 源码规则登记：`forge-ui-tag-only-in-widgets-tag`
+
+规则文件 `lints/rules/forge-ui-tag-only-in-widgets-tag.yml`，正反用例在 `lints/rule-tests/forge-ui-tag-only-in-widgets-tag-test.yml`。
+
+- **守卫面**：`crates/forge-ui/src/**`（`common/widgets/tag.rs` 豁免）内 receiver 以 `*_preset(..)` 或 `TagPreset::*` 结尾的 `.tag()` 调用。gpui-kit Tag 是块级 flex 盒，裸 chip 放进块级或列向父容器会撑满整格（ui-layout 判例 48c58c56）；chip 一律经 `widgets::chip(id, preset, content)` 或 `pill` / `mini_badge` / `status_tag` / `branch_pill` 产出，由 chip 外壳保证带查询 id 并在任何父布局下收缩到内容。
+- **已知漏报面（review 兜底）**：TagPreset 之外的 Tag 构造（`Tag::secondary()` 等，`forge-ui-page-no-direct-tag` 只守页面与 shell）；receiver 为变量（`let preset = pill_preset(v); preset.tag()`）或别名 use 引入后的短名；同名无关方法（如 `phase.tag()`）不在 receiver 正则内不报。
+
 ## 检查项登记：`commit-msg`（提交信息归属键）
 
 forge-lints 的 `commit-msg <msgfile>` 子命令对提交信息首行做归属键校验：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`；type 固定枚举，owner 六类（文档域保留字、工程事务保留字、crate、spec、任务卡、Spike）按固定判定顺序逐段校验，`Revert "`、`Merge `、`fixup! `、`squash! `、`amend! `前缀放行，其余拒绝（fail-closed）。正反用例在 `lints/tests/`，随 `cargo gate` 跑（不依赖 sh）。钩子薄壳在 `githooks/commit-msg`，配置与规范全文见 `githooks/README.md`；`githooks/` 与本子命令列入根 `AGENTS.md` 受保护清单。

@@ -34,7 +34,7 @@ use crate::common::highlight::{
     NodeClass, NodeId,
 };
 use crate::common::sort::sort_by_rank;
-use crate::common::widgets::{PillVariant, pill_preset};
+use crate::common::widgets::{PillVariant, chip, pill_preset};
 use crate::theme::{
     DIM_NODE_OPACITY, DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, TX_PLACEHOLDER, border_strong,
     dot_color, hl, wire,
@@ -1070,7 +1070,9 @@ fn zone_row(
                         .text_color(Hsla::from(rgb(TX_PLACEHOLDER)))
                         .child(meta)
                 }))
-                .children(pill.map(|(variant, text)| pill_preset(variant).tag().child(text))),
+                .children(pill.map(|(variant, text)| {
+                    chip(format!("rail-pill-{text}"), pill_preset(variant), text)
+                })),
         )
         .on_click(move |_, window, cx| {
             rail.update(cx, |rail, cx| rail.handle_click(&key, window, cx))
@@ -2415,7 +2417,11 @@ fn node_card(
                             .child(SharedString::from(text))
                     })
                     .children(node.pill.clone().map(|(variant, text)| {
-                        pill_preset(variant).tag().child(SharedString::from(text))
+                        chip(
+                            format!("{id_prefix}-pill-{text}"),
+                            pill_preset(variant),
+                            SharedString::from(text),
+                        )
                     })),
             )
             .into_any_element(),

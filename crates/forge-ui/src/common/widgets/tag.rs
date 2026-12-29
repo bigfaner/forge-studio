@@ -16,13 +16,23 @@ use gpui_kit::{
 };
 
 // Tag 是块级 flex 盒，放进块级或列向父容器会撑满；行容器 + flex_none 让 chip 在任何父布局下都收缩到内容。
-pub(crate) fn tagged(id: SharedString, tag: Tag) -> AnyElement {
+fn tagged(id: SharedString, tag: Tag) -> AnyElement {
     h_flex()
         .id(ElementId::Name(id))
         .test_support()
         .flex_shrink_0()
         .child(tag.flex_none())
         .into_any_element()
+}
+
+/// 单个 chip：预设样式 + 任意内容（文字 / 图标）；带查询 id，任何父布局下收缩到内容。
+#[must_use]
+pub fn chip(
+    id: impl Into<SharedString>,
+    preset: TagPreset,
+    content: impl IntoElement,
+) -> AnyElement {
+    tagged(id.into(), preset.tag().child(content.into_any_element()))
 }
 
 /// 条目在某个 Agent 上的安装状态；渲染语义自持，不依赖内核类型。
@@ -93,10 +103,7 @@ pub fn mini_badge_preset(state: MiniBadgeState) -> TagPreset {
 #[must_use]
 pub fn mini_badge(_cx: &App, state: MiniBadgeState, text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
-    tagged(
-        SharedString::from(format!("tag-{text}")),
-        mini_badge_preset(state).tag().child(text),
-    )
+    chip(format!("tag-{text}"), mini_badge_preset(state), text)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,39 +131,35 @@ pub fn pill_preset(variant: PillVariant) -> TagPreset {
 #[must_use]
 pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
-    tagged(
-        SharedString::from(format!("tag-{text}")),
-        pill_preset(variant).tag().child(text),
-    )
+    chip(format!("tag-{text}"), pill_preset(variant), text)
 }
 
 #[must_use]
 pub fn branch_pill(branch: &str) -> AnyElement {
     let branch = SharedString::from(branch.to_owned());
-    tagged(
-        SharedString::from(format!("tag-{branch}")),
-        pill_preset(PillVariant::Gray).tag().child(
-            h_flex()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "tag-{branch}-icon"
-                        ))))
-                        .test_support()
-                        .flex_shrink_0()
-                        .child(crate::icons::branch_icon()),
-                )
-                .child(
-                    div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "tag-{branch}-text"
-                        ))))
-                        .test_support()
-                        .test_text(branch.clone())
-                        .child(branch),
-                ),
-        ),
+    chip(
+        format!("tag-{branch}"),
+        pill_preset(PillVariant::Gray),
+        h_flex()
+            .gap(px(4.))
+            .child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "tag-{branch}-icon"
+                    ))))
+                    .test_support()
+                    .flex_shrink_0()
+                    .child(crate::icons::branch_icon()),
+            )
+            .child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "tag-{branch}-text"
+                    ))))
+                    .test_support()
+                    .test_text(branch.clone())
+                    .child(branch),
+            ),
     )
 }
 
@@ -344,10 +347,7 @@ pub fn status_pill_variant(status: EntryStatus) -> PillVariant {
 #[must_use]
 pub fn status_tag(_cx: &App, status: EntryStatus, text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
-    tagged(
-        SharedString::from(format!("tag-{text}")),
-        status_tag_preset(status).tag().child(text),
-    )
+    chip(format!("tag-{text}"), status_tag_preset(status), text)
 }
 
 #[must_use]

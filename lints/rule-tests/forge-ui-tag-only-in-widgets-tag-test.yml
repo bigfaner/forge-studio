@@ -1,0 +1,37 @@
+id: forge-ui-tag-only-in-widgets-tag
+valid:
+  - |
+    fn chip_cell(cx: &gpui_kit::App, variant: PillVariant, text: SharedString) -> AnyElement {
+        crate::common::widgets::chip("branch-chip", crate::common::widgets::pill_preset(variant), text)
+    }
+  - |
+    fn phase_label(phase: &Phase) -> String {
+        format!("{}", phase.tag())
+    }
+  - |
+    fn word(tag: &Tag) -> SharedString {
+        tag.label()
+    }
+invalid:
+  - |
+    fn chip(variant: PillVariant, text: SharedString) -> AnyElement {
+        pill_preset(variant).tag().child(text).into_any_element()
+    }
+  - |
+    fn chip(variant: PillVariant, text: SharedString) -> AnyElement {
+        crate::common::widgets::pill_preset(variant)
+            .tag()
+            .flex_none()
+            .child(text)
+            .into_any_element()
+    }
+  - |
+    fn badge() -> gpui_kit::component::tag::Tag {
+        TagPreset::SecondaryOutline
+            .tag()
+            .child("用户级")
+    }
+  - |
+    fn badge(state: MiniBadgeState, text: SharedString) -> AnyElement {
+        mini_badge_preset(state).tag().child(text).into_any_element()
+    }

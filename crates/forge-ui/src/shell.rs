@@ -38,7 +38,7 @@ use crate::catalog;
 use crate::common::bug_read::{ReadDiagSink, report_degraded};
 use crate::common::crumbs::{self, CrumbNode};
 use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
-use crate::common::widgets::{self, PillVariant, crumbs_bar, pill_preset, segmented};
+use crate::common::widgets::{self, PillVariant, chip, crumbs_bar, pill_preset, segmented};
 use crate::common::wire::{
     RailRetryHandler, RowClickHandler, TREE_RAIL_KEY_CONTEXT, TreeRailModel, TreeRailState,
     TreeRowKey,
@@ -2492,25 +2492,25 @@ fn project_row(
     let row_id = ElementId::Name(SharedString::from(format!("proj-row-{}", row.key)));
     let mut pills = h_flex().items_center().gap(px(4.)).flex_shrink_0();
     if row.pending > 0 {
-        pills = pills.child(
-            pill_preset(PillVariant::Amber)
-                .tag()
-                .child(format!("{} 待裁决", row.pending)),
-        );
+        pills = pills.child(chip(
+            format!("proj-pill-{}-pending", row.key),
+            pill_preset(PillVariant::Amber),
+            format!("{} 待裁决", row.pending),
+        ));
     }
     if row.bugs > 0 {
-        pills = pills.child(
-            pill_preset(PillVariant::Red)
-                .tag()
-                .child(format!("{} Bug", row.bugs)),
-        );
+        pills = pills.child(chip(
+            format!("proj-pill-{}-bugs", row.key),
+            pill_preset(PillVariant::Red),
+            format!("{} Bug", row.bugs),
+        ));
     }
     if row.running > 0 {
-        pills = pills.child(
-            pill_preset(PillVariant::Gray)
-                .tag()
-                .child(format!("{} ⟳", row.running)),
-        );
+        pills = pills.child(chip(
+            format!("proj-pill-{}-running", row.key),
+            pill_preset(PillVariant::Gray),
+            format!("{} ⟳", row.running),
+        ));
     }
     let popover = popover.clone();
     let studio = studio.clone();

@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::clipboard::copy_button_with_tooltip;
-use super::tag::{PillVariant, branch_pill, commit_pill, pill, pill_preset};
+use super::tag::{PillVariant, branch_pill, chip, commit_pill, pill, pill_preset};
 use crate::common::labels::{actor_label, bug_status_pill, short_id, time_label};
 
 pub type BugRowAction = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -327,10 +327,11 @@ fn recurrence_badge(
 
     let slot_id = ElementId::Name(SharedString::from(format!("{row_id}-recurrence-slot")));
     let btn_id = SharedString::from(format!("{row_id}-recurrence"));
-    let mut btn = Button::new(btn_id)
-        .xsmall()
-        .ghost()
-        .child(pill_preset(PillVariant::Amber).tag().child("复发"));
+    let mut btn = Button::new(btn_id).xsmall().ghost().child(chip(
+        "{row_id}-recurrence-chip",
+        pill_preset(PillVariant::Amber),
+        "复发",
+    ));
 
     if let Some(on_click) = on_click {
         btn = btn.on_click(move |_, window, cx| on_click(window, cx));
@@ -506,7 +507,12 @@ fn trailing_pills(
     let mut trailing = h_flex().flex_shrink_0().items_center().gap(px(6.));
 
     if let Some(error_type) = error_type.map(str::trim).filter(|ty| !ty.is_empty()) {
-        let tag = pill_preset(PillVariant::Gray).tag().child(
+        let tag = chip(
+            error_type_id.clone().map_or_else(
+                || SharedString::from(format!("tag-{error_type}")),
+                |id| SharedString::from(format!("{id}-chip")),
+            ),
+            pill_preset(PillVariant::Gray),
             div()
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(11.))

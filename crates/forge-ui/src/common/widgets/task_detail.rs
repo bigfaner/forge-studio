@@ -27,7 +27,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::common::bug_read::{ReadDiagSink, TaskDetailReader, report_degraded};
-use crate::common::widgets::{PillVariant, markdown_block, pill, pill_preset, tier_chip};
+use crate::common::widgets::{PillVariant, chip, markdown_block, pill, pill_preset, tier_chip};
 
 /// 任务详情弹窗 state：点开时按需读 1 次，同任务（slug/local_id）缓存命中不重拉。
 #[derive(Debug, Default)]
@@ -423,10 +423,14 @@ fn meta_value(id: ElementId, value: &MetaValue, links: &TaskDialogLinks, cx: &Ap
                     .into_any_element()
             }
         }
-        MetaValue::FixPill(label) => Button::new(id)
+        MetaValue::FixPill(label) => Button::new(id.clone())
             .xsmall()
             .ghost()
-            .child(pill_preset(PillVariant::Gray).tag().child(label.clone()))
+            .child(chip(
+                SharedString::from(format!("{id}-chip")),
+                pill_preset(PillVariant::Gray),
+                label.clone(),
+            ))
             .on_click({
                 let label = label.clone();
                 let on_dep_pill = Rc::clone(&links.on_dep_pill);

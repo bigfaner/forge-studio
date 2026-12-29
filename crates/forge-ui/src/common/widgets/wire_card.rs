@@ -9,7 +9,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, div, px,
 };
 
-use super::{PillVariant, pill_preset};
+use super::{PillVariant, chip, pill_preset};
 
 #[derive(Debug)]
 pub struct WireTaskCardFace<'a> {
@@ -46,11 +46,11 @@ pub fn wire_task_card_rows(face: &WireTaskCardFace<'_>, theme: &Theme) -> Vec<An
                     .child(SharedString::from(face.title)),
             )
             .children(face.pill.map(|(variant, text)| {
-                div()
-                    .id(ElementId::Name(SharedString::from(format!("tag-{text}"))))
-                    .test_support()
-                    .flex_shrink_0()
-                    .child(pill_preset(variant).tag().child(SharedString::from(text)))
+                chip(
+                    format!("tag-{text}"),
+                    pill_preset(variant),
+                    SharedString::from(text),
+                )
             }))
             .into_any_element(),
         h_flex()

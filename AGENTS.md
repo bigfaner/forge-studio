@@ -42,6 +42,7 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 | 设计或改动能力页、集成页、弹窗与 toast 的交互流程 | `docs/design/flow-and-interaction.md`（流程与横切约定；页面布局仍看 ui-design.md） | scope 含 `crates/forge-ui/src/{skills,experts,hooks,mcp,integration}_page.rs`、`common/dialogs.rs`、`common/widgets/` |
 | 写 forge-ui 页面或跨页共用 item | `lints/README.md`（`forge-ui-page-no-cross-import`：页面互不 import，共用下沉 common/ 或 pages/project/ 数据模块） | scope 含 `crates/forge-ui/src/pages/` |
 | forge-ui 消费内核读面类型 | `lints/README.md`（`forge-ui-no-kernel-internal-path`：只走 crate 根 re-export） | scope 含 `crates/forge-ui/src/` |
+| 写 forge-ui 状态胶囊 / chip | `lints/README.md`（`forge-ui-tag-only-in-widgets-tag`：禁在 widgets/tag.rs 之外裸取 `*Preset::tag()`，chip 经 `widgets::chip` / `pill` 产出，任何父布局下收缩到内容） | scope 含 `crates/forge-ui/src/` |
 | 写内核读面 SQL 的 ORDER BY | `lints/README.md`（`read-sql-no-uuid-id-tiebreak`：UUID id 列禁 tiebreak，改 rowid/seq/业务键） | scope 含内核 `src/` 且涉及 repos / 读面 SQL |
 | 写读面（筛选 / 分页 / 聚合） | `docs/conventions/coding.md#memory-filter`（非必要不内存筛选：SQL 侧完成，禁全表取回再 filter） | scope 含内核 `src/` 且涉及 repos / 读面 SQL |
 | 写读面批量聚合、事件流折叠、页面挂载或异步弹窗 | `docs/conventions/coding.md#read-perf`（只读连接、零 N+1、$O(E)$ 折叠、SQL 分页、挂载并行与弹窗秒开防重入） | scope 含 `studio_read/`、`timeline.rs`、`common/dialogs.rs` 或 `crates/forge-ui/src/pages/` 挂载装配 |

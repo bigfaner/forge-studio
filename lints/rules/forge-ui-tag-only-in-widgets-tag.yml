@@ -1,0 +1,28 @@
+id: forge-ui-tag-only-in-widgets-tag
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**"
+ignores:
+  - "crates/forge-ui/src/common/widgets/tag.rs"
+message: "widgets/tag.rs 之外直接取 gpui-kit Tag（*Preset::tag()）；chip 必须经 widgets::chip / pill 产出"
+note: |
+  修复：改用 widgets::chip(id, preset, content) 或 pill / mini_badge / status_tag / branch_pill 预设，由 chip 外壳保证带查询 id 并在任何父布局下收缩到内容。
+  根因：gpui-kit Tag 是块级 flex 盒，裸 .tag() 放进块级或列向父容器会撑满整格（ui-layout 判例 48c58c56）。
+  漏报边界：TagPreset 之外的 Tag 构造（Tag::secondary() 等）由 forge-ui-page-no-direct-tag 与 forge-ui-common-no-kernel 兜底；receiver 不以 *_preset(..) 或 TagPreset::* 结尾的同名方法（如 phase.tag()）不报。
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          kind: field_identifier
+          regex: '^tag$'
+    - has:
+        field: function
+        kind: field_expression
+        has:
+          field: value
+          regex: '(_preset\(.*\)|TagPreset::\w+)$'
