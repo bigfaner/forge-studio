@@ -189,6 +189,14 @@ fn read_json(file: &Path) -> Value {
     must(serde_json::from_str(&must(fs::read_to_string(file))))
 }
 
+fn codex_command(exe: &Path, cli: &str) -> String {
+    let call_operator = if cfg!(windows) { "& " } else { "" };
+    format!(
+        "{call_operator}\"{}\" hook {cli} --agent codex",
+        exe.display()
+    )
+}
+
 fn assert_four_codex_entries(hooks: &Value, expected_exe: Option<&Path>) {
     let pre = must_ref(hooks["PreToolUse"].as_array(), "PreToolUse 应为数组");
     assert_eq!(pre.len(), 1);
@@ -198,10 +206,7 @@ fn assert_four_codex_entries(hooks: &Value, expected_exe: Option<&Path>) {
     let pre_cmd = must_ref(pre[0]["hooks"][0]["command"].as_str(), "command 应为字符串");
     assert!(pre_cmd.ends_with("hook pre-tool-use --agent codex"));
     if let Some(exe) = expected_exe {
-        assert_eq!(
-            pre_cmd,
-            format!("\"{}\" hook pre-tool-use --agent codex", exe.display())
-        );
+        assert_eq!(pre_cmd, codex_command(exe, "pre-tool-use"));
     }
 
     for (event, cli) in [
@@ -220,10 +225,7 @@ fn assert_four_codex_entries(hooks: &Value, expected_exe: Option<&Path>) {
         );
         assert!(cmd.ends_with(&format!("hook {cli} --agent codex")));
         if let Some(exe) = expected_exe {
-            assert_eq!(
-                cmd,
-                format!("\"{}\" hook {cli} --agent codex", exe.display())
-            );
+            assert_eq!(cmd, codex_command(exe, cli));
         }
     }
 }
@@ -409,7 +411,7 @@ fn repeat_install_with_changed_exe_replaces_idempotently() {
     assert_eq!(pre[0]["matcher"], json!("Bash"));
     assert_eq!(
         pre[1]["hooks"][0]["command"],
-        json!("\"/new/bin/forge\" hook pre-tool-use --agent codex")
+        json!(codex_command(Path::new("/new/bin/forge"), "pre-tool-use"))
     );
     for (event, cli) in [
         ("SubagentStart", "worker-start"),
@@ -420,7 +422,7 @@ fn repeat_install_with_changed_exe_replaces_idempotently() {
         assert_eq!(groups.len(), 1);
         assert_eq!(
             groups[0]["hooks"][0]["command"],
-            json!(format!("\"/new/bin/forge\" hook {cli} --agent codex"))
+            json!(codex_command(Path::new("/new/bin/forge"), cli))
         );
     }
 

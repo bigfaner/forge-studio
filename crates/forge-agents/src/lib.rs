@@ -29,8 +29,8 @@ pub use capabilities::{
 pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, FieldKind,
     FieldSpec, HintScope, HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape,
-    Identity, InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
-    WorkerStartAssembly,
+    Identity, InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WindowsHookShell,
+    WorkerDetection, WorkerStartAssembly,
 };
 pub use digest::{file_digest, tree_digest};
 pub use envelope::{HookOutcome, render};

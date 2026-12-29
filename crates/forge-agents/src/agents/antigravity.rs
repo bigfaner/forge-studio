@@ -1,8 +1,8 @@
 use crate::definition::{
     AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HintScope,
     HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
-    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
-    WorkerStartAssembly,
+    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WindowsHookShell,
+    WorkerDetection, WorkerStartAssembly,
 };
 use crate::format::{DecisionTemplate, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat};
 use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
@@ -94,6 +94,7 @@ pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
     },
     hook: HookDefinition {
         install: HookInstall {
+            windows_shell: WindowsHookShell::Posix,
             shape: HooksShape::TopLevelKey("forge-studio"),
             entries: &[
                 (

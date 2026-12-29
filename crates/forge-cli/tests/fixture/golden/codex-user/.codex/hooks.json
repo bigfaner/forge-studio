@@ -4,7 +4,7 @@
       {
         "hooks": [
           {
-            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook pre-tool-use --agent codex",
+            "command": "& \"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook pre-tool-use --agent codex",
             "timeout": 10,
             "type": "command"
           }
@@ -16,7 +16,7 @@
       {
         "hooks": [
           {
-            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook stop --agent codex",
+            "command": "& \"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook stop --agent codex",
             "timeout": 10,
             "type": "command"
           }
@@ -27,7 +27,7 @@
       {
         "hooks": [
           {
-            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook worker-start --agent codex",
+            "command": "& \"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook worker-start --agent codex",
             "timeout": 10,
             "type": "command"
           }
@@ -38,7 +38,7 @@
       {
         "hooks": [
           {
-            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook worker-stop --agent codex",
+            "command": "& \"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook worker-stop --agent codex",
             "timeout": 10,
             "type": "command"
           }

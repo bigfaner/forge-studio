@@ -1,8 +1,8 @@
 use crate::definition::{
     AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HintScope,
     HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
-    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
-    WorkerStartAssembly,
+    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WindowsHookShell,
+    WorkerDetection, WorkerStartAssembly,
 };
 use crate::format::{EnvelopeFill, ExpertFormat, HookEnvelope, McpFormat, TomlRules};
 use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
@@ -73,6 +73,7 @@ pub(crate) const CODEX: AgentDefinition = AgentDefinition {
     hook: HookDefinition {
         install: HookInstall {
             shape: HooksShape::HooksKey,
+            windows_shell: WindowsHookShell::PowerShell,
             entries: &[
                 (
                     HookEvent::PreToolUse,

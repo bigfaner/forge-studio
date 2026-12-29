@@ -12,3 +12,4 @@
 - `run-tasks/SKILL.md` 六格刷新：来源提交 `c0216ed`（run-tasks 技能文本改版）之上用同一采集命令重产出该文件，其余文件仍为 `12f8940` 产物；rebase 整合时随 origin 改动更新。
 - 平台：Windows x86_64（金样为平台产物；hooks 命令与 MCP 配置中的 exe 绝对路径由比对侧
   `install_golden.rs` 统一替换为 `<EXE>` 后逐字节比对）。
+- codex 两格的 `.codex/hooks.json`：Windows 上 Codex 以 PowerShell 执行 hook，命令改为调用运算符形式 `& "<EXE>" hook …`（bug 45c36229）；其余文件仍为上述基线产物。

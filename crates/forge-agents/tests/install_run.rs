@@ -15,7 +15,8 @@ use tempfile::TempDir;
 use toml_edit::DocumentMut;
 
 use forge_agents::{
-    Agent, EXPERTS, HintScope, HookEntry, HooksShape, SKILLS, Scope, TENETS, expert_file,
+    Agent, EXPERTS, HintScope, HookEntry, HooksShape, SKILLS, Scope, TENETS, WindowsHookShell,
+    expert_file,
     install::{InstallError, InstallRequest, run},
     render_expert, render_method_text, render_skill_files,
 };
@@ -114,6 +115,12 @@ fn parse_json(file: &Path) -> Value {
 
 fn expected_hook_commands(agent: Agent, exe: &Path) -> Vec<String> {
     let def = agent.definition();
+    let call_operator =
+        if cfg!(windows) && def.hook.install.windows_shell == WindowsHookShell::PowerShell {
+            "& "
+        } else {
+            ""
+        };
     def.hook
         .install
         .entries
@@ -126,7 +133,7 @@ fn expected_hook_commands(agent: Agent, exe: &Path) -> Vec<String> {
                 HookEntry::Stop => "stop",
             };
             format!(
-                "\"{}\" hook {cli} --agent {}",
+                "{call_operator}\"{}\" hook {cli} --agent {}",
                 exe.display(),
                 def.identity.cli_name
             )

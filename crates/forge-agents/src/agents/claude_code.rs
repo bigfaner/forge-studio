@@ -1,7 +1,8 @@
 use crate::definition::{
     AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HookDefinition,
     HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition,
-    SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
+    SessionParamMerge, ToolCallShape, ToolNames, WindowsHookShell, WorkerDetection,
+    WorkerStartAssembly,
 };
 use crate::format::{EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat};
 use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
@@ -79,6 +80,7 @@ pub(crate) const CLAUDE_CODE: AgentDefinition = AgentDefinition {
     },
     hook: HookDefinition {
         install: HookInstall {
+            windows_shell: WindowsHookShell::Posix,
             shape: HooksShape::HooksKey,
             entries: &[
                 (

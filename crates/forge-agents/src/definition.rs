@@ -76,8 +76,15 @@ pub enum FieldKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsHookShell {
+    Posix,
+    PowerShell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HookInstall {
     pub shape: HooksShape,
+    pub windows_shell: WindowsHookShell,
     pub entries: &'static [(HookEvent, Option<&'static str>, HookEntry)],
     pub keep_empty_hooks_on_uninstall: bool,
 }
@@ -304,6 +311,7 @@ mod tests {
             claude,
             HookInstall {
                 shape: HooksShape::HooksKey,
+                windows_shell: WindowsHookShell::Posix,
                 entries: &[
                     (
                         HookEvent::PreToolUse,
@@ -322,6 +330,7 @@ mod tests {
             agy,
             HookInstall {
                 shape: HooksShape::TopLevelKey("forge-studio"),
+                windows_shell: WindowsHookShell::Posix,
                 entries: &[
                     (
                         HookEvent::PreToolUse,
@@ -339,6 +348,7 @@ mod tests {
             codex,
             HookInstall {
                 shape: HooksShape::HooksKey,
+                windows_shell: WindowsHookShell::PowerShell,
                 entries: &[
                     (
                         HookEvent::PreToolUse,

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use crate::definition::{AgentDefinition, HookEntry, HookEvent, HooksShape};
+use crate::definition::{AgentDefinition, HookEntry, HookEvent, HooksShape, WindowsHookShell};
 
 const HOOKS_KEY: &str = "hooks";
 const TIMEOUT: u64 = 10;
@@ -71,12 +71,14 @@ fn entries(definition: &AgentDefinition) -> Vec<Entry> {
 }
 
 pub(crate) fn command(exe: &Path, entry: &Entry, definition: &AgentDefinition) -> String {
-    format!(
-        "\"{}\" hook {} --agent {}",
-        exe.display(),
-        entry.cli,
-        definition.identity.cli_name
-    )
+    let tail = format!(
+        "hook {} --agent {}",
+        entry.cli, definition.identity.cli_name
+    );
+    if cfg!(windows) && definition.hook.install.windows_shell == WindowsHookShell::PowerShell {
+        return format!("& \"{}\" {tail}", exe.display());
+    }
+    format!("\"{}\" {tail}", exe.display())
 }
 
 fn handler(command_text: &str) -> Value {
@@ -612,6 +614,57 @@ mod tests {
         assert_eq!(
             command(&exe(), &entry, definition),
             "\"C:\\tools\\forge.exe\" hook stop --agent claude"
+        );
+    }
+
+    #[cfg(windows)]
+    fn codex_entry() -> Entry {
+        Entry {
+            event: "PreToolUse",
+            matcher: Some("mcp__forge__.*"),
+            cli: "pre-tool-use",
+        }
+    }
+
+    #[cfg(windows)]
+    fn powershell_verdict(command_line: &str) -> String {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!(
+                "{command_line}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+            ))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("应能启动 powershell");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codex_command_on_windows_uses_powershell_call_operator() {
+        assert_eq!(
+            command(&exe(), &codex_entry(), Agent::Codex.definition()),
+            "& \"C:\\tools\\forge.exe\" hook pre-tool-use --agent codex"
+        );
+        assert_eq!(
+            command(&exe(), &codex_entry(), Agent::ClaudeCode.definition()),
+            "\"C:\\tools\\forge.exe\" hook pre-tool-use --agent claude"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn codex_command_parses_in_powershell_while_quoted_exe_does_not() {
+        let exe = std::env::current_exe().expect("测试二进制路径");
+        let command_line = command(&exe, &codex_entry(), Agent::Codex.definition());
+        assert!(
+            !powershell_verdict(&command_line).contains("ParserError"),
+            "Codex 在 Windows 上以 PowerShell 执行 hook，命令必须可解析"
+        );
+        let quoted = format!("\"{}\" hook pre-tool-use --agent codex", exe.display());
+        assert!(
+            powershell_verdict(&quoted).contains("ParserError"),
+            "对照：引号可执行路径在 PowerShell 下不可解析"
         );
     }
 
