@@ -281,7 +281,7 @@ pub fn install_badges(cx: &App, badges: &[InstallBadge]) -> impl IntoElement {
 #[must_use]
 pub fn status_word(status: EntryStatus) -> &'static str {
     match status {
-        EntryStatus::Installed => "已装",
+        EntryStatus::Installed => "已安装",
         EntryStatus::Missing => crate::common::labels::ENTRY_MISSING_LABEL,
         EntryStatus::Stale => "待更新",
         EntryStatus::PendingUninstall => "待卸载",
@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn status_words_carry_state_semantics() {
-        assert_eq!(status_word(EntryStatus::Installed), "已装");
+        assert_eq!(status_word(EntryStatus::Installed), "已安装");
         assert_eq!(status_word(EntryStatus::Missing), "未安装");
         assert_eq!(status_word(EntryStatus::Stale), "待更新");
         assert_eq!(status_word(EntryStatus::PendingUninstall), "待卸载");
