@@ -4,6 +4,19 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      target:
+        description: Platform to build (all = the full release matrix)
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-amd64
+          - windows-arm64
+          - macos-arm64
+          - macos-amd64
+          - linux-amd64
+          - linux-arm64
 
 permissions:
   contents: read
@@ -15,19 +28,37 @@ env:
   CARGO_BUILD_JOBS: 4
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          rows='[
+            {"os":"windows","arch":"amd64","runner":"windows-latest"},
+            {"os":"windows","arch":"arm64","runner":"windows-11-arm"},
+            {"os":"macos","arch":"arm64","runner":"macos-latest"},
+            {"os":"macos","arch":"amd64","runner":"macos-15-intel"},
+            {"os":"linux","arch":"amd64","runner":"ubuntu-latest"},
+            {"os":"linux","arch":"arm64","runner":"ubuntu-24.04-arm"}
+          ]'
+          target="${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}"
+          if [ "$target" = all ]; then
+            selected="$(jq -c '.' <<< "$rows")"
+          else
+            selected="$(jq -c --arg t "$target" 'map(select(.os + "-" + .arch == $t))' <<< "$rows")"
+          fi
+          echo "matrix={\"include\":$selected}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     name: build ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { os: windows, arch: amd64, runner: windows-latest }
-          - { os: windows, arch: arm64, runner: windows-11-arm }
-          - { os: macos, arch: arm64, runner: macos-latest }
-          - { os: macos, arch: amd64, runner: macos-15-intel }
-          - { os: linux, arch: amd64, runner: ubuntu-latest }
-          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -104,7 +135,7 @@ jobs:
 
   release:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
