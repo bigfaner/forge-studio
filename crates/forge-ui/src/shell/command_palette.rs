@@ -86,11 +86,7 @@ const FIXED_PAGES: [(NavTarget, &str, &str); 8] = [
         "Agent · 专家",
         "agent expert",
     ),
-    (
-        NavTarget::AgentMcp { expand: None },
-        "Agent · MCP",
-        "agent mcp",
-    ),
+    (NavTarget::AgentMcp, "Agent · MCP", "agent mcp"),
     (
         NavTarget::AgentHooks { expand: None },
         "Agent · Hooks",

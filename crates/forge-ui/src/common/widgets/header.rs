@@ -64,6 +64,8 @@ pub fn page_header_with_leading(
     let border = theme.border;
     let title_bar = theme.title_bar;
     h_flex()
+        .id("page-header-bar")
+        .test_support()
         .h(px(38.))
         .flex_shrink_0()
         .px(px(16.))
@@ -80,6 +82,8 @@ pub fn page_header_with_leading(
                 .gap_2()
                 .child(
                     div()
+                        .id("page-header-title")
+                        .test_support()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),

@@ -2,7 +2,7 @@
 //! Agent 选择器切换与不支持项静默/禁行胶囊。
 
 use super::support::{
-    click, expect_viewport, page_of, scenario, scenarios_on, select_agent,
+    click, expect_picker_leading, expect_viewport, page_of, scenario, scenarios_on, select_agent,
 };
 use forge_ui::Studio;
 use forge_ui::catalog;
@@ -100,6 +100,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         "hooks-cards-default",
         vec![
             Step::ExpectState(Box::new(expect_default_cards)),
+            Step::ExpectState(expect_picker_leading("hooks-agent-picker")),
             Step::Snapshot("hooks-cards-default"),
         ],
     );

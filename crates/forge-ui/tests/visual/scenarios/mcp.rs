@@ -1,21 +1,24 @@
-//! MCP 页走查：用户级/项目级 Collapsible 卡片平铺、折叠线以下先滚入视口再展开、
-//! 手工命令换行不裁切、Agent 选择器切换与复制反馈。
+//! MCP 页走查：一服务一张正本卡、用户级/项目级只作安装状态并列、卡头折叠与展开、
+//! Agent 选择器在页头左侧、手工命令换行不裁切、切换 Agent 与复制反馈。
 
 use super::settings::seed_stale_mcp;
 use super::skills::badge_fixture_steps;
 use super::support::{
-    agent_card_ix, click, expect_viewport, page_of, scenario, scenarios_on, select_agent,
+    agent_card_ix, click, expect_picker_leading, expect_viewport, page_of, scenario, scenarios_on,
+    select_agent,
 };
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::mcp_page::{McpPage, user_root};
 use forge_ui::pages::PageId;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px, size};
+use gpui_kit::{App, ElementId, Pixels, Size, Window, px, size};
 
-use crate::harness::{Anchor, Scenario, Step, id, settle_when};
+use crate::harness::{Scenario, Step, id, settle_when};
 
 const MCP_VIEWPORT: Size<Pixels> = size(px(1280.), px(820.));
+const USER_STATUS: &str = "mcp-user-status";
+const PROJECT_STATUS: &str = "mcp-project-status";
 
 fn at_1280_scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
     let mut all = vec![
@@ -44,7 +47,7 @@ fn expect_mcp_selected(studio: &Studio, cx: &App, display_name: &str) {
 
 fn expect_mcp_default(studio: &Studio, window: &Window, cx: &App) {
     expect_mcp_selected(studio, cx, catalog::agent_display_names()[0]);
-    for anchor in ["mcp-agent-picker", "mcp-user-card", "mcp-project-card"] {
+    for anchor in ["mcp-agent-picker", "mcp-card", USER_STATUS, PROJECT_STATUS] {
         assert!(
             window
                 .try_find(ElementId::from(anchor))
@@ -52,33 +55,41 @@ fn expect_mcp_default(studio: &Studio, window: &Window, cx: &App) {
             "{anchor} 应在场且可见"
         );
     }
-    let user_card = window.find(ElementId::from("mcp-user-card")).bounds();
+    for gone in ["mcp-user-card", "mcp-project-card"] {
+        assert!(
+            window.try_find(ElementId::from(gone)).is_none(),
+            "{gone}：不再按作用域铺两张同配置卡"
+        );
+    }
+    let card = window.find(ElementId::from("mcp-card")).bounds();
     let register_value = window
-        .find(ElementId::from("mcp-user-copy-register-value"))
+        .find(ElementId::from("mcp-copy-register-value"))
         .bounds();
-    let register_btn = window.find(ElementId::from("mcp-user-copy-register")).bounds();
+    let register_btn = window.find(ElementId::from("mcp-copy-register")).bounds();
     assert!(
-        register_value.origin.x >= user_card.origin.x
-            && register_value.right() <= user_card.right()
-            && register_btn.right() <= user_card.right(),
-        "手工登记命令与复制按钮必须完整落在用户级卡片内，value={register_value:?} btn={register_btn:?} card={user_card:?}"
+        register_value.origin.x >= card.origin.x
+            && register_value.right() <= card.right()
+            && register_btn.right() <= card.right(),
+        "手工登记命令与复制按钮必须完整落在正本卡内，value={register_value:?} btn={register_btn:?} card={card:?}"
     );
+    let user_pill = window.find(ElementId::from("tag-用户级 · 注册表登记")).bounds();
+    let project_row = window.find(ElementId::from(PROJECT_STATUS)).bounds();
     assert!(
-        window
-            .try_find(ElementId::from("mcp-project-copy-target"))
-            .is_none(),
-        "默认项目级卡片应处于折叠态"
+        user_pill.bottom() <= project_row.origin.y,
+        "用户级状态行应排在项目级状态行之上：pill={user_pill:?} project={project_row:?}"
     );
 }
 
 fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
+    let forge_home = catalog::forge_home();
+    let exe = catalog::forge_cli_location(&forge_home).map(|location| location.path);
     let expected = catalog::mcp_view(
         agent_card_ix("Claude Code"),
         forge_agents::Scope::User,
         &user_root(),
         &user_root(),
-        None,
-        &user_root(),
+        exe.as_deref(),
+        &forge_home,
     )
     .registration
     .manual
@@ -108,39 +119,13 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         "mcp-cards-default",
         vec![
             Step::ExpectState(Box::new(expect_mcp_default)),
+            Step::ExpectState(expect_picker_leading("mcp-agent-picker")),
             Step::Snapshot("mcp-cards-default"),
         ],
     );
 
-    let mut project_expand_steps = badge_fixture_steps(PageId::Mcp);
-    project_expand_steps.extend([
-        Step::Resize { size: MCP_VIEWPORT },
-        Step::ExpectState(expect_viewport(MCP_VIEWPORT)),
-        Step::Scroll {
-            control: "滚动 MCP 卡片区使项目级卡片入视口",
-            at: Anchor::At(point(px(640.), px(400.))),
-            delta: point(px(0.), px(-800.)),
-        },
-        settle_when("项目级卡片标题滚入视口", |_, window, _| {
-            window
-                .try_find(ElementId::from("mcp-project-header"))
-                .is_some_and(|el| {
-                    el.visible()
-                        && el.bounds().bottom() <= window.viewport_size().height - px(48.)
-                })
-        }),
-        click("展开项目级 MCP 卡片", id("mcp-project-header")),
-        settle_when("项目级卡片内容展开", |_, window, _| {
-            window
-                .try_find(ElementId::from("mcp-project-copy-target"))
-                .is_some_and(|el| el.visible())
-        }),
-        Step::Snapshot("mcp-project-expanded"),
-    ]);
-    let project_expand = scenario("mcp-project-scroll-expand", project_expand_steps);
-
     let mut switch_and_copy_steps = vec![
-        click("复制用户级手工登记命令", id("mcp-user-copy-register")),
+        click("复制手工登记命令", id("mcp-copy-register")),
         Step::ExpectState(Box::new(expect_mcp_clipboard_register)),
     ];
     switch_and_copy_steps.extend(select_agent("mcp-agent-picker", codex_ix));
@@ -152,22 +137,55 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             expect_mcp_selected(studio, cx, "Codex");
             assert!(
                 window
-                    .try_find(ElementId::from("mcp-user-copy-snippet"))
+                    .try_find(ElementId::from("mcp-copy-snippet"))
                     .is_some_and(|el| el.visible()),
-                "Codex 用户级卡片应展示文件配置片段复制按钮"
+                "Codex 正本卡应展示文件配置片段复制按钮"
             );
         })),
         Step::Snapshot("mcp-agent-codex"),
     ]);
     let agent_switch_copy = at_1280_scenario("mcp-agent-switch-and-copy", switch_and_copy_steps);
 
+    let mut collapse_steps = badge_fixture_steps(PageId::Mcp);
+    collapse_steps.extend([
+        Step::Resize { size: MCP_VIEWPORT },
+        Step::ExpectState(expect_viewport(MCP_VIEWPORT)),
+        settle_when("正本卡头滚入视口", |_, window, _| {
+            window
+                .try_find(ElementId::from("mcp-header"))
+                .is_some_and(|el| el.visible())
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let user = window.find(ElementId::from(USER_STATUS)).bounds();
+            let project = window.find(ElementId::from(PROJECT_STATUS)).bounds();
+            let card = window.find(ElementId::from("mcp-card")).bounds();
+            assert!(
+                user.right() <= card.right() && project.right() <= card.right(),
+                "两级作用域行应并列落在同一张正本卡内：user={user:?} project={project:?} card={card:?}"
+            );
+        })),
+        click("收起 MCP 正本卡", id("mcp-header")),
+        settle_when("正本卡收起", |_, window, _| {
+            window.try_find(ElementId::from(PROJECT_STATUS)).is_none()
+        }),
+        Step::Snapshot("mcp-card-collapsed"),
+        click("展开 MCP 正本卡", id("mcp-header")),
+        settle_when("项目级落点复制钮重新可见", |_, window, _| {
+            window
+                .try_find(ElementId::from("mcp-project-copy-target"))
+                .is_some_and(|el| el.visible())
+        }),
+        Step::Snapshot("mcp-card-expanded"),
+    ]);
+    let collapse_expand = scenario("mcp-card-collapse-expand", collapse_steps);
+
     let mut all = scenarios_on(PageId::Mcp, vec![default_cards, agent_switch_copy]);
-    all.push(project_expand);
+    all.push(collapse_expand);
     all.push(stale_scenario(codex_ix));
     all
 }
 
-/// ui-usage §7 ⑧：登记内容过期的用户级卡头「待更新」+ 说明行写登记事实。
+/// ui-usage §7 ⑧：登记内容过期的用户级状态行「待更新」+ 说明行写登记事实。
 fn stale_scenario(codex_ix: usize) -> Scenario {
     let mut steps = vec![
         Step::Resize { size: MCP_VIEWPORT },
@@ -176,13 +194,21 @@ fn stale_scenario(codex_ix: usize) -> Scenario {
             describe: "预置替身 CLI 与 Codex 过期的 forge 登记",
             action: Box::new(|_, _, _| seed_stale_mcp()),
         },
+        Step::Act {
+            describe: "Forge CLI 变更后按生产口径失效 MCP 页视图",
+            action: Box::new(|studio, _, cx| {
+                studio.update(cx, |studio, cx| {
+                    studio.invalidate(forge_ui::ShellStatus::ForgeCliChanged, cx);
+                });
+            }),
+        },
     ];
     steps.extend(super::support::click_sidebar(PageId::Mcp));
     steps.extend(select_agent("mcp-agent-picker", codex_ix));
     steps.extend([
-        settle_when("Codex 用户级卡显示待更新与说明行", |_, window, _| {
+        settle_when("Codex 用户级状态行显示待更新与说明行", |_, window, _| {
             window
-                .try_find(ElementId::from("tag-待更新"))
+                .try_find(ElementId::from("tag-用户级 · 待更新"))
                 .is_some_and(|el| el.visible())
                 && window
                     .try_find(ElementId::from("mcp-user-reason"))
@@ -190,19 +216,16 @@ fn stale_scenario(codex_ix: usize) -> Scenario {
         }),
         Step::ExpectState(Box::new(move |studio, window, cx| {
             expect_mcp_selected(studio, cx, "Codex");
-            let header = window.find(ElementId::from("mcp-user-header")).bounds();
-            let tag = window.find(ElementId::from("tag-待更新")).bounds();
+            let row = window.find(ElementId::from(USER_STATUS)).bounds();
+            let tag = window.find(ElementId::from("tag-用户级 · 待更新")).bounds();
             assert!(
-                tag.bottom() <= header.bottom() + px(1.),
-                "「待更新」应在卡头：tag={tag:?} header={header:?}"
+                tag.bottom() <= row.bottom() + px(1.),
+                "「待更新」应在用户级状态行：tag={tag:?} row={row:?}"
             );
-            let reason_box = window
-                .find(ElementId::from("mcp-user-reason"))
-                .bounds();
-            let key = window.find(ElementId::from("kv-key-说明")).bounds();
+            let reason_box = window.find(ElementId::from("mcp-user-reason")).bounds();
             assert!(
-                key.right() <= reason_box.origin.x && key.origin.y < reason_box.bottom(),
-                "过期字段应落在「说明」行右侧：key={key:?} reason={reason_box:?}"
+                reason_box.origin.y >= tag.bottom() - px(1.) && reason_box.right() <= row.right(),
+                "说明应落在状态行下方：tag={tag:?} reason={reason_box:?} row={row:?}"
             );
             // 说明行文案未注册 test_text：内容经同一读面复算取证，画面以截图取证。
             let forge_home = catalog::forge_home();

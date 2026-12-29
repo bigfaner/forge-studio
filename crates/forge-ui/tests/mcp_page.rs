@@ -1,5 +1,5 @@
-//! MCP 页「待更新」胶囊与说明行、未找到 Forge CLI 时的展开态片段位：
-//! 壳内导航到 MCP 页，按真实读面（临时 HOME 下预置的 Agent 配置）断言卡头与展开态。
+//! MCP 页正本卡「待更新」胶囊与说明行、未找到 Forge CLI 时的片段位：
+//! 壳内导航到 MCP 页，按真实读面（临时 HOME 下预置的 Agent 配置）断言作用域行与卡体。
 //!
 //! 用户级根取自 `HOME` 环境变量，走隔离子进程：runner 持临时 FORGE_HOME 起子进程
 //! 执行内层 `#[gpui_kit::test]`，避免测试进程共享真实环境。
@@ -31,12 +31,12 @@ use gpui_kit::{AppContext as _, ElementId, Entity, TestAppContext, Window, Windo
 
 const ISOLATION_MARKER: &str = "FORGE_MCP_PAGE_ISOLATED";
 const SERVICE: &str = "forge";
-const USER_CARD: &str = "mcp-user-card";
-const STALE_PILL: &str = "tag-待更新";
-const REGISTERED_PILL: &str = "tag-已登记";
+const CARD: &str = "mcp-card";
+const STALE_PILL: &str = "tag-用户级 · 待更新";
+const REGISTERED_PILL: &str = "tag-用户级 · 已登记";
 const REASON_ROW: &str = "mcp-user-reason";
-const SNIPPET_MISSING: &str = "mcp-user-snippet-missing";
-const SNIPPET_COPY: &str = "mcp-user-copy-snippet";
+const SNIPPET_MISSING: &str = "mcp-snippet-missing";
+const SNIPPET_COPY: &str = "mcp-copy-snippet";
 
 const INNER_TESTS: [&str; 3] = [
     "stale_entry_shows_amber_pill_and_registered_facts",
@@ -132,12 +132,7 @@ fn open_page(cx: &mut TestAppContext, agent_ix: usize) -> (WindowHandle<Root>, E
     let studio = entity.expect("壳实体");
     cx.run_until_parked();
     studio.update(cx, |studio, _| {
-        studio.navigate(
-            NavTarget::AgentMcp {
-                expand: Some("user".to_string()),
-            },
-            None,
-        );
+        studio.navigate(NavTarget::AgentMcp, None);
     });
     let mut previous = None;
     for _ in 0..5 {
@@ -217,7 +212,7 @@ fn visible(window: WindowHandle<Root>, cx: &mut TestAppContext, id: &'static str
 fn in_card(window: WindowHandle<Root>, cx: &mut TestAppContext, id: &'static str) -> bool {
     snapshot(window, cx, |window| {
         window
-            .within(ElementId::from(USER_CARD))
+            .within(ElementId::from(CARD))
             .try_find(id)
             .is_some_and(|element| element.visible())
     })
@@ -231,7 +226,7 @@ fn stale_entry_shows_amber_pill_and_registered_facts(cx: &mut TestAppContext) {
     let user_root = forge_ui::mcp_page::user_root();
     let forge_home = forge_ui::catalog::forge_home();
     let (ix, agent) = json_agent();
-    write_executable(&forge_home.join("bin").join("forge"));
+    write_executable(&forge_infra::forge_home::forge_cli_path(&forge_home));
     seed_entry(
         &mcp_file(agent, &user_root),
         Some("/old/bin/forge"),
@@ -239,7 +234,10 @@ fn stale_entry_shows_amber_pill_and_registered_facts(cx: &mut TestAppContext) {
     );
 
     let (window, _page) = open_page(cx, ix);
-    assert!(in_card(window, cx, STALE_PILL), "卡头应显示「待更新」");
+    assert!(
+        in_card(window, cx, STALE_PILL),
+        "用户级作用域行应显示「待更新」"
+    );
     assert!(
         visible(window, cx, REASON_ROW),
         "过期条目展开态应有「说明」行"
@@ -265,7 +263,7 @@ fn current_entry_shows_registered_without_reason(cx: &mut TestAppContext) {
     let user_root = forge_ui::mcp_page::user_root();
     let forge_home = forge_ui::catalog::forge_home();
     let (ix, agent) = json_agent();
-    let exe = forge_home.join("bin").join("forge");
+    let exe = forge_infra::forge_home::forge_cli_path(&forge_home);
     write_executable(&exe);
     seed_entry(
         &mcp_file(agent, &user_root),
@@ -278,7 +276,10 @@ fn current_entry_shows_registered_without_reason(cx: &mut TestAppContext) {
     assert_eq!(card_status(&view), McpStatus::Ready);
 
     let (window, _page) = open_page(cx, ix);
-    assert!(in_card(window, cx, REGISTERED_PILL), "卡头应显示「已登记」");
+    assert!(
+        in_card(window, cx, REGISTERED_PILL),
+        "用户级作用域行应显示「已登记」"
+    );
     assert!(
         !in_card(window, cx, STALE_PILL),
         "一致条目不得显示「待更新」"
@@ -319,7 +320,7 @@ fn missing_forge_cli_renders_snippet_hint_instead_of_commands(cx: &mut TestAppCo
     let (window, _page) = open_page(cx, ix);
     assert!(
         in_card(window, cx, REGISTERED_PILL),
-        "卡头状态按读面给「已登记」"
+        "用户级作用域行状态按读面给「已登记」"
     );
     assert!(
         visible(window, cx, REASON_ROW),
@@ -331,7 +332,7 @@ fn missing_forge_cli_renders_snippet_hint_instead_of_commands(cx: &mut TestAppCo
     );
     assert!(!visible(window, cx, SNIPPET_COPY), "不渲染配置片段复制按钮");
     assert!(
-        !visible(window, cx, "mcp-user-copy-register"),
+        !visible(window, cx, "mcp-copy-register"),
         "不渲染占位登记命令"
     );
 }

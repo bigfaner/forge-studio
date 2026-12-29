@@ -8,7 +8,6 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::Collapsible;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::DialogId;
@@ -32,7 +31,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate, KeystrokeEvent,
     MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    Window, div, px, relative, white,
 };
 
 use crate::catalog;
@@ -1862,13 +1861,13 @@ impl Studio {
                             ),
                     )
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border))
-                    .child(self.render_project_switch(cx))
-                    .child(palette_trigger(cx))
-                    .child(self.render_nav_history(cx))
-                    .child(self.render_left_tree_toggle(cx))
-                    .child(self.render_crumbs(window, cx)),
+                    .child(titlebar_control(self.render_project_switch(cx)))
+                    .child(titlebar_control(palette_trigger(cx)))
+                    .child(titlebar_control(self.render_nav_history(cx)))
+                    .child(titlebar_control(self.render_left_tree_toggle(cx)))
+                    .child(titlebar_control(self.render_crumbs(window, cx))),
             )
-            .child(self.render_right_drawer_toggle(cx))
+            .child(titlebar_control(self.render_right_drawer_toggle(cx)))
     }
 
     fn render_nav_history(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -2100,21 +2099,14 @@ impl Studio {
                     .test_support(),
             )
             .when(badge > 0, |this| {
-                let right = badge_label_end_inset(badge);
                 this.child(
                     div()
                         .id("nav-badge-rail")
                         .test_support()
                         .absolute()
                         .top(px(0.))
-                        .right(right)
-                        .child(
-                            Badge::new()
-                                .count(badge)
-                                .max(99)
-                                .color(dot_color(DOT_AMBER))
-                                .small(),
-                        ),
+                        .right(px(2.))
+                        .child(nav_badge_chip(badge)),
                 )
             })
             .into_any_element()
@@ -2583,7 +2575,7 @@ fn nav_level(target: &NavTarget) -> Option<u8> {
         | NavTarget::Settings
         | NavTarget::AgentIntegration { .. }
         | NavTarget::AgentHooks { .. }
-        | NavTarget::AgentMcp { .. } => None,
+        | NavTarget::AgentMcp => None,
     }
 }
 
@@ -2594,6 +2586,16 @@ fn palette_trigger(cx: &Context<Studio>) -> impl IntoElement + use<> {
         .tooltip("快速跳转")
         .child(command_palette::shortcut_kbd(cx.platform_info().os))
         .on_click(cx.listener(|studio, _, window, cx| studio.toggle_palette(window, cx)))
+}
+
+/// TitleBar 整行是窗口拖拽区：Windows 下按下经 HTCAPTION 走非客户区消息，
+/// 传播未截断即交 DefWindowProc 进入系统移动循环、吞掉释放，按钮 click 永不触发；
+/// 顶栏交互子元素统一包一层按下即截断传播的 wrapper。
+fn titlebar_control(child: impl IntoElement) -> AnyElement {
+    div()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(child)
+        .into_any_element()
 }
 
 fn root_history_entry() -> HistoryEntry {
@@ -2674,7 +2676,7 @@ pub fn crumb_nodes(
             | NavTarget::Settings
             | NavTarget::AgentIntegration { .. }
             | NavTarget::AgentHooks { .. }
-            | NavTarget::AgentMcp { .. } => {}
+            | NavTarget::AgentMcp => {}
             NavTarget::Roadmap { slug } => nodes.push(CrumbNode::Roadmap { slug: slug.clone() }),
             NavTarget::Milestone { id, .. } => {
                 let label = milestone_label(id).unwrap_or_else(|| id.clone());
@@ -2856,58 +2858,42 @@ fn rail_button_id(group: PageGroup, order: u32) -> ElementId {
     }
 }
 
-fn nav_badge(count: usize) -> Badge {
-    Badge::new()
-        .count(count)
-        .max(99)
-        .color(dot_color(DOT_AMBER))
-        .small()
-}
-
-/// Badge 计数徽标的字符位数（>99 显示 `99+`，3 位）。
-fn badge_label_len(count: usize) -> usize {
-    if count > 99 {
-        3
-    } else {
-        count.to_string().len()
-    }
-}
-
-/// 展开侧栏菜单行徽标绘制右缘距行右缘的内边距：行内边距 p_2(8) − 补位回落 2px，
-/// 与位数无关（ui-usage §4.3）。
+/// 展开侧栏菜单行计数 chip 右缘距行右缘的内边距（行内边距 p_2 = 8 ≥ 此值，ui-usage §4.3）。
 pub const NAV_BADGE_ROW_INSET: f32 = 6.;
 
-/// 计数徽标自锚点右缘向右溢出 4px/位（Badge `inset_e` 负值）。徽标锚点按
-/// 位数左移该量：折叠栏里右缘恒在钮缘外 2px、不出 48px 栏；展开侧栏菜单行
-/// `p_2` + `overflow_x_hidden` 下，右缘距行边界恒 [NAV_BADGE_ROW_INSET]。
-fn badge_label_end_inset(count: usize) -> Pixels {
-    #[expect(clippy::cast_precision_loss, reason = "徽标位数 ≤3，f32 精度足够")]
-    let digits = badge_label_len(count) as f32;
-    px(4. * digits - 2.)
+/// 行内计数 chip：按内容定宽、琥珀底白字，在布局流内右对齐，
+/// 不依赖 absolute 徽标的溢出补位（两位数以上不再被行缘裁切）。
+fn nav_badge_chip(count: usize) -> impl IntoElement {
+    let label = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    h_flex()
+        .id("nav-badge-chip")
+        .test_support()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(dot_color(DOT_AMBER))
+        .text_color(white())
+        .text_size(px(10.))
+        .line_height(relative(1.))
+        .py_0p5()
+        .px_0p5()
+        .min_w_3p5()
+        .child(label)
 }
 
-/// 展开侧栏菜单行的待裁决徽标 suffix：容器留位、可被走查 `find` 命中。
+/// 展开侧栏菜单行的待裁决计数 suffix：chip 作行内元素随行布局，可被走查 `find` 命中。
 fn nav_badge_suffix(count: usize) -> AnyElement {
     div()
         .id("nav-badge")
         .test_support()
-        .pr(badge_label_end_inset(count))
-        .child(nav_badge(count))
+        .flex_shrink_0()
+        .child(nav_badge_chip(count))
         .into_any_element()
-}
-
-#[cfg(test)]
-mod nav_badge_tests {
-    use gpui_kit::px;
-
-    use super::badge_label_end_inset;
-
-    #[test]
-    fn badge_end_inset_compensates_digits() {
-        assert_eq!(badge_label_end_inset(9), px(2.));
-        assert_eq!(badge_label_end_inset(12), px(6.));
-        assert_eq!(badge_label_end_inset(100), px(10.));
-    }
 }
 
 /// `Sidebar` 内容只收 `SidebarItem`：菜单与组分隔线打包成单一项型注入。
@@ -4312,6 +4298,8 @@ mod tests {
         let recorded = bugs
             .record_bug(
                 &RecordBugInput {
+                    branch: None,
+                    commit_hash: None,
                     project_key: "proj-a".to_owned(),
                     summary: "缓存失效测试缺陷".to_owned(),
                     bug_desc: "描述".to_owned(),
@@ -4770,7 +4758,7 @@ mod tests {
                 NavTarget::AgentIntegration { highlight: None },
                 NavTarget::Selection(SelectionKind::Skill),
                 NavTarget::Selection(SelectionKind::Expert),
-                NavTarget::AgentMcp { expand: None },
+                NavTarget::AgentMcp,
                 NavTarget::AgentHooks { expand: None },
             ] {
                 studio.navigate(target, None);

@@ -91,7 +91,7 @@ pub enum NavTarget {
     Selection(SelectionKind),
     AgentIntegration { highlight: Option<String> },
     AgentHooks { expand: Option<String> },
-    AgentMcp { expand: Option<String> },
+    AgentMcp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,7 +237,7 @@ pub fn page_of_nav(target: &NavTarget) -> PageId {
         },
         NavTarget::AgentIntegration { .. } => PageId::Integration,
         NavTarget::AgentHooks { .. } => PageId::Hooks,
-        NavTarget::AgentMcp { .. } => PageId::Mcp,
+        NavTarget::AgentMcp => PageId::Mcp,
     }
 }
 
@@ -596,9 +596,7 @@ mod tests {
             NavTarget::AgentHooks {
                 expand: Some("PreToolUse".into()),
             },
-            NavTarget::AgentMcp {
-                expand: Some("user".into()),
-            },
+            NavTarget::AgentMcp,
         ];
         for target in &targets {
             let page = page_of_nav(target);
@@ -647,10 +645,7 @@ mod tests {
             page_of_nav(&NavTarget::AgentHooks { expand: None }),
             PageId::Hooks
         );
-        assert_eq!(
-            page_of_nav(&NavTarget::AgentMcp { expand: None }),
-            PageId::Mcp
-        );
+        assert_eq!(page_of_nav(&NavTarget::AgentMcp), PageId::Mcp);
     }
 
     #[test]

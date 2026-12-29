@@ -843,6 +843,22 @@ pub(super) fn expect_same_row(a: &'static str, b: &'static str) -> Expect {
     })
 }
 
+/// Agent Select 在页头左侧：与标题同行、紧随标题右缘，且不越过页头中线。
+pub(super) fn expect_picker_leading(picker: &'static str) -> Expect {
+    Box::new(move |_, window, _| {
+        let picker_b = bounds_of(window, picker);
+        let title = bounds_of(window, "page-header-title");
+        let bar = bounds_of(window, "page-header-bar");
+        assert_same_row(picker_b, title, &format!("{picker} 与页头标题"));
+        assert_right_of(picker_b, title, &format!("{picker} 与页头标题"));
+        let center = bar.origin.x + bar.size.width / 2.;
+        assert!(
+            picker_b.origin.x + picker_b.size.width <= center,
+            "{picker} 应落在页头左半区：右缘 {:?} > 中线 {center:?}",
+            picker_b.origin.x + picker_b.size.width
+        );
+    })
+}
 #[expect(dead_code, reason = "本批后续 bounds 场景接入（ui-usage §0.2 词汇）")]
 pub(super) fn expect_right_of(a: &'static str, b: &'static str) -> Expect {
     Box::new(move |_, window, _| {

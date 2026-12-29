@@ -285,7 +285,6 @@ pub fn command_summary(command: &str) -> String {
     }
 }
 
-/// 选项全标签：事件 · matcher（无值显示「任意」）· 命令摘要（空命令省略段）。
 #[must_use]
 pub fn hook_option_label(entry: &forge_agents::HookEntryView) -> String {
     let mut label = format!("{} · {}", entry.event_name, matcher_text(entry.matcher));
@@ -330,7 +329,7 @@ pub fn hook_status_pill(
 
 #[must_use]
 pub fn matcher_text(matcher: Option<&str>) -> String {
-    matcher.unwrap_or("任意").to_string()
+    matcher.unwrap_or("*").to_string()
 }
 
 #[must_use]
@@ -943,7 +942,7 @@ fn detail_column(
                     .flex_shrink_0()
                     .child(widgets::copy_button(cmd_copy_id, entry.command.clone())),
             );
-        widgets::kv_row(cx, "执行命令", cmd_value)
+        widgets::kv_row(cx, "命令", cmd_value)
     });
     let body = v_flex()
         .child(widgets::kv_row(
@@ -973,7 +972,13 @@ impl Render for HooksPage {
             "hooks-agent-picker",
             widgets::AgentPickerVariant::Full,
         );
-        let header = widgets::page_header(cx, "Hooks", &count, picker);
+        let header = widgets::page_header_with_leading(
+            cx,
+            "Hooks",
+            &count,
+            Some(picker.into_any_element()),
+            div().into_any_element(),
+        );
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1240,7 +1245,7 @@ mod tests {
         let bare = HookOption::new(&entry);
         assert_eq!(
             bare.title().to_string(),
-            "Stop · 任意",
+            "Stop · *",
             "空命令时 title 为事件 · matcher 两段"
         );
     }
@@ -1254,12 +1259,9 @@ mod tests {
             "Stop · Bash · forge hook run stop"
         );
         entry.matcher = None;
-        assert_eq!(
-            hook_option_label(&entry),
-            "Stop · 任意 · forge hook run stop"
-        );
+        assert_eq!(hook_option_label(&entry), "Stop · * · forge hook run stop");
         entry.command = String::new();
-        assert_eq!(hook_option_label(&entry), "Stop · 任意", "空命令省略命令段");
+        assert_eq!(hook_option_label(&entry), "Stop · *", "空命令省略命令段");
     }
 
     #[test]
@@ -1286,7 +1288,7 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert_ne!(labels[0], labels[1]);
         assert_eq!(groups[0].1[0].search, "Bash");
-        assert_eq!(groups[0].1[1].search, "任意");
+        assert_eq!(groups[0].1[1].search, "*");
     }
 
     #[test]
@@ -1385,7 +1387,7 @@ mod tests {
             resolved.matcher, None,
             "同事件异 matcher 两行：完整键应命中 matcher 为空的那一行"
         );
-        assert_eq!(hook_option_label(resolved), "Stop · 任意");
+        assert_eq!(hook_option_label(resolved), "Stop · *");
     }
 
     #[test]
@@ -1473,7 +1475,7 @@ mod tests {
     #[test]
     fn matcher_text_placeholders_missing_matcher() {
         assert_eq!(matcher_text(Some("Bash")), "Bash");
-        assert_eq!(matcher_text(None), "任意");
+        assert_eq!(matcher_text(None), "*");
     }
 
     fn doc_entry(
