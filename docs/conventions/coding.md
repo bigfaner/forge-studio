@@ -55,10 +55,13 @@
 <a id="read-perf"></a>
 ## 读面性能与并发边界
 
-- **纯读走只读连接，禁走读写建库入口**：纯查询路径一律走 `open_forge_db_readonly` 或 `SqliteStudioReader` 只读连接池，禁止调 `open_forge_db`——后者会执行 `PRAGMA journal_mode = WAL`、建表与全量迁移摘要校验，与活进程争用 SQLite 写锁；UI 线程禁止同步开库。
-- **批量读取禁止循环补查（零 N+1）**：多规格/多容器聚合须批量一次拉齐（`goals_with_acs` + `load_tasks_for_slugs` + `spec_ac_totals_batch` / `spec_ac_state_from_tasks`），禁止在已取回批量数据后再循环逐条调 `spec_ac_state` 或重复查库；热点对齐计算（如 `aligned_index`）不重复执行。
+- **纯读走只读连接，禁走读写建库入口**：纯查询路径一律走 `open_forge_db_readonly` 或 `SqliteStudioReader` 只读连接池，禁止调 `open_forge_db`——后者会执行 `PRAGMA journal_mode = WAL`、建表与全量迁移摘要校验，与活进程争用 SQLite 写锁；UI 线程禁止同步开库。与 `dsh` 共库时，不因纯索引优化单方面升迁移版本，以免旧版宿主触发 `VersionAhead`。
+- **批量读取零 N+1 与单次对齐**：多规格/多容器聚合须批量一次拉齐（`goals_with_acs` + `load_tasks_for_slugs` + `spec_ac_totals_batch` / `spec_ac_state_from_tasks` / `ac_evidence_projection`），禁止拿到批量数据后再循环逐条查库，也禁止对同一批 `(task, criterion)` 重复执行对齐计算。
+- **事件流折叠保持 $O(E)$ 且先分页后解析**：从 `dispatch_events` 折叠多行列表时，单次遍历建信号索引（如 `AttemptSignals::index`），禁止在外层循环里线性回扫事件流（$O(A \times E)$）；先排序并切片出当前页，再只对当前页条目解析 JSON 载荷。
+- **多源流水分页下推 SQL**：审计与时间线等合并列表优先在 SQL 侧执行 `COUNT(*)`、`ORDER BY ... LIMIT/OFFSET` 或各源 `LIMIT (offset + limit)` 有界窗口，禁止无界全表拉回 Rust 内存排序切片。
 - **挂载并行派发与读池复用**：页面挂载时互不依赖的区块（KPI / 待裁决 / 规格 / Bug / 配置等）须并行 `background_spawn`，禁止串行瀑布等待；复用页面已持有的 `SharedReader` 连接池，不在单次装配中重复构造 `production_reader`。
-- 跨函数边界的 N+1 组装与挂载瀑布无法静态 AST 判准，不落 lint，靠本条、单次调用计数测试与真实库 `--release` 计时取证守门。
+- **弹窗点击秒开、重解析离主线程与防重入**：弹窗点击即开窗进入 Loading 态，将路径解析、git 子进程与大文本/Diff 解析（如 `DiffFile::parse_with`）全部放入后台任务，不阻塞 UI 线程；可重复触发的表单弹窗须设单实例守卫并在 `on_close` 复位，防止连点叠出多窗。
+- 跨函数边界的 N+1、$O(A \times E)$ 回扫与挂载瀑布无法静态 AST 判准，不落 lint，靠本条、单次调用计数测试与真实库 `--release` 计时取证守门。
 
 ## 产品分层与界面硬约束
 
