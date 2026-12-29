@@ -67,7 +67,7 @@ pub fn render(window: &Window, cx: &App, source: &str) -> AnyElement {
         Verdict::Unsupported(reason) => {
             fallback_element(cx, source, &Fallback::Unsupported(reason))
         }
-        Verdict::Supported | Verdict::KnownFlawed => {
+        Verdict::Supported => {
             schedule_render(key, source.to_owned(), theme, window, cx);
             placeholder_element(cx)
         }

@@ -1721,6 +1721,13 @@ fn to_tasks_flow_renders_multiline_chinese_labels_and_valid_svg(cx: &mut gpui_ki
             "折行标签不应把 <br/> 原样输出到 <text>"
         );
         assert_text_within_root_view_box(&svg);
+        let reports = svg_node_crossing_reports(&svg, SamplingDensity::Full);
+        assert!(
+            reports.is_empty(),
+            "to-tasks 流程图存在边穿过其它节点的采样命中 {} 处：\n{}",
+            reports.len(),
+            reports.join("\n")
+        );
     });
 }
 
@@ -1794,5 +1801,12 @@ fn studio_schedule_manage_journey_strips_edge_quotes_and_renders_multiline_label
             );
         }
         assert_text_within_root_view_box(&svg);
+        let reports = svg_node_crossing_reports(&svg, SamplingDensity::Full);
+        assert!(
+            reports.is_empty(),
+            "studio-schedule-manage 用户旅程图存在边穿过其它节点的采样命中 {} 处：\n{}",
+            reports.len(),
+            reports.join("\n")
+        );
     });
 }

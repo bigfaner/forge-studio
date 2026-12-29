@@ -2,7 +2,6 @@
 pub enum Verdict {
     Supported,
     Unsupported(&'static str),
-    KnownFlawed,
 }
 
 const SUPPORTED: &[&str] = &[
