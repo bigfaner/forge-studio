@@ -50,7 +50,6 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 | 质量门十一项明细 | `lints/README.md` | — |
 | 架构原则与 crate 边界 | `.forge/docs/architecture.md` | scope 跨 crate |
 | 参照仓库用法、技术选型、各 spec 设计文档索引 | `.forge/docs/references.md` | — |
-| 路线与各 spec 状态 | `.forge/docs/roadmap.md`（状态以管线工具为准） | — |
 
 `.forge/` 下规格、探针、Spike、ADR、知识库的用法由 Forge 插件说明；dsh-forge 功能地图在 `.forge/spikes/dsh-forge-function-map/`，读 dsh 源码前先查。
 
