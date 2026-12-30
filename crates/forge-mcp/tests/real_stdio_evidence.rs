@@ -487,3 +487,173 @@ fn bug_tools_stdio_chain() {
         host.commit_hash
     );
 }
+
+fn extract_chain_id(receipt: &str) -> String {
+    receipt
+        .split("- 队列 ID：")
+        .nth(1)
+        .and_then(|rest| rest.split(['\\', '\n', '"']).next())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| panic!("回执未返回队列 ID：{receipt}"))
+        .to_owned()
+}
+
+fn create_chain_and_assert(
+    host: &mut StdioEvidenceHost,
+    slugs: &[&str],
+    expected_head: &str,
+) -> String {
+    let created = host
+        .call("create_schedule", &json!({ "slugs": slugs }), true)
+        .to_string();
+    let expected_banner = format!("✓ 编排链已创建（共 {} 个容器）", slugs.len());
+    assert!(
+        created.contains(&expected_banner),
+        "create_schedule 应成功：{created}"
+    );
+    assert!(
+        created.contains(&format!("当前链头：{expected_head}")),
+        "链头应为 {expected_head}：{created}"
+    );
+    extract_chain_id(&created)
+}
+
+fn assert_multi_chain_ambiguous(host: &mut StdioEvidenceHost, chain_id_1: &str, chain_id_2: &str) {
+    let ambiguous_update = host
+        .call("update_schedule", &json!({ "append": ["spec-e"] }), true)
+        .to_string();
+    assert!(
+        ambiguous_update.contains("ERR_SCHEDULE_AMBIGUOUS"),
+        "多链省略 chain_id 更新应报 ERR_SCHEDULE_AMBIGUOUS：{ambiguous_update}"
+    );
+    assert!(
+        ambiguous_update.contains(chain_id_1) && ambiguous_update.contains(chain_id_2),
+        "update_schedule 歧义错误应列出活跃 chain_id：{ambiguous_update}"
+    );
+
+    let ambiguous_stop = host
+        .call(
+            "stop_schedule",
+            &json!({ "reason": "ambiguous probe" }),
+            true,
+        )
+        .to_string();
+    assert!(
+        ambiguous_stop.contains("ERR_SCHEDULE_AMBIGUOUS"),
+        "多链省略 chain_id 停止应报 ERR_SCHEDULE_AMBIGUOUS：{ambiguous_stop}"
+    );
+    assert!(
+        ambiguous_stop.contains(chain_id_1) && ambiguous_stop.contains(chain_id_2),
+        "stop_schedule 歧义错误应列出活跃 chain_id：{ambiguous_stop}"
+    );
+}
+
+fn assert_explicit_and_single_chain_lifecycle(
+    host: &mut StdioEvidenceHost,
+    chain_id_1: &str,
+    chain_id_2: &str,
+) {
+    let updated_explicit = host
+        .call(
+            "update_schedule",
+            &json!({
+                "chain_id": chain_id_1,
+                "append": ["spec-e"],
+                "remove": ["spec-b"]
+            }),
+            true,
+        )
+        .to_string();
+    assert!(
+        updated_explicit.contains("✓ 编排链已更新（共 2 个容器）")
+            && updated_explicit.contains(chain_id_1)
+            && updated_explicit.contains("执行顺序：spec-a → spec-e"),
+        "显式 chain_id 更新应命中链1：{updated_explicit}"
+    );
+
+    let stopped_explicit = host
+        .call(
+            "stop_schedule",
+            &json!({
+                "chain_id": chain_id_1,
+                "reason": "explicit stop chain 1"
+            }),
+            true,
+        )
+        .to_string();
+    assert!(
+        stopped_explicit.contains("✓ 编排链已停止")
+            && stopped_explicit.contains(chain_id_1)
+            && stopped_explicit.contains("explicit stop chain 1"),
+        "显式 chain_id 停止应命中链1：{stopped_explicit}"
+    );
+
+    let updated_single = host
+        .call("update_schedule", &json!({ "append": ["spec-f"] }), true)
+        .to_string();
+    assert!(
+        updated_single.contains("✓ 编排链已更新（共 3 个容器）")
+            && updated_single.contains(chain_id_2)
+            && updated_single.contains("执行顺序：spec-c → spec-d → spec-f"),
+        "单链省略 chain_id 更新应自动命中链2：{updated_single}"
+    );
+
+    let stopped_single = host
+        .call(
+            "stop_schedule",
+            &json!({ "reason": "auto-matched single chain stop" }),
+            true,
+        )
+        .to_string();
+    assert!(
+        stopped_single.contains("✓ 编排链已停止")
+            && stopped_single.contains(chain_id_2)
+            && stopped_single.contains("auto-matched single chain stop"),
+        "单链省略 chain_id 停止应自动命中链2：{stopped_single}"
+    );
+}
+
+#[test]
+#[ignore = "真机 stdio 取证：需 release 构建 forge；收口或点名时跑（--ignored --nocapture）"]
+fn schedule_multi_chain_stdio_chain() {
+    let mut host = StdioEvidenceHost::up(evidence_dir("schedule-multi-chain"));
+    let boot = host.assert_isolated();
+    assert!(boot.contains("db="), "启动行应含 db 路径：{boot}");
+    host.initialize();
+    host.log("initialized");
+
+    let tools = host.tool_names();
+    for tool in ["create_schedule", "update_schedule", "stop_schedule"] {
+        assert!(tools.iter().any(|t| t == tool), "tools/list 缺 {tool}");
+    }
+    host.log(&format!("tools/list: {} tools", tools.len()));
+
+    let chain_id_1 = create_chain_and_assert(&mut host, &["spec-a", "spec-b"], "spec-a");
+    let chain_id_2 = create_chain_and_assert(&mut host, &["spec-c", "spec-d"], "spec-c");
+    assert_ne!(chain_id_1, chain_id_2, "两条并行队列应分配不同 chain_id");
+
+    let conflict = host
+        .call(
+            "create_schedule",
+            &json!({ "slugs": ["spec-b", "spec-e"] }),
+            true,
+        )
+        .to_string();
+    assert!(
+        conflict.contains("ERR_SCHEDULE_SLUG_CONFLICT")
+            && conflict.contains("spec-b")
+            && conflict.contains(&chain_id_1),
+        "跨链重复 slug 应报 ERR_SCHEDULE_SLUG_CONFLICT 并指名 slug 与 chain_id：{conflict}"
+    );
+
+    assert_multi_chain_ambiguous(&mut host, &chain_id_1, &chain_id_2);
+    assert_explicit_and_single_chain_lifecycle(&mut host, &chain_id_1, &chain_id_2);
+
+    let alive = host.teardown();
+    assert!(!alive, "forge mcp 进程未回收");
+    println!(
+        "EVIDENCE out_dir={} chain_id_1={chain_id_1} chain_id_2={chain_id_2}",
+        host.out_dir.display()
+    );
+}
