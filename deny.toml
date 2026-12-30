@@ -5,6 +5,8 @@ all-features = true
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono 当前被 rmcp/schemars 传递依赖且现有域代码沿用，待上游迁移至 jiff/time 后统一移除" },
     { id = "RUSTSEC-2026-0724", reason = "zbus 仅经 gpui-kit → gpui_platform_linux 的 Linux 平台层传递依赖链入，5.x 线无补丁且被上游锁死，待 gpui-kit 升级时复审移除" },
+    { id = "RUSTSEC-2026-0740", reason = "zbus 5.x/6.x 仅经 gpui-kit → gpui_platform_linux 的 Linux 平台层传递依赖链入，锁定升级会新增 transitive 依赖，待 gpui-kit 升级时复审移除" },
+    { id = "RUSTSEC-2026-0741", reason = "zvariant 5.x 仅经 gpui-kit → gpui_platform_linux 的 Linux 平台层传递依赖链入，锁定升级会新增 transitive 依赖，待 gpui-kit 升级时复审移除" },
 ]
 
 [licenses]
