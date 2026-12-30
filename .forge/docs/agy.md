@@ -1,6 +1,7 @@
 # Antigravity CLI（agy）特性与能力
 
 > 依据 Google Antigravity 官方文档整理，取数日期 2026-12-13。每节末列出信息源。
+> 2026-12-29 增补内置项、插件清单字段与同名优先级；取证版本为 `agy 1.6.5` / Antigravity App `44.9.1`。
 > 文档中的版本号是官方标注的最低版本（CLI 为 `v1.5.x`，App 为 `v2.xx.x`）。
 > 任一文档页在去掉末尾斜杠后加 `.md` 即得 Markdown 原文（如 `https://antigravity.google/docs/hooks.md`；带上末尾斜杠会 404）；全量索引见 [llms.txt](https://antigravity.google/llms.txt)。
 
@@ -112,6 +113,9 @@ flowchart TB
 - **已知缺陷**：`tools` 里写了未映射或拼错的工具名会导致子代理挂起。
 - **没有待办工具**：内置工具表里没有 TodoWrite 的对应项（[SDK Tools](https://antigravity.google/docs/sdk/tools/)）。官方 Claude Code 迁移表把 `Bash` 映射为 `run_command` 与 `manage_task`，后者管后台命令与定时器（[Migrate from Claude Code](https://antigravity.google/docs/migration/claude-code/)）。
 
+- **2026-12-29 内置子代理取证**：全集为 `research`、`browser`、`image-generator`、`self`；其中 `image-generator` 的本机证据是 Antigravity App 44.9.1 `language_server.exe` 名字字符串。
+- **无 CLI 注册表读面**：`agy agents` 在 `agy 1.6.5` 下输出为空，且无 `--json`。
+
 信息源：[Custom subagents](https://antigravity.google/docs/subagents/)、[Agents command](https://antigravity.google/docs/cli/commands/agents/)、[Feature overview](https://antigravity.google/docs/features/)
 
 ## 7. 执行模式、权限与沙箱
@@ -202,7 +206,9 @@ flowchart TB
 
 - 扫描深度一层；更深的需在 `skills.json` / `rules.json` / `agents.json` / `plugins.json` 清单里登记。
 - CLI 额外读 `~/.gemini/antigravity-cli/skills/` 与 `~/.gemini/skills/`，App 不读。
-- 同名时优先级：仓库内个人目录 > 工作区 > `~/.gemini/config/` > 内置。
+- **内置技能**：磁盘不可见。2026-12-29 取证名单为 `agy-customizations`、`antigravity-guide`、`migrate-workflows`、`migrate-agent-settings`、`env-setup`；名单由官方部分枚举与 App 44.9.1 `language_server.exe` 名字字符串合并确认。
+- **内置项编译位置证据**：App 44.9.1 的 `language_server.exe` 含上述技能与子代理名字字符串；内置技能在磁盘上无独立技能目录。
+- 同名时优先级：仓库内个人目录 > 工作区 > `~/.gemini/config/` > `~/.agents/skills` > 内置。
 - 规则与技能每轮重读，改动下一条消息生效。
 - 预算：规则合计 20,000 token；技能、子代理、MCP 工具合计另 20,000 token。
 
@@ -249,6 +255,9 @@ flowchart TB
 ## 13. 插件
 
 - 目录：`plugin.json`（或 `.antigravity-plugin/plugin.json`）加 `skills/`、`agents/`、`rules/`、`hooks.json`、`mcp_config.json`。
+- **清单字段**：`skills` 为额外技能目录的字符串或数组，默认还扫描 `skills/`；`agents` 为子代理名单；`disabled = true` 表示插件禁用。
+- **`plugin list --json` 字段**：`name`、`enabled`、`version`、`source`、`path`、`skills`、`agents`、`rules`、`mcpServers`、`hooks`（官方）。
+- **插件内子代理路径**：按 `agents/<name>.md` 或 `agents/<name>/agent.md` 解析；两路径并存时取后者。该同名优先级是本仓假设，官方未给规则。
 - 位置：`~/.gemini/config/plugins/<name>/`，或 `<workspace>/.agents/plugins/<name>/`；App 安装的插件会同步到 CLI。
 - 管理：`agy plugin install|uninstall|list|enable|disable|validate|import`；`list --json` 出组件明细，`validate --strict --json` 用于 CI。
 - 插件内 MCP 服务名加前缀 `<plugin>_<server>`；路径变量 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}`。

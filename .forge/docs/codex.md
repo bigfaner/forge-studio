@@ -1,6 +1,7 @@
 # OpenAI Codex（codex-cli）事实依据与能力核销
 
 > 依据 2026-12-15 本机实测与规格核销整理，基准版本为 `codex-cli 0.177.4`（`/opt/homebrew/bin/codex`，macOS，`multi_agent = true`、`hooks = true`）。
+> 2026-12-29 增补「系统技能、插件缓存与内置子代理」节；该节取证版本为 `codex-cli 0.180.0`。
 > 信息源：[codex-install/spec.md](../specs/codex-install/spec.md)、[codex-dispatch/spec.md](../specs/codex-dispatch/spec.md)、[codex-hook-dispatch/README.md](../spikes/codex-hook-dispatch/README.md)。
 
 ## 1. 定位与定制目录总览
@@ -95,7 +96,18 @@ flowchart TB
 - **详尽实验记录**：[codex-hook-dispatch/README.md](../spikes/codex-hook-dispatch/README.md)
 - **接入规格**：[codex-install/spec.md](../specs/codex-install/spec.md)、[codex-dispatch/spec.md](../specs/codex-dispatch/spec.md)
 
-## 7. 版本基线说明（`0.177.4` 与 `0.156.1`）
+## 7. 系统技能、插件缓存与内置子代理（2026-12-29）
+
+- **系统技能更新机制**：系统技能经 `include_dir!` 内嵌，`install_system_skills()` 按 `.system/.codex-system-skills.marker` 指纹整目录重写（`codex-rs/skills/src/lib.rs`）；落盘位置是 `~/.codex/skills/.system/<name>/SKILL.md`，frontmatter 含 `description`。本机取证到 7 个系统技能。
+- **插件缓存布局**：`~/.codex/plugins/cache/<marketplace>/<plugin>/<version>`（`core-plugin-common/src/installed.rs`）。
+- **插件清单字段**：清单为 `.codex-plugin/plugin.json`；`skills` 可为字符串或字符串数组（`plugin-materialization/src/manifest.rs`）；无 `agents` 字段，插件不带子代理。
+- **插件启停位置**：`~/.codex/config.toml` 的 `[plugins."<plugin>@<marketplace>"]` 下以 `enabled` 控制。
+- **内置子代理全集**：`default`、`explorer`、`worker`（`core/src/agent/role.rs`）；app-server 无 agent types 读面。
+- **假设**：同一 `<marketplace>/<plugin>` 下多个版本目录时取最高 SemVer 是本仓规格假设，非官方口径。
+
+信息源：[studio-integration-builtin-probe/spec.md §3](../specs/studio-integration-builtin-probe/spec.md)。
+
+## 8. 版本基线说明（`0.177.4` 与 `0.156.1`）
 
 - **当前核销基线**：`codex-cli 0.177.4`（2026-12-15 实测，`multi_agent = true` 为 stable，`hooks = true`，上述配置路径、TOML 字段、MCP 前缀与 Hook 协议均在此版本核销通过）。
 - **关于 `0.156.1` 的版本口径**：`0.156.1` 为本机升级至 `0.177.4` 前的早期版本，当前仓库与 2026-12-15 实测记录未留存 `0.156.1` 的逐项兼容矩阵；涉及 `multi_agent`、`agents/*.toml` 与 `hooks.json` 调度能力的接入均以 `0.177.4+` 为最低核销版本。
