@@ -756,6 +756,17 @@ fn register_mcp(
             )?;
             None
         }
+        McpFormat::JsonEntryWithDirectExposure => {
+            install_mcpjson(
+                mcp.exe,
+                paths.mcp_file.as_deref(),
+                uninstall,
+                duplicate,
+                mcpjson::direct_exposure_entry,
+                emit,
+            )?;
+            None
+        }
         McpFormat::Toml => {
             let Some(file) = &paths.mcp_file else {
                 return Err(missing_mcp_file());

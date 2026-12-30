@@ -45,6 +45,14 @@ pub(crate) fn service_entry(exe: &Path) -> Value {
     })
 }
 
+pub(crate) fn direct_exposure_entry(exe: &Path) -> Value {
+    serde_json::json!({
+        "command": exe.to_string_lossy(),
+        "args": [MCP_ARG],
+        "exposure": "direct",
+    })
+}
+
 pub(crate) fn eager_tools_entry(exe: &Path, tool_names: &[&str]) -> Value {
     let mut tools = Map::new();
     for name in tool_names {
@@ -199,7 +207,64 @@ mod tests {
     #[test]
     fn entries_omit_hardcoded_env_forge_home() {
         assert_eq!(service_entry(&exe()).get("env"), None);
+        assert_eq!(direct_exposure_entry(&exe()).get("env"), None);
         assert_eq!(eager_tools_entry(&exe(), TEST_TOOLS).get("env"), None);
+    }
+
+    #[test]
+    fn direct_exposure_entry_sets_exposure_direct_without_env() {
+        let entry = direct_exposure_entry(&exe());
+        assert_eq!(
+            entry["command"],
+            Value::String(exe().to_string_lossy().into_owned())
+        );
+        assert_eq!(entry["args"], json!([MCP_ARG]));
+        assert_eq!(entry["exposure"], json!("direct"));
+        assert_eq!(entry.get("env"), None);
+    }
+
+    #[test]
+    fn direct_exposure_overwrite_preserves_third_party_servers_and_top_level_keys() {
+        let home = tempdir().expect("临时 HOME");
+        let file = home.path().join(".pi").join("agent").join("mcp.json");
+        fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
+        fs::write(
+            &file,
+            r#"{
+  "theme": "dark",
+  "mcpServers": {
+    "forge": { "command": "old-forge", "args": ["mcp"], "env": { "FORGE_HOME": "/old" } },
+    "other": { "command": "npx", "args": ["-y", "other-mcp"] }
+  }
+}
+"#,
+        )
+        .expect("种入既有配置");
+
+        let outcome = install(
+            &file,
+            &exe(),
+            direct_exposure_entry(&exe()),
+            DuplicatePolicy::Overwrite,
+        )
+        .expect("覆盖安装应成功");
+        assert_eq!(outcome, Outcome::Written);
+
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
+        assert_eq!(root["theme"], json!("dark"));
+        assert_eq!(
+            root["mcpServers"]["forge"],
+            json!({
+                "command": exe().to_string_lossy(),
+                "args": [MCP_ARG],
+                "exposure": "direct",
+            })
+        );
+        assert_eq!(
+            root["mcpServers"]["other"],
+            json!({ "command": "npx", "args": ["-y", "other-mcp"] })
+        );
     }
 
     #[test]

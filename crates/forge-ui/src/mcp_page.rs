@@ -51,6 +51,7 @@ pub fn format_label(format: McpFormat) -> &'static str {
         McpFormat::Registry => "注册表",
         McpFormat::JsonEntry => "JSON 条目",
         McpFormat::JsonEntryWithEagerTools => "JSON 条目（含 eager 清单）",
+        McpFormat::JsonEntryWithDirectExposure => "JSON 条目（直连暴露）",
         McpFormat::Toml => "TOML 表",
     }
 }
@@ -970,6 +971,10 @@ mod tests {
         assert_eq!(
             format_label(McpFormat::JsonEntryWithEagerTools),
             "JSON 条目（含 eager 清单）"
+        );
+        assert_eq!(
+            format_label(McpFormat::JsonEntryWithDirectExposure),
+            "JSON 条目（直连暴露）"
         );
         assert_eq!(format_label(McpFormat::Toml), "TOML 表");
     }

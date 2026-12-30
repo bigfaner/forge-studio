@@ -21,6 +21,7 @@ pub enum McpFormat {
     Registry,
     JsonEntry,
     JsonEntryWithEagerTools,
+    JsonEntryWithDirectExposure,
     Toml,
 }
 

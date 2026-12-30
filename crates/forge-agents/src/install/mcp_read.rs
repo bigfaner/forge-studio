@@ -92,10 +92,10 @@ pub fn mcp_registered(
     let file = file_face(layout, root);
     registered_state(
         match layout.mcp.format {
-            McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
-                mcpjson::read_servers(&file)
-                    .map(|(_, servers)| servers.get(mcpjson::SERVICE).map(json_entry_fields))
-            }
+            McpFormat::JsonEntry
+            | McpFormat::JsonEntryWithEagerTools
+            | McpFormat::JsonEntryWithDirectExposure => mcpjson::read_servers(&file)
+                .map(|(_, servers)| servers.get(mcpjson::SERVICE).map(json_entry_fields)),
             McpFormat::Toml => mcptoml::service_entry_fields(&file).map(|fields| {
                 fields.map(|(command, forge_home)| McpRegisteredEntry {
                     command,
@@ -138,7 +138,9 @@ pub(crate) fn external_mcps(
     let file = file_face(layout, root);
     match layout.mcp.format {
         McpFormat::Registry => Ok(Vec::new()),
-        McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
+        McpFormat::JsonEntry
+        | McpFormat::JsonEntryWithEagerTools
+        | McpFormat::JsonEntryWithDirectExposure => {
             let (_, servers) = mcpjson::read_servers(&file)?;
             Ok(servers
                 .into_iter()
@@ -293,6 +295,9 @@ fn entry_text_of(format: McpFormat, exe: &Path, eager_tool_names: &[&str]) -> St
         McpFormat::JsonEntry => mcpjson::entry_text(&mcpjson::service_entry(exe)),
         McpFormat::JsonEntryWithEagerTools => {
             mcpjson::entry_text(&mcpjson::eager_tools_entry(exe, eager_tool_names))
+        }
+        McpFormat::JsonEntryWithDirectExposure => {
+            mcpjson::entry_text(&mcpjson::direct_exposure_entry(exe))
         }
         McpFormat::Toml => mcptoml::forge_table_text(exe),
     }

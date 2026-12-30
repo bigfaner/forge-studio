@@ -443,7 +443,9 @@ fn mismatched_command_or_legacy_forge_home_reports_stale_and_reinstall_clears_it
                 )
                 .expect("种入旧 TOML 配置");
             }
-            McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
+            McpFormat::JsonEntry
+            | McpFormat::JsonEntryWithEagerTools
+            | McpFormat::JsonEntryWithDirectExposure => {
                 fs::write(
                     &file,
                     serde_json::to_string_pretty(&json!({
