@@ -81,6 +81,9 @@ if [ -f "$dmg" ]; then
         trap cleanup EXIT
 
         hdiutil convert "$dmg" -format UDRW -o "$tmp/rw.dmg" -quiet
+        rw_mb="$(du -sm "$tmp/rw.dmg" | awk '{print $1}')"
+        extra_mb="$(du -sm "$forge" "$ast_grep" | awk '{sum+=$1} END {print sum + 32}')"
+        hdiutil resize -size "$((rw_mb + extra_mb))m" "$tmp/rw.dmg" -quiet
         mkdir -p "$mount"
         hdiutil attach "$tmp/rw.dmg" -mountpoint "$mount" -nobrowse -quiet
         install -m 755 "$forge" "$mount/Forge Studio.app/Contents/MacOS/forge"
