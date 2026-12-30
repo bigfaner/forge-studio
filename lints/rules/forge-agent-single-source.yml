@@ -7,7 +7,7 @@ ignores:
   - "crates/forge-agents/src/agents/**"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
-message: "禁止出现 .claude/.gemini/.codex 目录片段字面量，禁止以 Agent:: 变体作匹配臂或等值比较"
+message: "禁止出现 .claude/.gemini/.codex/.pi 目录片段字面量，禁止以 Agent:: 变体作匹配臂或等值比较"
 note: |
   修复：应用特有信息收敛到 crates/forge-agents/src/agents/<应用>.rs 的纯数据 const；
   解释器与消费方一律按格式/行为枚举分臂，路径改读 definition 字段。
@@ -22,7 +22,7 @@ rule:
   any:
     # b. 应用配置目录片段字面量
     - kind: string_literal
-      regex: '\.claude|\.gemini|\.codex'
+      regex: '\.claude|\.gemini|\.codex|\.pi\b'
     # d. Agent:: 变体作匹配臂（只覆盖 match 显式臂；scoped_identifier 保证 Agent:: 精确限定）
     - kind: scoped_identifier
       all:
@@ -33,7 +33,7 @@ rule:
         - has:
             field: name
             kind: identifier
-            regex: '^(?:ClaudeCode|Antigravity|Codex)$'
+            regex: '^(?:ClaudeCode|Antigravity|Codex|Pi)$'
       inside:
         kind: match_arm
         stopBy: end
@@ -53,7 +53,7 @@ rule:
               - has:
                   field: name
                   kind: identifier
-                  regex: '^(?:ClaudeCode|Antigravity|Codex)$'
+                  regex: '^(?:ClaudeCode|Antigravity|Codex|Pi)$'
   not:
     any:
       # 内联 #[cfg(test)] mod tests
@@ -99,7 +99,7 @@ ignores:
   - "crates/forge-dispatch/src/session_identity.rs"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
-message: "禁止 claude-code:/agy:/codex: 会话前缀字面量；唯一前缀表为 crates/forge-dispatch/src/session_identity.rs"
+message: "禁止 claude-code:/agy:/codex:/pi: 会话前缀字面量；唯一前缀表为 crates/forge-dispatch/src/session_identity.rs"
 note: |
   子规则 c（architecture.md §5）：会话前缀字面量作为「表」只允许出现在 dispatch 的
   session_identity.rs（该文件头标记注释与本 note 互引，按路径豁免登记于本规则 ignores）。
@@ -107,7 +107,7 @@ note: |
   （crates/*/tests/ 与内联 #[cfg(test)] mod tests）是合法使用，不在禁止面。
 rule:
   kind: string_literal
-  regex: '\b(?:claude-code|agy|codex):'
+  regex: '\b(?:claude-code|agy|codex|pi):'
   not:
     inside:
       stopBy: end
@@ -158,7 +158,7 @@ rule:
               has:
                 field: name
                 kind: identifier
-                regex: '^(?:Claude|ClaudeCode|Antigravity|Agy|Codex)$'
+                regex: '^(?:Claude|ClaudeCode|Antigravity|Agy|Codex|Pi)$'
     - not:
         inside:
           stopBy: end

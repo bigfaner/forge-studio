@@ -17,6 +17,7 @@ pub enum NormalizeError {
     InvalidJson(String),
     RootNotObject,
     MissingField {
+        agent: &'static str,
         entry: EntryKind,
         field: &'static str,
     },
@@ -27,8 +28,12 @@ impl fmt::Display for NormalizeError {
         match self {
             Self::InvalidJson(error) => write!(f, "标准输入不是合法 JSON：{error}"),
             Self::RootNotObject => write!(f, "标准输入 JSON 顶层必须是对象"),
-            Self::MissingField { entry, field } => {
-                write!(f, "Codex {} 缺少必填字段：{field}", entry.as_str())
+            Self::MissingField {
+                agent,
+                entry,
+                field,
+            } => {
+                write!(f, "{agent} {} 缺少必填字段：{field}", entry.as_str())
             }
         }
     }
@@ -114,7 +119,12 @@ pub fn normalize(
     let value: Value = serde_json::from_str(raw)
         .map_err(|error| NormalizeError::InvalidJson(error.to_string()))?;
     let object = value.as_object().ok_or(NormalizeError::RootNotObject)?;
-    validate_required(entry, definition.hook.input.required, object)?;
+    validate_required(
+        definition.identity.display_name,
+        entry,
+        definition.hook.input.required,
+        object,
+    )?;
     let session = session_of(definition, object);
     match entry {
         EntryKind::PreToolUse => {
@@ -141,6 +151,7 @@ pub fn normalize(
 }
 
 fn validate_required(
+    agent: &'static str,
     entry: EntryKind,
     required: &[(HookEntry, &'static [&'static str])],
     object: &serde_json::Map<String, Value>,
@@ -153,7 +164,11 @@ fn validate_required(
     };
     for &field in *fields {
         if str_field(object, field).is_none() {
-            return Err(NormalizeError::MissingField { entry, field });
+            return Err(NormalizeError::MissingField {
+                agent,
+                entry,
+                field,
+            });
         }
     }
     Ok(())
@@ -765,6 +780,7 @@ mod tests {
             assert_eq!(
                 error,
                 NormalizeError::MissingField {
+                    agent: "Codex",
                     entry,
                     field: expected_field,
                 },
@@ -775,6 +791,23 @@ mod tests {
                 "诊断文案应保留原样：{error}"
             );
         }
+    }
+
+    #[test]
+    fn pi_missing_required_field_uses_pi_display_name() {
+        let error = normalize_for(Agent::Pi, EntryKind::Stop, "{}")
+            .expect_err("Pi 缺必填字段应返回结构化错误");
+        assert_eq!(
+            error,
+            NormalizeError::MissingField {
+                agent: "Pi",
+                entry: EntryKind::Stop,
+                field: "session_id",
+            }
+        );
+        let message = error.to_string();
+        assert!(message.contains("Pi") && message.contains("session_id"));
+        assert!(!message.contains("Codex"));
     }
 
     #[test]

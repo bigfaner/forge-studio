@@ -8,6 +8,7 @@ valid:
                 AgentArg::Claude => Agent::ClaudeCode,
                 AgentArg::Antigravity => Agent::Antigravity,
                 AgentArg::Codex => Agent::Codex,
+                AgentArg::Pi => Agent::Pi,
             }
         }
     }
@@ -35,9 +36,11 @@ valid:
         const DIR: &str = ".codex";
     }
   - |
-    // .agents 等非清单路径与裸应用名词面量不命中
+    // .agents 等非清单路径与裸应用名词面量不命中，.pipe/.pid 也不误报 .pi
     pub const SKILL_DIR: &str = ".agents/skills";
     pub const CLI_NAME: &str = "codex";
+    pub const PIPE_EXT: &str = ".pipe";
+    pub const PID_FILE: &str = ".pid";
   - |
     // 注释里的应用名字样不报（b/c 锚 string_literal）
     // 配置目录是 .claude，会话前缀是 agy:
@@ -112,6 +115,22 @@ invalid:
   - |
     // b. .codex 路径片段字面量
     pub const CODEX_DIR: &str = ".codex";
+  - |
+    // b. .pi 路径片段字面量
+    pub const PI_MCP_FILE: &str = ".pi/mcp.json";
+  - |
+    // d. Agent::Pi 变体作匹配臂
+    fn route_pi(agent: Agent) -> &'static str {
+        match agent {
+            Agent::Pi => "pi",
+            _ => "other",
+        }
+    }
+  - |
+    // e. Agent::Pi 变体等值与不等比较
+    fn is_pi(agent: Agent) -> bool {
+        agent == Agent::Pi || Agent::Pi != agent
+    }
   - |
     // d. Agent:: 变体作匹配臂（消费方按应用名分支）
     fn route(agent: Agent) -> &'static str {
@@ -287,6 +306,7 @@ invalid:
         ClaudeCode,
         Antigravity,
         Codex,
+        Pi,
     }
   - |
     // a. 枚举名含 host
@@ -305,9 +325,10 @@ invalid:
 id: forge-agent-single-source-prefix-literal
 valid:
   - |
-    // 裸应用名词面量与注释里的前缀字样不命中（c 须以冒号结尾且锚 string_literal）
+    // 裸应用名词面量、注释里的前缀字样与 api: 等带前导字母的串不命中（c 须以冒号结尾且锚 string_literal）
     // 会话前缀是 agy:，唯一前缀表在 session_identity.rs
     pub const CLI_NAME: &str = "codex";
+    pub const API_PREFIX: &str = "api:v1";
 invalid:
   - |
     // c. claude-code: 前缀字面量
@@ -322,3 +343,6 @@ invalid:
   - |
     // c. codex: 前缀字面量
     pub const EXAMPLE_SESSION: &str = "codex:abc";
+  - |
+    // c. pi: 前缀字面量
+    pub const PI_SESSION: &str = "pi:abc";
