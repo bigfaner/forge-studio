@@ -1,0 +1,43 @@
+app = "agy"
+
+[verified]
+version = "1.6.5"
+date = "2026-12-29"
+source = "https://antigravity.google/docs/skills"
+
+[[skills]]
+name = "agy-customizations"
+description = """Loads the Antigravity customization reference so requests about rules, skills, plugins, hooks, and MCP servers use the documented types, locations, precedence, and formats."""
+
+[[skills]]
+name = "antigravity-guide"
+description = """Loads official Antigravity product documentation, quick references, and a sitemap to answer how-to questions about the App, CLI, IDE, and SDK."""
+
+[[skills]]
+name = "migrate-workflows"
+description = """Discovers legacy Antigravity workflows and converts them to standard Agent Skills directory bundles."""
+
+[[skills]]
+name = "migrate-agent-settings"
+description = """Imports MCP servers, skills, slash commands, subagents, and instruction files from another coding agent into an Antigravity plugin."""
+
+[[skills]]
+name = "env-setup"
+description = """Automatically configures a project's packages, runtimes, and dependencies before development work starts."""
+
+[[subagents]]
+name = "research"
+description = "Optimized for codebase research, file navigation, and structural exploration."
+
+[[subagents]]
+name = "browser"
+description = """Opens and interacts with web pages for UI playtesting, visual screenshots, and console or network inspection."""
+
+[[subagents]]
+name = "image-generator"
+description = "Generates or edits images from a brief and replies with the saved file paths."
+note = "The official subagents page omits this built-in entry; the shipped CLI surface names it separately."
+
+[[subagents]]
+name = "self"
+description = "A direct clone of the calling agent, sharing identical system instructions and toolsets."

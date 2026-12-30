@@ -1,3 +1,4 @@
+use crate::bundled::BuiltinSourceDefinition;
 use crate::definition::{
     AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HookDefinition,
     HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition,
@@ -12,6 +13,7 @@ pub(crate) const CLAUDE_CODE: AgentDefinition = AgentDefinition {
         cli_name: "claude",
         display_name: "Claude Code",
     },
+    builtin: BuiltinSourceDefinition::EMPTY,
     install: InstallDefinition {
         user: Layout {
             mcp: McpConfig {

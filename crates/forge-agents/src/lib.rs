@@ -3,6 +3,7 @@
 
 mod agents;
 mod assets;
+mod bundled;
 pub mod capabilities;
 mod definition;
 mod digest;
@@ -16,7 +17,12 @@ mod probe;
 mod render;
 pub mod views;
 
-pub use assets::{EXPERTS, SKILLS, TENETS};
+pub use assets::{AGY_BUILTIN_TABLE, CODEX_BUILTIN_TABLE, EXPERTS, SKILLS, TENETS};
+pub use bundled::{
+    BuiltinEntry, BuiltinField, BuiltinFieldIssue, BuiltinGroup, BuiltinSourceDefinition,
+    BuiltinTable, BuiltinTableError, BuiltinVerification, PluginLayoutDefinition,
+    parse_builtin_table,
+};
 pub use capabilities::import::{
     ByteSource, CapabilitiesRoot, ForgeDirsRoot, HttpFetcher, ImportError, ImportOutcome,
     ImportPreview, ImportRequest, ImportSource, LocalFileFetcher, SourceShape, SystemTempRoot,
@@ -127,6 +133,7 @@ mod tests {
         let expected = [
             "lib.rs",
             "assets.rs",
+            "bundled.rs",
             "block.rs",
             "digests.rs",
             "digest.rs",

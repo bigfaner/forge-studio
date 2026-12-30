@@ -1,3 +1,4 @@
+use crate::bundled::BuiltinSourceDefinition;
 use crate::format::{ExpertFormat, HookEnvelope};
 use crate::layout::{Layout, Scope};
 
@@ -19,6 +20,7 @@ const _: () = assert!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentDefinition {
     pub identity: Identity,
+    pub builtin: BuiltinSourceDefinition,
     pub install: InstallDefinition,
     pub hook: HookDefinition,
 }
@@ -266,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn definition_has_exactly_identity_install_hook() {
+    fn definition_has_expected_identity_install_builtin_and_hook_slots() {
         for (((agent, cli_name), display_name), extension) in AGENTS
             .iter()
             .zip(["claude", "agy", "codex"])
@@ -275,12 +277,14 @@ mod tests {
         {
             let AgentDefinition {
                 identity,
+                builtin,
                 install,
                 hook: _,
             } = agent.definition();
             assert_eq!(identity.cli_name, cli_name);
             assert_eq!(identity.display_name, display_name);
             assert_eq!(install.expert_file.extension, extension);
+            assert_eq!(builtin.is_empty(), cli_name == "claude");
         }
     }
 

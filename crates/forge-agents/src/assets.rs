@@ -118,3 +118,6 @@ pub const EXPERTS: &[(&str, &str)] = &[
         include_str!("../../../assets/experts/bug-hunter.md"),
     ),
 ];
+
+pub const CODEX_BUILTIN_TABLE: &str = include_str!("../../../assets/agent-builtin/codex.toml");
+pub const AGY_BUILTIN_TABLE: &str = include_str!("../../../assets/agent-builtin/agy.toml");

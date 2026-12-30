@@ -1,3 +1,4 @@
+use crate::bundled::{BuiltinSourceDefinition, PluginLayoutDefinition};
 use crate::definition::{
     AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HintScope,
     HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
@@ -11,6 +12,17 @@ pub(crate) const CODEX: AgentDefinition = AgentDefinition {
     identity: Identity {
         cli_name: "codex",
         display_name: "Codex",
+    },
+    builtin: BuiltinSourceDefinition {
+        system_skills_dir: Some(".codex/skills/.system"),
+        plugins: Some(PluginLayoutDefinition {
+            root: ".codex/plugins/cache",
+            manifest: ".codex-plugin/plugin.json",
+            marketplace_versioned: true,
+            skills: &[],
+            agents: "agents",
+        }),
+        static_table: Some(crate::assets::CODEX_BUILTIN_TABLE),
     },
     install: InstallDefinition {
         user: Layout {

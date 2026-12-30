@@ -1,3 +1,4 @@
+use crate::bundled::{BuiltinSourceDefinition, PluginLayoutDefinition};
 use crate::definition::{
     AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HintScope,
     HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
@@ -11,6 +12,17 @@ pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
     identity: Identity {
         cli_name: "agy",
         display_name: "Antigravity",
+    },
+    builtin: BuiltinSourceDefinition {
+        system_skills_dir: None,
+        plugins: Some(PluginLayoutDefinition {
+            root: ".gemini/config/plugins",
+            manifest: "plugin.json",
+            marketplace_versioned: false,
+            skills: &["skills"],
+            agents: "agents",
+        }),
+        static_table: Some(crate::assets::AGY_BUILTIN_TABLE),
     },
     install: InstallDefinition {
         user: Layout {
