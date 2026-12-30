@@ -580,7 +580,12 @@ pub fn agent_display_names() -> Vec<&'static str> {
         .collect()
 }
 
-const AGENT_PICKER_ORDER: [Agent; 3] = [Agent::Antigravity, Agent::Codex, Agent::ClaudeCode];
+const AGENT_PICKER_ORDER: [Agent; 4] = [
+    Agent::Antigravity,
+    Agent::Codex,
+    Agent::ClaudeCode,
+    Agent::Pi,
+];
 
 #[must_use]
 pub fn agent_picker_options() -> Vec<widgets::AgentPickerOption> {
@@ -3073,12 +3078,20 @@ mod tests {
     }
 
     #[test]
-    fn agent_picker_options_places_claude_code_last() {
-        let names: Vec<String> = agent_picker_options()
+    fn agent_picker_options_places_pi_last_with_root_hint() {
+        let options: Vec<(String, String)> = agent_picker_options()
             .into_iter()
-            .map(|opt| opt.display_name)
+            .map(|opt| (opt.display_name, opt.root_hint))
             .collect();
-        assert_eq!(names, vec!["Antigravity", "Codex", "Claude Code"]);
+        assert_eq!(
+            options,
+            vec![
+                ("Antigravity".to_string(), "~/.gemini/config".to_string()),
+                ("Codex".to_string(), "~/.codex".to_string()),
+                ("Claude Code".to_string(), "~/.claude".to_string()),
+                ("Pi".to_string(), "~/.pi/agent".to_string()),
+            ]
+        );
     }
 
     #[test]

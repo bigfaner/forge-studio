@@ -6,14 +6,21 @@ pub enum Agent {
     ClaudeCode,
     Antigravity,
     Codex,
+    Pi,
 }
 
-pub const AGENTS: [Agent; 3] = [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex];
+pub const AGENTS: [Agent; 4] = [
+    Agent::ClaudeCode,
+    Agent::Antigravity,
+    Agent::Codex,
+    Agent::Pi,
+];
 
 const _: () = assert!(
     Agent::ClaudeCode as usize == 0
         && Agent::Antigravity as usize == 1
         && Agent::Codex as usize == 2
+        && Agent::Pi as usize == 3
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,11 +247,12 @@ impl InstallDefinition {
 impl Agent {
     #[must_use]
     pub const fn definition(self) -> &'static AgentDefinition {
-        use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX};
+        use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX, PI};
         match self {
             Self::ClaudeCode => &CLAUDE_CODE,
             Self::Antigravity => &ANTIGRAVITY,
             Self::Codex => &CODEX,
+            Self::Pi => &PI,
         }
     }
 }
@@ -255,10 +263,15 @@ mod tests {
     use crate::format::{DecisionTemplate, EnvelopeFill, MarkdownRules, McpFormat, TomlRules};
 
     #[test]
-    fn agents_holds_exactly_three_variants_in_declaration_order() {
+    fn agents_holds_exactly_four_variants_in_declaration_order() {
         assert_eq!(
             AGENTS,
-            [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex]
+            [
+                Agent::ClaudeCode,
+                Agent::Antigravity,
+                Agent::Codex,
+                Agent::Pi
+            ]
         );
     }
 
@@ -266,9 +279,9 @@ mod tests {
     fn definition_has_exactly_identity_install_hook() {
         for (((agent, cli_name), display_name), extension) in AGENTS
             .iter()
-            .zip(["claude", "agy", "codex"])
-            .zip(["Claude Code", "Antigravity", "Codex"])
-            .zip(["md", "md", "toml"])
+            .zip(["claude", "agy", "codex", "pi"])
+            .zip(["Claude Code", "Antigravity", "Codex", "Pi"])
+            .zip(["md", "md", "toml", "md"])
         {
             let AgentDefinition {
                 identity,
@@ -492,6 +505,10 @@ mod tests {
                 HintScope::ProjectOnly
             ]
         );
+        assert_eq!(
+            scopes(Agent::Pi),
+            vec![HintScope::Always, HintScope::ProjectOnly]
+        );
     }
 
     #[test]
@@ -604,6 +621,34 @@ mod tests {
             Agent::Codex.definition().install.expert_tool_map.entries,
             &[] as &[(&str, &[&str])]
         );
+        let pi = Agent::Pi.definition().install.expert_tool_map.entries;
+        assert_eq!(
+            pi,
+            &[
+                ("read", &["read"] as &[&str]),
+                ("grep", &["grep"]),
+                ("glob", &["find", "ls"]),
+                ("edit", &["edit"]),
+                ("write", &["write"]),
+                ("pwsh", &["bash"]),
+                ("todo_write", &[]),
+                ("job_list", &[]),
+                ("job_output", &[]),
+                ("job_kill", &[]),
+                ("submit_task", &["mcp__forge__submit_task"]),
+                ("query_task", &["mcp__forge__query_task"]),
+                ("task_stats", &["mcp__forge__task_stats"]),
+                ("list_tasks", &["mcp__forge__list_tasks"]),
+                ("submit_triage", &["mcp__forge__submit_triage"]),
+                ("get_bug", &["mcp__forge__get_bug"]),
+                ("list_bugs", &["mcp__forge__list_bugs"]),
+                ("record_bug", &["mcp__forge__record_bug"]),
+                ("resolve_bug", &["mcp__forge__resolve_bug"]),
+                ("knowledge_search", &["mcp__forge__knowledge_search"]),
+                ("knowledge_browse", &["mcp__forge__knowledge_browse"]),
+                ("knowledge_read", &["mcp__forge__knowledge_read"]),
+            ]
+        );
     }
 
     #[test]
@@ -611,6 +656,7 @@ mod tests {
         let claude = Agent::ClaudeCode.definition().install.expert_file;
         let agy = Agent::Antigravity.definition().install.expert_file;
         let codex = Agent::Codex.definition().install.expert_file;
+        let pi = Agent::Pi.definition().install.expert_file;
         assert_eq!(
             claude,
             ExpertFileLayout {
@@ -629,6 +675,13 @@ mod tests {
             codex,
             ExpertFileLayout {
                 extension: "toml",
+                nested_file: None
+            }
+        );
+        assert_eq!(
+            pi,
+            ExpertFileLayout {
+                extension: "md",
                 nested_file: None
             }
         );

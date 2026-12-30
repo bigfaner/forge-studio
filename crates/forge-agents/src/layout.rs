@@ -44,7 +44,7 @@ pub struct Layout {
 #[cfg(test)]
 mod tests {
     use super::{DuplicatePolicy, Layout, McpConfig, RelPath};
-    use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX};
+    use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX, PI};
     use crate::definition::AgentDefinition;
     use crate::format::McpFormat;
     use std::path::Path;
@@ -52,6 +52,7 @@ mod tests {
     const CLAUDE: AgentDefinition = CLAUDE_CODE;
     const AGY: AgentDefinition = ANTIGRAVITY;
     const CODEX_DEF: AgentDefinition = CODEX;
+    const PI_DEF: AgentDefinition = PI;
 
     const CLAUDE_MCP: McpConfig = McpConfig {
         format: McpFormat::Registry,
@@ -67,6 +68,10 @@ mod tests {
     };
     const CODEX_MCP: McpConfig = McpConfig {
         format: McpFormat::Toml,
+        duplicate: DuplicatePolicy::Overwrite,
+    };
+    const PI_MCP: McpConfig = McpConfig {
+        format: McpFormat::JsonEntryWithDirectExposure,
         duplicate: DuplicatePolicy::Overwrite,
     };
 
@@ -188,8 +193,40 @@ mod tests {
     }
 
     #[test]
+    fn pi_user_layout_matches_existing_targets() {
+        assert_eq!(
+            PI_DEF.install.user,
+            Layout {
+                mcp: PI_MCP,
+                mcp_file: Some(RelPath(".pi/agent/mcp.json")),
+                agents_md: Some(RelPath(".pi/agent/AGENTS.md")),
+                skill_dir: RelPath(".pi/agent/skills"),
+                agents_dir: RelPath(".pi/agent/agents"),
+                permissions: None,
+                hooks_file: RelPath(".pi/agent/extensions/forge.ts"),
+            }
+        );
+    }
+
+    #[test]
+    fn pi_project_layout_matches_existing_targets() {
+        assert_eq!(
+            PI_DEF.install.project,
+            Layout {
+                mcp: PI_MCP,
+                mcp_file: Some(RelPath(".pi/mcp.json")),
+                agents_md: None,
+                skill_dir: RelPath(".pi/skills"),
+                agents_dir: RelPath(".pi/agents"),
+                permissions: None,
+                hooks_file: RelPath(".pi/extensions/forge.ts"),
+            }
+        );
+    }
+
+    #[test]
     fn each_agent_has_one_layout_per_scope() {
-        for def in [CLAUDE, AGY, CODEX_DEF] {
+        for def in [CLAUDE, AGY, CODEX_DEF, PI_DEF] {
             assert_ne!(def.install.user, def.install.project);
         }
     }

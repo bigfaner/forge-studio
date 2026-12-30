@@ -11,6 +11,7 @@ mod install {
         Claude,
         Antigravity,
         Codex,
+        Pi,
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +55,7 @@ mod install {
             AgentArg::Claude => forge_agents::Agent::ClaudeCode,
             AgentArg::Antigravity => forge_agents::Agent::Antigravity,
             AgentArg::Codex => forge_agents::Agent::Codex,
+            AgentArg::Pi => forge_agents::Agent::Pi,
         };
         let scope = match args.scope {
             Scope::User => forge_agents::Scope::User,
@@ -153,6 +155,7 @@ fn arg_of(agent: Agent) -> AgentArg {
         Agent::ClaudeCode => AgentArg::Claude,
         Agent::Antigravity => AgentArg::Antigravity,
         Agent::Codex => AgentArg::Codex,
+        Agent::Pi => AgentArg::Pi,
     }
 }
 fn install_args(agent: Agent) -> InstallArgs {
@@ -266,14 +269,14 @@ fn repeated_install_is_idempotent_for_both_hosts() {
                 .join(".gemini")
                 .join("config")
                 .join("hooks.json"),
-            Agent::Codex => continue,
+            Agent::Codex | Agent::Pi => continue,
         };
         let root = read_json(&file);
         let text = must(serde_json::to_string(&root));
         let needle = match agent {
             Agent::ClaudeCode => "hook stop --agent claude",
             Agent::Antigravity => "hook stop --agent agy",
-            Agent::Codex => continue,
+            Agent::Codex | Agent::Pi => continue,
         };
         assert_eq!(
             text.matches(needle).count(),

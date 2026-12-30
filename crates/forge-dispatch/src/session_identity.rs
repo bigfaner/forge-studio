@@ -6,13 +6,15 @@ pub enum Agent {
     ClaudeCode,
     Agy,
     Codex,
+    Pi,
 }
 
 impl Agent {
-    const PREFIXES: [(&str, Self); 3] = [
+    const PREFIXES: [(&str, Self); 4] = [
         ("claude-code:", Self::ClaudeCode),
         ("agy:", Self::Agy),
         ("codex:", Self::Codex),
+        ("pi:", Self::Pi),
     ];
 
     #[must_use]
@@ -21,6 +23,7 @@ impl Agent {
             Self::ClaudeCode => "claude-code",
             Self::Agy => "agy",
             Self::Codex => "codex",
+            Self::Pi => "pi",
         }
     }
 
@@ -30,6 +33,7 @@ impl Agent {
             Self::ClaudeCode => "claude",
             Self::Agy => "agy",
             Self::Codex => "codex",
+            Self::Pi => "pi",
         }
     }
 
@@ -39,6 +43,7 @@ impl Agent {
             Self::ClaudeCode => "claude-code:",
             Self::Agy => "agy:",
             Self::Codex => "codex:",
+            Self::Pi => "pi:",
         }
     }
 
@@ -89,6 +94,7 @@ mod tests {
         assert_eq!(executor_of("claude-code:s1"), Some(Agent::ClaudeCode));
         assert_eq!(executor_of("agy:conv-1"), Some(Agent::Agy));
         assert_eq!(executor_of("codex:s2"), Some(Agent::Codex));
+        assert_eq!(executor_of("pi:s3"), Some(Agent::Pi));
     }
 
     #[test]
@@ -103,6 +109,7 @@ mod tests {
         assert_eq!(executor_label("claude-code:s1"), "claude-code");
         assert_eq!(executor_label("agy:conv-1"), "agy");
         assert_eq!(executor_label("codex:s2"), "codex");
+        assert_eq!(executor_label("pi:s3"), "pi");
         assert_eq!(executor_label("other:1"), "other");
         assert_eq!(executor_label("no-colon"), "no-colon");
         assert_eq!(executor_label(""), "");
@@ -113,12 +120,13 @@ mod tests {
         assert_eq!(qualify(Agent::ClaudeCode, "s1"), "claude-code:s1");
         assert_eq!(qualify(Agent::Agy, "conv-1"), "agy:conv-1");
         assert_eq!(qualify(Agent::Codex, "s2"), "codex:s2");
+        assert_eq!(qualify(Agent::Pi, "s3"), "pi:s3");
         assert_eq!(qualify(Agent::Agy, ""), "agy:");
     }
 
     #[test]
     fn qualify_then_executor_of_round_trips() {
-        for executor in [Agent::ClaudeCode, Agent::Agy, Agent::Codex] {
+        for executor in [Agent::ClaudeCode, Agent::Agy, Agent::Codex, Agent::Pi] {
             let qualified = qualify(executor, "sess");
             assert_eq!(executor_of(&qualified), Some(executor));
             assert_eq!(executor_label(&qualified), executor.name());
