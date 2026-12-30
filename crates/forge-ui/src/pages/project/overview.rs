@@ -69,8 +69,8 @@ use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
     self, BugTopRow, ClosedScheduleSummary, DecisionItem, DecisionSource, KernelOverview,
     KpiCounts, LoadFailure, OpenScheduleView, OverviewReadSource, ProjectScheduleView,
-    SchedulableSpecRow, ScheduleNodeView, ScheduleWrite, SharedScheduleWrite, TimelineRow,
-    WorkerDetailView,
+    ReorderDirection, SchedulableSpecRow, ScheduleNodeView, ScheduleWrite, SharedScheduleWrite,
+    TimelineRow, WorkerDetailView,
 };
 use crate::studio_read::{doc_size_label, doc_updated_label, read_doc_file};
 
@@ -1228,14 +1228,17 @@ impl OverviewPage {
         .detach();
     }
 
-    fn submit_schedule_spec_dialog(
+    fn run_schedule_write<F>(
         &mut self,
-        mode: ScheduleSpecDialogMode,
-        slugs: Vec<String>,
+        success_message: String,
+        action_label: &'static str,
+        op: F,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.schedule_inflight || slugs.is_empty() {
+    ) where
+        F: FnOnce(&dyn ScheduleWrite, &str) -> Result<(), WriteFailure> + Send + 'static,
+    {
+        if self.schedule_inflight {
             return;
         }
         let Some(writer) = self.schedule_write.as_ref().map(Arc::clone) else {
@@ -1246,16 +1249,7 @@ impl OverviewPage {
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
         let window_handle = window.window_handle();
-        let count = slugs.len();
-        let task = cx.background_spawn(async move {
-            match &mode {
-                ScheduleSpecDialogMode::Create { .. } => writer.create_chain(&project_key, &slugs),
-                ScheduleSpecDialogMode::Append { chain_id } => {
-                    writer.update_chain(&project_key, chain_id, &slugs, &[])
-                }
-            }
-            .map(|()| mode)
-        });
+        let task = cx.background_spawn(async move { op(writer.as_ref(), &project_key) });
         cx.spawn(async move |_, cx| {
             let result = task.await;
             let _ = page.update(cx, |page, cx| {
@@ -1266,30 +1260,135 @@ impl OverviewPage {
                 cx.notify();
             });
             let _ = cx.update_window(window_handle, |_, window, cx| match result {
-                Ok(ScheduleSpecDialogMode::Create { .. }) => {
-                    window.push_notification(
-                        Notification::success(format!("已创建执行队列（{count} 项）")),
-                        cx,
-                    );
-                }
-                Ok(ScheduleSpecDialogMode::Append { chain_id }) => {
-                    window.push_notification(
-                        Notification::success(format!(
-                            "已将 {count} 项加入队列 #{}",
-                            short_id(&chain_id)
-                        )),
-                        cx,
-                    );
+                Ok(()) => {
+                    window.push_notification(Notification::success(success_message), cx);
                 }
                 Err(failure) => {
                     window.push_notification(
-                        Notification::error(format!("操作失败：{failure}")).autohide(false),
+                        Notification::error(format!("{action_label}失败：{failure}"))
+                            .autohide(false),
                         cx,
                     );
                 }
             });
         })
         .detach();
+    }
+
+    fn submit_schedule_spec_dialog(
+        &mut self,
+        mode: ScheduleSpecDialogMode,
+        slugs: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if slugs.is_empty() {
+            return;
+        }
+        let count = slugs.len();
+        let (success_message, action_label) = match &mode {
+            ScheduleSpecDialogMode::Create { .. } => {
+                (format!("已创建执行队列（{count} 项）"), "创建队列")
+            }
+            ScheduleSpecDialogMode::Append { chain_id } => (
+                format!("已将 {count} 项加入队列 #{}", short_id(chain_id)),
+                "加入队列",
+            ),
+        };
+        self.run_schedule_write(
+            success_message,
+            action_label,
+            move |writer, project_key| match &mode {
+                ScheduleSpecDialogMode::Create { .. } => writer.create_chain(project_key, &slugs),
+                ScheduleSpecDialogMode::Append { chain_id } => {
+                    writer.update_chain(project_key, chain_id, &slugs, &[])
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn reorder_schedule_node_by_move(
+        &mut self,
+        chain_id: &str,
+        slug: &str,
+        direction: ReorderDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chain) = self.schedule.open.iter().find(|c| c.chain_id == chain_id) else {
+            return;
+        };
+        let Some(new_slugs) = overview_data::reorder_pending_by_move(&chain.nodes, slug, direction)
+        else {
+            return;
+        };
+        let chain_id = chain_id.to_owned();
+        self.run_schedule_write(
+            "已调整执行队列顺序".to_owned(),
+            "调整队列顺序",
+            move |writer, project_key| writer.reorder_chain(project_key, &chain_id, &new_slugs),
+            window,
+            cx,
+        );
+    }
+
+    fn reorder_schedule_node_by_drop(
+        &mut self,
+        chain_id: &str,
+        dragged_slug: &str,
+        target_slug: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chain) = self.schedule.open.iter().find(|c| c.chain_id == chain_id) else {
+            return;
+        };
+        let Some(new_slugs) =
+            overview_data::reorder_pending_by_drop(&chain.nodes, dragged_slug, target_slug)
+        else {
+            return;
+        };
+        let chain_id = chain_id.to_owned();
+        self.run_schedule_write(
+            "已调整执行队列顺序".to_owned(),
+            "调整队列顺序",
+            move |writer, project_key| writer.reorder_chain(project_key, &chain_id, &new_slugs),
+            window,
+            cx,
+        );
+    }
+
+    fn remove_schedule_node(
+        &mut self,
+        chain_id: &str,
+        slug: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chain) = self.schedule.open.iter().find(|c| c.chain_id == chain_id) else {
+            return;
+        };
+        if chain.nodes.len() <= 1 {
+            return;
+        }
+        let auto_closes = chain.nodes.iter().filter(|n| !n.done).count() == 1
+            && chain.nodes.iter().any(|n| !n.done && n.slug == slug);
+        let success_message = if auto_closes {
+            format!("已移出 {slug}，该队列已自动完成并归入历史")
+        } else {
+            format!("已从执行队列移出 {slug}")
+        };
+        let chain_id = chain_id.to_owned();
+        let slug = slug.to_owned();
+        self.run_schedule_write(
+            success_message,
+            "移出规格",
+            move |writer, project_key| writer.update_chain(project_key, &chain_id, &[], &[slug]),
+            window,
+            cx,
+        );
     }
 
     pub fn open_create_worktree_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3068,6 +3167,24 @@ fn schedule_history_row(
         .into_any_element()
 }
 
+struct ScheduleRowMeta<'a> {
+    chain_id: &'a str,
+    index: usize,
+    total: usize,
+    pending_count: usize,
+    is_first_pending: bool,
+    is_last_pending: bool,
+    inflight: bool,
+}
+
+#[derive(Clone)]
+struct ScheduleDragPayload {
+    chain_id: String,
+    slug: String,
+    title: String,
+    index: usize,
+}
+
 fn schedule_chain_card(
     cx: &App,
     page: &WeakEntity<OverviewPage>,
@@ -3076,6 +3193,16 @@ fn schedule_chain_card(
 ) -> AnyElement {
     let theme = cx.theme();
     let total = chain.nodes.len();
+    let pending_slugs: Vec<&str> = chain
+        .nodes
+        .iter()
+        .filter(|node| !node.done)
+        .map(|node| node.slug.as_str())
+        .collect();
+    let pending_count = pending_slugs.len();
+    let first_pending = pending_slugs.first().copied();
+    let last_pending = pending_slugs.last().copied();
+    let inflight = state.schedule_inflight;
     v_flex()
         .id(SharedString::from(format!(
             "ov-schedule-chain-{}",
@@ -3090,7 +3217,16 @@ fn schedule_chain_card(
         .overflow_hidden()
         .child(schedule_chain_header(cx, page, state, chain))
         .children(chain.nodes.iter().enumerate().map(|(ix, node)| {
-            schedule_node_row(cx, page, &chain.chain_id, ix, node, ix + 1 == total)
+            let meta = ScheduleRowMeta {
+                chain_id: &chain.chain_id,
+                index: ix,
+                total,
+                pending_count,
+                is_first_pending: first_pending == Some(node.slug.as_str()),
+                is_last_pending: last_pending == Some(node.slug.as_str()),
+                inflight,
+            };
+            schedule_node_row(cx, page, &meta, node)
         }))
         .into_any_element()
 }
@@ -3320,12 +3456,12 @@ fn schedule_node_leading(cx: &App, done: bool) -> AnyElement {
 fn schedule_node_row(
     cx: &App,
     page: &WeakEntity<OverviewPage>,
-    chain_id: &str,
-    index: usize,
+    meta: &ScheduleRowMeta<'_>,
     node: &ScheduleNodeView,
-    last: bool,
 ) -> AnyElement {
     let theme = cx.theme();
+    let accent = soft_accent().text;
+    let last = meta.index + 1 == meta.total;
     let state_label = schedule_node_state_label(node.done, node.is_head);
     let spec_status_text = node
         .spec_status
@@ -3341,7 +3477,7 @@ fn schedule_node_row(
     let body = v_flex()
         .id(SharedString::from(format!(
             "ov-schedule-row-{}-{}-body",
-            chain_id, node.slug
+            meta.chain_id, node.slug
         )))
         .test_support()
         .flex_1()
@@ -3390,12 +3526,11 @@ fn schedule_node_row(
             ),
         ));
 
-    h_flex()
+    let row = h_flex()
         .id(SharedString::from(format!(
             "ov-schedule-row-{}-{}",
-            chain_id, node.slug
+            meta.chain_id, node.slug
         )))
-        .test_support()
         .w_full()
         .items_center()
         .gap(px(12.))
@@ -3411,9 +3546,175 @@ fn schedule_node_row(
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(11.5))
                 .text_color(theme.muted_foreground)
-                .child(format!("{}.", index + 1)),
+                .child(format!("{}.", meta.index + 1)),
         )
-        .child(body)
+        .child(body);
+
+    if node.done {
+        return row.test_support().into_any_element();
+    }
+
+    let row = row.child(schedule_node_actions(page, meta, &node.slug));
+    bind_schedule_node_drag(row, page, meta, node, accent)
+        .test_support()
+        .into_any_element()
+}
+
+fn bind_schedule_node_drag(
+    el: gpui_kit::Stateful<gpui_kit::Div>,
+    page: &WeakEntity<OverviewPage>,
+    meta: &ScheduleRowMeta<'_>,
+    node: &ScheduleNodeView,
+    accent: gpui_kit::Hsla,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let drag_chain_id = meta.chain_id.to_owned();
+    let drag_slug = node.slug.clone();
+    let drag_title = node.title.clone();
+    let over_chain_id = meta.chain_id.to_owned();
+    let over_slug = node.slug.clone();
+    let drop_chain_id = meta.chain_id.to_owned();
+    let target_slug = node.slug.clone();
+    let drop_page = page.clone();
+    let index = meta.index;
+    let inflight = meta.inflight;
+
+    el.when(meta.pending_count > 1 && !inflight, |el| {
+        el.cursor_grab().on_drag(
+            ScheduleDragPayload {
+                chain_id: drag_chain_id,
+                slug: drag_slug,
+                title: drag_title,
+                index,
+            },
+            |payload, _, _, cx| {
+                cx.new(|_| ScheduleDialogDragGhost {
+                    slug: payload.slug.clone(),
+                    title: payload.title.clone(),
+                })
+            },
+        )
+    })
+    .drag_over::<ScheduleDragPayload>(move |style, payload, _, _| {
+        if payload.chain_id != over_chain_id || payload.slug == over_slug || inflight {
+            return style;
+        }
+        if payload.index < index {
+            style.border_b_2().border_color(accent)
+        } else {
+            style.border_t_2().border_color(accent)
+        }
+    })
+    .on_drop(move |payload: &ScheduleDragPayload, window, cx| {
+        if payload.chain_id != drop_chain_id || payload.slug == target_slug || inflight {
+            return;
+        }
+        let dragged = payload.slug.clone();
+        let target = target_slug.clone();
+        let chain_id = drop_chain_id.clone();
+        drop_page
+            .update(cx, |page, cx| {
+                page.reorder_schedule_node_by_drop(&chain_id, &dragged, &target, window, cx);
+            })
+            .ok();
+    })
+}
+
+fn schedule_node_actions(
+    page: &WeakEntity<OverviewPage>,
+    meta: &ScheduleRowMeta<'_>,
+    slug: &str,
+) -> AnyElement {
+    let up_page = page.clone();
+    let down_page = page.clone();
+    let remove_page = page.clone();
+    let up_chain = meta.chain_id.to_owned();
+    let down_chain = meta.chain_id.to_owned();
+    let remove_chain = meta.chain_id.to_owned();
+    let up_slug = slug.to_owned();
+    let down_slug = slug.to_owned();
+    let remove_slug = slug.to_owned();
+    let single_node = meta.total <= 1;
+
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            Button::new(SharedString::from(format!(
+                "ov-schedule-up-{}-{}",
+                meta.chain_id, slug
+            )))
+            .xsmall()
+            .ghost()
+            .icon(IconName::ArrowUp)
+            .tooltip("上移")
+            .disabled(meta.inflight || meta.is_first_pending)
+            .on_click(move |_, window, cx| {
+                let chain_id = up_chain.clone();
+                let slug = up_slug.clone();
+                up_page
+                    .update(cx, |page, cx| {
+                        page.reorder_schedule_node_by_move(
+                            &chain_id,
+                            &slug,
+                            ReorderDirection::Up,
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+            }),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "ov-schedule-down-{}-{}",
+                meta.chain_id, slug
+            )))
+            .xsmall()
+            .ghost()
+            .icon(IconName::ArrowDown)
+            .tooltip("下移")
+            .disabled(meta.inflight || meta.is_last_pending)
+            .on_click(move |_, window, cx| {
+                let chain_id = down_chain.clone();
+                let slug = down_slug.clone();
+                down_page
+                    .update(cx, |page, cx| {
+                        page.reorder_schedule_node_by_move(
+                            &chain_id,
+                            &slug,
+                            ReorderDirection::Down,
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+            }),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "ov-schedule-remove-{}-{}",
+                meta.chain_id, slug
+            )))
+            .xsmall()
+            .ghost()
+            .label("移出")
+            .disabled(meta.inflight || single_node)
+            .tooltip(if single_node {
+                "队列仅剩 1 项，请改用「停止队列」"
+            } else {
+                "从队列移出"
+            })
+            .on_click(move |_, window, cx| {
+                let chain_id = remove_chain.clone();
+                let slug = remove_slug.clone();
+                remove_page
+                    .update(cx, |page, cx| {
+                        page.remove_schedule_node(&chain_id, &slug, window, cx);
+                    })
+                    .ok();
+            }),
+        )
         .into_any_element()
 }
 
@@ -6711,30 +7012,29 @@ mod tests {
                 return Err(err.clone());
             }
             let mut guard = self.schedule.lock().expect("schedule 锁");
-            if let Ok(view) = guard.as_mut()
-                && let Some(chain) = view.open.iter_mut().find(|c| c.chain_id == chain_id)
-            {
-                for slug in append {
-                    chain.nodes.push(sample_schedule_node(
-                        slug,
-                        slug,
-                        Some("approved"),
-                        0,
-                        1,
-                        false,
-                        false,
-                    ));
-                }
+            if let Ok(view) = guard.as_mut() {
+                apply_fake_chain_update(view, chain_id, append, remove);
             }
             Ok(())
         }
 
         fn reorder_chain(
             &self,
-            _project_key: &str,
-            _chain_id: &str,
-            _slugs: &[String],
+            project_key: &str,
+            chain_id: &str,
+            slugs: &[String],
         ) -> Result<(), WriteFailure> {
+            self.calls.lock().expect("calls 锁").push(format!(
+                "reorder:{project_key}:{chain_id}:{}",
+                slugs.join(",")
+            ));
+            if let Some(err) = &self.fail {
+                return Err(err.clone());
+            }
+            let mut guard = self.schedule.lock().expect("schedule 锁");
+            if let Ok(view) = guard.as_mut() {
+                apply_fake_chain_reorder(view, chain_id, slugs);
+            }
             Ok(())
         }
 
@@ -6746,6 +7046,77 @@ mod tests {
         ) -> Result<(), WriteFailure> {
             Ok(())
         }
+    }
+
+    fn apply_fake_chain_update(
+        view: &mut ProjectScheduleView,
+        chain_id: &str,
+        append: &[String],
+        remove: &[String],
+    ) {
+        let Some(pos) = view.open.iter().position(|c| c.chain_id == chain_id) else {
+            return;
+        };
+        let chain = &mut view.open[pos];
+        for slug in append {
+            chain.nodes.push(sample_schedule_node(
+                slug,
+                slug,
+                Some("approved"),
+                0,
+                1,
+                false,
+                false,
+            ));
+        }
+        if remove.is_empty() {
+            return;
+        }
+        chain.nodes.retain(|n| !remove.iter().any(|r| r == &n.slug));
+        let first_pending = chain.nodes.iter().find(|n| !n.done).map(|n| n.slug.clone());
+        for node in &mut chain.nodes {
+            node.is_head = first_pending.as_deref() == Some(node.slug.as_str());
+        }
+        chain.head = first_pending.clone();
+        if first_pending.is_some() {
+            return;
+        }
+        let closed = view.open.remove(pos);
+        let slugs = closed.nodes.iter().map(|n| n.slug.clone()).collect();
+        let done = closed
+            .nodes
+            .iter()
+            .filter(|n| n.done)
+            .map(|n| n.slug.clone())
+            .collect();
+        view.history.insert(
+            0,
+            super::ClosedScheduleSummary {
+                chain_id: closed.chain_id,
+                slugs,
+                done,
+                created_at: closed.created_at,
+                stopped_at: "2026-12-30T01:00:00Z".to_owned(),
+                reason: Some(super::CHAIN_COMPLETED_REASON.to_owned()),
+                close_kind: forge_dispatch::studio_read::ScheduleCloseKind::AutoCompleted,
+            },
+        );
+    }
+
+    fn apply_fake_chain_reorder(view: &mut ProjectScheduleView, chain_id: &str, slugs: &[String]) {
+        let Some(chain) = view.open.iter_mut().find(|c| c.chain_id == chain_id) else {
+            return;
+        };
+        let mut reordered: Vec<_> = slugs
+            .iter()
+            .filter_map(|slug| chain.nodes.iter().find(|n| &n.slug == slug).cloned())
+            .collect();
+        let first_pending = reordered.iter().find(|n| !n.done).map(|n| n.slug.clone());
+        for node in &mut reordered {
+            node.is_head = first_pending.as_deref() == Some(node.slug.as_str());
+        }
+        chain.head = first_pending;
+        chain.nodes = reordered;
     }
 
     fn sample_schedulable_row(
@@ -7411,5 +7782,314 @@ mod tests {
             dialog_state.read_with(cx, |s, _| s.selected_slugs.clone()),
             vec!["spec-alpha".to_owned()]
         );
+    }
+
+    fn sample_dual_schedule_view() -> ProjectScheduleView {
+        ProjectScheduleView {
+            open: vec![
+                sample_schedule_chain(
+                    "c1",
+                    Some("wt-a"),
+                    vec![
+                        sample_schedule_node(
+                            "done-a",
+                            "Done A",
+                            Some("completed"),
+                            2,
+                            2,
+                            true,
+                            false,
+                        ),
+                        sample_schedule_node(
+                            "cur-b",
+                            "Current B",
+                            Some("in_progress"),
+                            1,
+                            3,
+                            false,
+                            true,
+                        ),
+                        sample_schedule_node(
+                            "next-c",
+                            "Next C",
+                            Some("approved"),
+                            0,
+                            2,
+                            false,
+                            false,
+                        ),
+                    ],
+                ),
+                sample_schedule_chain(
+                    "c2",
+                    Some("wt-b"),
+                    vec![
+                        sample_schedule_node(
+                            "c2-head",
+                            "C2 Head",
+                            Some("in_progress"),
+                            0,
+                            1,
+                            false,
+                            true,
+                        ),
+                        sample_schedule_node(
+                            "c2-next",
+                            "C2 Next",
+                            Some("approved"),
+                            0,
+                            1,
+                            false,
+                            false,
+                        ),
+                    ],
+                ),
+            ],
+            history: vec![],
+        }
+    }
+
+    #[gpui_kit::test]
+    fn schedule_row_move_buttons_and_drop_reorder_respect_chain_isolation_and_done_rows(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let ScheduleDialogTestHarness {
+            window,
+            page,
+            calls,
+        } = setup_schedule_dialog_test_window(cx, sample_dual_schedule_view(), vec![], None);
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ElementId::from("ov-schedule-up-c1-done-a"))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(ElementId::from("ov-schedule-down-c1-done-a"))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(ElementId::from("ov-schedule-remove-c1-done-a"))
+                    .is_none()
+            );
+
+            window.click(ElementId::from("ov-schedule-up-c1-cur-b"), cx);
+            window.click(ElementId::from("ov-schedule-down-c1-next-c"), cx);
+            assert!(calls.lock().expect("calls 锁").is_empty());
+
+            window.click(ElementId::from("ov-schedule-down-c1-cur-b"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            calls.lock().expect("calls 锁").clone(),
+            vec!["reorder:proj:c1:done-a,next-c,cur-b".to_owned()]
+        );
+        let c1_after_move: Vec<(String, bool, bool)> = page.read_with(cx, |p, _| {
+            p.schedule().open[0]
+                .nodes
+                .iter()
+                .map(|n| (n.slug.clone(), n.done, n.is_head))
+                .collect()
+        });
+        assert_eq!(
+            c1_after_move,
+            vec![
+                ("done-a".to_owned(), true, false),
+                ("next-c".to_owned(), false, true),
+                ("cur-b".to_owned(), false, false),
+            ]
+        );
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.reorder_schedule_node_by_drop("c1", "cur-b", "done-a", window, cx);
+                p.reorder_schedule_node_by_drop("c1", "cur-b", "c2-head", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.lock().expect("calls 锁").len(), 1);
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.reorder_schedule_node_by_drop("c1", "cur-b", "next-c", window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            calls.lock().expect("calls 锁").last().cloned(),
+            Some("reorder:proj:c1:done-a,cur-b,next-c".to_owned())
+        );
+        let c2_slugs: Vec<String> = page.read_with(cx, |p, _| {
+            p.schedule().open[1]
+                .nodes
+                .iter()
+                .map(|n| n.slug.clone())
+                .collect()
+        });
+        assert_eq!(c2_slugs, vec!["c2-head".to_owned(), "c2-next".to_owned()]);
+    }
+
+    #[gpui_kit::test]
+    fn schedule_row_remove_refreshes_and_auto_closes_last_pending_without_affecting_other_chains(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let ScheduleDialogTestHarness {
+            window,
+            page,
+            calls,
+        } = setup_schedule_dialog_test_window(cx, sample_dual_schedule_view(), vec![], None);
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-remove-c1-next-c"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            calls.lock().expect("calls 锁").clone(),
+            vec!["update:proj:c1:+:-next-c".to_owned()]
+        );
+        assert_eq!(
+            page.read_with(cx, |p, _| p.schedule().open[0].nodes.len()),
+            2
+        );
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-remove-c1-cur-b"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            calls.lock().expect("calls 锁").last().cloned(),
+            Some("update:proj:c1:+:-cur-b".to_owned())
+        );
+        let (open_ids, history_ids): (Vec<String>, Vec<String>) = page.read_with(cx, |p, _| {
+            (
+                p.schedule()
+                    .open
+                    .iter()
+                    .map(|c| c.chain_id.clone())
+                    .collect(),
+                p.schedule()
+                    .history
+                    .iter()
+                    .map(|h| h.chain_id.clone())
+                    .collect(),
+            )
+        });
+        assert_eq!(open_ids, vec!["c2".to_owned()]);
+        assert_eq!(history_ids, vec!["c1".to_owned()]);
+    }
+
+    #[gpui_kit::test]
+    fn schedule_row_remove_disabled_when_single_node_remains(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let initial = ProjectScheduleView {
+            open: vec![sample_schedule_chain(
+                "c1",
+                None,
+                vec![sample_schedule_node(
+                    "only-a",
+                    "Only A",
+                    Some("in_progress"),
+                    1,
+                    3,
+                    false,
+                    true,
+                )],
+            )],
+            history: vec![],
+        };
+        let ScheduleDialogTestHarness { window, calls, .. } =
+            setup_schedule_dialog_test_window(cx, initial, vec![], None);
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-remove-c1-only-a"))
+                .expect("仅剩 1 项时移出按钮仍在场");
+            window.click(ElementId::from("ov-schedule-remove-c1-only-a"), cx);
+            window.click(ElementId::from("ov-schedule-up-c1-only-a"), cx);
+            window.click(ElementId::from("ov-schedule-down-c1-only-a"), cx);
+        });
+        cx.run_until_parked();
+
+        assert!(calls.lock().expect("calls 锁").is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn schedule_row_write_failure_shows_error_and_preserves_state(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let initial = ProjectScheduleView {
+            open: vec![sample_schedule_chain(
+                "c1",
+                None,
+                vec![
+                    sample_schedule_node(
+                        "cur-b",
+                        "Current B",
+                        Some("in_progress"),
+                        1,
+                        3,
+                        false,
+                        true,
+                    ),
+                    sample_schedule_node("next-c", "Next C", Some("approved"), 0, 2, false, false),
+                ],
+            )],
+            history: vec![],
+        };
+        let ScheduleDialogTestHarness {
+            window,
+            page,
+            calls,
+        } = setup_schedule_dialog_test_window(
+            cx,
+            initial,
+            vec![],
+            Some(WriteFailure {
+                code: "ERR_SCHEDULE_REORDER_MISMATCH".to_owned(),
+                detail: "模拟写失败".to_owned(),
+            }),
+        );
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-down-c1-cur-b"), cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            calls.lock().expect("calls 锁").clone(),
+            vec!["reorder:proj:c1:next-c,cur-b".to_owned()]
+        );
+        let slugs: Vec<String> = page.read_with(cx, |p, _| {
+            assert!(!p.schedule_inflight);
+            p.schedule().open[0]
+                .nodes
+                .iter()
+                .map(|n| n.slug.clone())
+                .collect()
+        });
+        assert_eq!(slugs, vec!["cur-b".to_owned(), "next-c".to_owned()]);
     }
 }
