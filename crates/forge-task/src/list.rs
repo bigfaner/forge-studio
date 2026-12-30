@@ -73,7 +73,7 @@ pub struct TaskRefLite {
 }
 
 #[derive(Debug, Clone)]
-pub struct TaskCard {
+pub struct Task {
     pub task_id: String,
     pub slug: String,
     pub local_id: String,
@@ -220,10 +220,10 @@ fn summaries_by_task(
 }
 
 /// 卡片副行水化（耗时 / 前置摘要 / 挂接计数双源 UNION 去重 / fix 源自然键），行序保持。
-pub(crate) fn hydrate_task_cards(
+pub(crate) fn hydrate_tasks(
     conn: &Connection,
     rows: &[TaskStorageRow],
-) -> Result<Vec<TaskCard>, TaskError> {
+) -> Result<Vec<Task>, TaskError> {
     let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     let durations = duration_ms_by_task(conn, &ids)?;
     let prerequisites = summaries_by_task(conn, "prerequisite_id", &ids)?;
@@ -235,7 +235,7 @@ pub(crate) fn hydrate_task_cards(
         .map(|row| {
             let status = parse_status(&row.task_status);
             let completed = matches!(status, Ok(TaskStatus::Completed));
-            TaskCard {
+            Task {
                 task_id: row.id.clone(),
                 slug: row.slug.clone(),
                 local_id: row.local_id.clone(),
@@ -392,10 +392,7 @@ pub fn task_stats(conn: &Connection, input: &TaskStatsInput<'_>) -> Result<TaskS
 }
 
 /// 列表：状态与关键词过滤 + 排序 + 副行水化。
-pub fn list_tasks(
-    conn: &Connection,
-    input: &ListTasksInput<'_>,
-) -> Result<Vec<TaskCard>, TaskError> {
+pub fn list_tasks(conn: &Connection, input: &ListTasksInput<'_>) -> Result<Vec<Task>, TaskError> {
     let sql = task_rows_sql(input.slug.is_some(), input.status_filter.len());
     let mut bind: Vec<String> = vec![input.project_key.to_owned()];
     if let Some(slug) = input.slug {
@@ -412,7 +409,7 @@ pub fn list_tasks(
         .into_iter()
         .filter(|row| matches_search(input.search, row))
         .collect();
-    hydrate_task_cards(conn, &sort_rows(matched, input.sort))
+    hydrate_tasks(conn, &sort_rows(matched, input.sort))
 }
 
 #[derive(Debug, Clone)]

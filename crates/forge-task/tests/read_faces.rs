@@ -9,7 +9,7 @@ use support::{
     submit_fixture_success,
 };
 
-fn task_ids(cards: &[forge_task::list::TaskCard]) -> Vec<String> {
+fn task_ids(cards: &[forge_task::list::Task]) -> Vec<String> {
     cards.iter().map(|card| card.task_id.clone()).collect()
 }
 

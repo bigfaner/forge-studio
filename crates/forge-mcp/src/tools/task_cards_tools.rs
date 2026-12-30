@@ -483,10 +483,7 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
         ));
     }
     Ok(render::task_write_receipt(
-        format!(
-            "✓ 任务卡已提交：{}（新增 {added}，复用 {reused}）",
-            args.slug
-        ),
+        format!("✓ 任务已提交：{}（新增 {added}，复用 {reused}）", args.slug),
         lines,
         &[
             "派 task-reviewer 复核整批".to_owned(),
@@ -623,7 +620,7 @@ fn render_update_task_receipt(
         lines.push(format!("- diagnostics: {diag}"));
     }
     render::task_write_receipt(
-        format!("✓ 任务卡已更新：{slug}/{local_id}"),
+        format!("✓ 任务已更新：{slug}/{local_id}"),
         lines,
         &["改完交同一复核专家复审".to_owned()],
     )

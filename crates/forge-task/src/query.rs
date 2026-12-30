@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::errors::TaskError;
-use crate::list::{TaskCard, hydrate_task_cards, sort_rows, task_rows_sql};
+use crate::list::{Task, hydrate_tasks, sort_rows, task_rows_sql};
 use crate::machines::{TaskStatus, machines};
 
 pub const TASK_COLUMNS: &str = "id, slug, local_id, title, task_type, expert, task_status, \
@@ -381,7 +381,7 @@ pub struct TaskDetailInput<'a> {
 
 #[derive(Debug)]
 pub struct TaskDetail {
-    pub card: TaskCard,
+    pub card: Task,
     pub brief: Option<String>,
     pub acceptance_criteria: Vec<String>,
     pub scope: Option<Map<String, Value>>,
@@ -402,7 +402,7 @@ pub fn task_detail(
     input: &TaskDetailInput<'_>,
 ) -> Result<TaskDetail, TaskError> {
     let row = resolve_task_by_id(conn, input.project_key, input.task_id)?;
-    let mut cards = hydrate_task_cards(conn, std::slice::from_ref(&row))?;
+    let mut cards = hydrate_tasks(conn, std::slice::from_ref(&row))?;
     let card = cards.pop().ok_or(TaskError::ToolArgsInvalid {
         detail: "task card hydration missing for a resolved row".to_owned(),
     })?;
@@ -449,11 +449,11 @@ pub struct TaskGraphInput<'a> {
 
 #[derive(Debug)]
 pub struct TaskGraph {
-    pub tasks: Vec<TaskCard>,
+    pub tasks: Vec<Task>,
     pub edges: Vec<TaskGraphEdge>,
 }
 
-/// 依赖图读面（dsh `taskGraph@91a4736d list.ts`）：容器子图——任务卡片
+/// 依赖图读面（dsh `taskGraph@91a4736d list.ts`）：容器子图——任务
 /// 全量水化（created 序）+ 边三元组（DAG/泳道渲染源）。
 pub fn task_graph(conn: &Connection, input: &TaskGraphInput<'_>) -> Result<TaskGraph, TaskError> {
     let rows_sql = task_rows_sql(true, 0);
@@ -461,7 +461,7 @@ pub fn task_graph(conn: &Connection, input: &TaskGraphInput<'_>) -> Result<TaskG
     let rows: Vec<TaskStorageRow> = statement
         .query_map(params![input.project_key, input.slug], read_task_row)?
         .collect::<Result<_, _>>()?;
-    let tasks = hydrate_task_cards(conn, &sort_rows(rows, crate::list::ListSort::Created))?;
+    let tasks = hydrate_tasks(conn, &sort_rows(rows, crate::list::ListSort::Created))?;
 
     let mut statement = conn.prepare(
         "SELECT e.task_id, e.prerequisite_id, e.origin FROM task_edges e \

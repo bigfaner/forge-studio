@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use fixtures::tasks_of;
-use forge_task::list::TaskCard;
+use forge_task::list::Task;
 use forge_ui::common::highlight::EdgeStatus;
 use forge_ui::common::widgets::PillVariant;
 use forge_ui::common::wire::{NODE_BATCH, WireCanvasState, WireEdge, WireModel, WireNode};
@@ -460,7 +460,7 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
     }
 }
 
-pub(super) fn scale_wire_model(cards: &[TaskCard]) -> WireModel {
+pub(super) fn scale_wire_model(cards: &[Task]) -> WireModel {
     let status_of: HashMap<(&str, &str), &str> = cards
         .iter()
         .map(|card| {

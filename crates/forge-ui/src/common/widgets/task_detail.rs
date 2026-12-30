@@ -1414,7 +1414,7 @@ mod tests {
     }
 
     fn test_task_card(status: TaskStatus, commit_hash: Option<&str>) -> TaskDetailCard {
-        use forge_task::list::TaskCard;
+        use forge_task::list::Task;
         use forge_task::query::{QueryTaskResult, TaskDetail, TaskSnapshot};
         TaskDetailCard {
             query: QueryTaskResult {
@@ -1444,7 +1444,7 @@ mod tests {
                 sessions: Some(vec![]),
             },
             detail: TaskDetail {
-                card: TaskCard {
+                card: Task {
                     task_id: "t-1".to_owned(),
                     slug: "demo".to_owned(),
                     local_id: "1.1".to_owned(),

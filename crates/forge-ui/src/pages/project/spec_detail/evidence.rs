@@ -443,7 +443,7 @@ fn evidence_row(
     ac_pos: (usize, usize),
     task_index: usize,
     reference: &AcTaskRef,
-    task: &TaskCard,
+    task: &Task,
 ) -> AnyElement {
     let (goal_index, ac_index) = ac_pos;
     let row_key = format!("{goal_index}-{ac_index}-{task_index}");
@@ -797,7 +797,7 @@ mod tests {
     use super::*;
     use forge_dispatch::studio_read::{
         AcEvidence, AcTaskRef, CheckpointMetrics, DocRef, GoalNode, Inspector, SpecDetailCard,
-        SpecDetailHead, SpecKpi, TaskCard,
+        SpecDetailHead, SpecKpi, Task,
     };
 
     fn sample_card() -> SpecDetailCard {
@@ -858,7 +858,7 @@ mod tests {
                 ],
             }],
             standalone_evidence: Vec::new(),
-            tasks: vec![TaskCard {
+            tasks: vec![Task {
                 id: "t1".to_owned(),
                 slug: "demo-spec".to_owned(),
                 local_id: "1.1".to_owned(),
@@ -998,7 +998,7 @@ mod tests {
         }
 
         let mut card = sample_card();
-        card.tasks.push(TaskCard {
+        card.tasks.push(Task {
             id: "t-walk".to_owned(),
             slug: "demo-spec".to_owned(),
             local_id: "4.4".to_owned(),

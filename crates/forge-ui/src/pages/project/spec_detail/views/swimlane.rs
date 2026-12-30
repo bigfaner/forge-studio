@@ -51,7 +51,7 @@ fn swim_lane_header(
 /// 四列 flex_1 等分，与滚动区卡列同口径。
 pub(in super::super) fn swimlane_heads(
     cx: &App,
-    lanes: Option<&[Vec<TaskCard>; 4]>,
+    lanes: Option<&[Vec<Task>; 4]>,
 ) -> Option<AnyElement> {
     let lanes = lanes?;
     let theme = cx.theme();
@@ -115,7 +115,7 @@ pub(in super::super) fn swimlane_frame(
 pub(in super::super) fn swimlane_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
-    lanes: Option<&[Vec<TaskCard>; 4]>,
+    lanes: Option<&[Vec<Task>; 4]>,
     limit: usize,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -187,7 +187,7 @@ pub(in super::super) fn swimlane_body(
 /// 泳道任务卡：与 AC 连线任务卡共用 wire_card 行装配（ui-shape §0.2），
 /// 首行 local_id + 标题、次行专家 + 状态胶囊；点击写任务详情弹窗目标。
 fn swim_card(
-    task: &TaskCard,
+    task: &Task,
     page: &WeakEntity<SpecDetailPage>,
     theme: &gpui_kit::component::theme::Theme,
 ) -> impl IntoElement {

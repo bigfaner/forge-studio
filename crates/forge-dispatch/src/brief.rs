@@ -128,7 +128,7 @@ pub struct PrerequisiteSnapshot {
     pub task_status: String,
 }
 
-/// 简报合成输入：任务卡正本字段 + 领取瞬间取数的动态快照。
+/// 简报合成输入：任务正本字段 + 领取瞬间取数的动态快照。
 #[derive(Debug, Clone)]
 pub struct BriefTask {
     pub slug: String,

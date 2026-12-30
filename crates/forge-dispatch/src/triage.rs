@@ -1161,7 +1161,7 @@ fn source_tiers(conn: &Connection, task_id: &str) -> Result<Option<String>, rusq
     )
 }
 
-/// 外部容器存在性：容器 slug 在项目内命中任务卡即存在。
+/// 外部容器存在性：容器 slug 在项目内命中任务即存在。
 fn container_exists(
     conn: &Connection,
     input: &SubmitTriageInput<'_>,

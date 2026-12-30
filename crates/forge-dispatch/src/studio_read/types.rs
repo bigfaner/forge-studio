@@ -502,7 +502,7 @@ pub struct GoalNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskCard {
+pub struct Task {
     pub id: String,
     pub slug: String,
     pub local_id: String,
@@ -568,7 +568,7 @@ pub struct SpecDetailCard {
     pub kpi: SpecKpi,
     pub goals: Vec<GoalNode>,
     pub standalone_evidence: Vec<AcTaskRef>,
-    pub tasks: Vec<TaskCard>,
+    pub tasks: Vec<Task>,
     pub bugs: Vec<BugCard>,
     pub history: Vec<HistoryRow>,
     pub inspector: Inspector,

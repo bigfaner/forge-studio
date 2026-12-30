@@ -48,7 +48,7 @@ pub struct ClaimedReceipt {
     /// 续接标记：容器内该任务此前已有尝试（最早的已中断任务优先续接）。
     pub resumed: bool,
     pub title: String,
-    /// 任务卡指定的专家（缺席 = 改派通用 worker）。
+    /// 任务指定的专家（缺席 = 改派通用 worker）。
     pub expert: Option<String>,
     /// 联动等后置处理的 fail-soft 诊断（不影响已生效的领取）。
     pub diagnostics: Vec<String>,

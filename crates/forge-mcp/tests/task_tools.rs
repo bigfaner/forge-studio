@@ -268,7 +268,7 @@ async fn add_tasks_creates_batch_and_rejects_invalid_batch_atomically() {
     )
     .await
     .expect("add_tasks 应成功");
-    assert!(receipt.contains("✓ 任务卡已提交：alpha"), "{receipt}");
+    assert!(receipt.contains("✓ 任务已提交：alpha"), "{receipt}");
     assert!(receipt.contains("下一步：派 task-reviewer"), "{receipt}");
     assert!(
         receipt.contains("本地") || receipt.contains("added"),
@@ -359,7 +359,7 @@ async fn update_task_edits_pending_card_and_rejects_cycle() {
     )
     .await
     .expect("update_task 应成功");
-    assert!(receipt.contains("✓ 任务卡已更新：gamma/1"), "{receipt}");
+    assert!(receipt.contains("✓ 任务已更新：gamma/1"), "{receipt}");
     assert!(
         receipt.contains("下一步：改完交同一复核专家复审"),
         "{receipt}"
@@ -2061,7 +2061,7 @@ async fn update_task_updates_tiers_and_enforces_spec_tiers_subset() {
     .await
     .expect("合法子集 tiers 更新应成功");
     assert!(
-        receipt.contains("✓ 任务卡已更新：tiers-subset-mcp/1"),
+        receipt.contains("✓ 任务已更新：tiers-subset-mcp/1"),
         "{receipt}"
     );
 

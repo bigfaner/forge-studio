@@ -29,8 +29,8 @@ pub use types::{
     RoadmapNode, RoadmapXray, RoadmapXrayInput, SchedulableSpecRow, ScheduleNodeView,
     SettlementCard, ShellStatus, ShellStatusInput, SpecCard, SpecCardPage, SpecCardsInput,
     SpecDetailCard, SpecDetailHead, SpecDetailInput, SpecKpi, SpecNode, SpecProgress, SpecXray,
-    StudioReadInput, TaskCard, TaskDetailCard, TaskDetailCardInput, TaskXray, TraceEvent,
-    WorkerCard, WorkerDetail, WorkerDetailInput, XrayCounts, parse_input,
+    StudioReadInput, Task, TaskDetailCard, TaskDetailCardInput, TaskXray, TraceEvent, WorkerCard,
+    WorkerDetail, WorkerDetailInput, XrayCounts, parse_input,
 };
 
 use std::collections::HashMap;

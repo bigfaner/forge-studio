@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use forge_dispatch::studio_read::{
     AcEvidence, AcTaskRef, BugCard, CheckpointMetrics, GetBugResponse, GoalNode, HistoryRow,
-    Inspector, SpecDetailCard, TaskCard,
+    Inspector, SpecDetailCard, Task,
 };
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
@@ -390,7 +390,7 @@ impl SpecDetailPage {
     }
 
     #[must_use]
-    pub fn filtered(&self) -> &[TaskCard] {
+    pub fn filtered(&self) -> &[Task] {
         self.projection
             .as_ref()
             .map_or(&[], |projection| projection.tasks.as_slice())
@@ -450,7 +450,7 @@ impl SpecDetailPage {
     }
 
     #[must_use]
-    pub fn swimlane(&self) -> Option<&[Vec<TaskCard>; 4]> {
+    pub fn swimlane(&self) -> Option<&[Vec<Task>; 4]> {
         self.projection
             .as_ref()
             .map(|projection| &projection.swimlane)
