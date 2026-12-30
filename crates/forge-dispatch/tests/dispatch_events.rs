@@ -320,6 +320,10 @@ fn closed_event_type_vocabulary_roundtrips() {
         EventType::parse("blocked/with-fix"),
         Some(EventType::Progress(ProgressScenario::BlockedWithFix))
     );
+    assert_eq!(
+        EventType::parse("blocked/scope-expanded"),
+        Some(EventType::Progress(ProgressScenario::BlockedScopeExpanded))
+    );
     assert_eq!(ProgressScenario::parse("startup/from-scratch"), None);
 }
 

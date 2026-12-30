@@ -13,6 +13,9 @@ use forge_task::add::{AddTaskInput, FIX_CHAIN_DEPTH_LIMIT, add_task_in_tx, fix_c
 use forge_task::errors::TaskError;
 use forge_task::query::last_blocked_entry_at;
 use forge_task::repos::TaskRepo;
+use forge_task::update::{
+    ExpandScopeInput, ScopeDelta, expand_scope_and_restore_in_tx, validate_scope_path,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +37,7 @@ const REPORT_DIGEST_CHARS: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriageAction {
     AddFix,
+    ExpandScope,
     SplitRemainder,
     WaitExternal,
     Escalate,
@@ -44,6 +48,7 @@ impl TriageAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AddFix => "add-fix",
+            Self::ExpandScope => "expand-scope",
             Self::SplitRemainder => "split-remainder",
             Self::WaitExternal => "wait-external",
             Self::Escalate => "escalate",
@@ -54,6 +59,7 @@ impl TriageAction {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "add-fix" => Some(Self::AddFix),
+            "expand-scope" => Some(Self::ExpandScope),
             "split-remainder" => Some(Self::SplitRemainder),
             "wait-external" => Some(Self::WaitExternal),
             "escalate" => Some(Self::Escalate),
@@ -75,6 +81,8 @@ pub struct RawTriageDecision {
     pub acceptance_criteria: Vec<String>,
     pub external_container: Option<String>,
     pub escalation_note: Option<String>,
+    #[serde(default)]
+    pub scope_add: Option<ScopeDelta>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,10 +99,23 @@ pub struct SubmitTriageInput<'a> {
 /// 决策执行结果（forge-mcp 据此渲染四种成功回执）。
 #[derive(Debug, Clone)]
 pub enum TriageApplied {
-    AddFix { card_local_id: String, reused: bool },
-    SplitRemainder { card_local_id: String },
-    WaitExternal { external_container: String },
-    Escalate { note: String },
+    AddFix {
+        card_local_id: String,
+        reused: bool,
+    },
+    ExpandScope {
+        added_count: usize,
+        merged_scope_json: String,
+    },
+    SplitRemainder {
+        card_local_id: String,
+    },
+    WaitExternal {
+        external_container: String,
+    },
+    Escalate {
+        note: String,
+    },
 }
 
 struct TriageTaskRef {
@@ -301,7 +322,7 @@ fn fix_of_successors(
 enum TriagePhase {
     Pending { requested_seq: i64 },
     TimedOut,
-    Cached(RawTriageDecision),
+    Cached(Box<RawTriageDecision>),
     Fresh,
 }
 
@@ -347,7 +368,7 @@ fn classify(
         EventType::TriageSubmitted => {
             let payload = serde_json::from_str::<TriageSubmittedPayload>(&latest.payload_json)?;
             match (payload.cached, payload.decision) {
-                (true, Some(decision)) => Ok(TriagePhase::Cached(decision)),
+                (true, Some(decision)) => Ok(TriagePhase::Cached(Box::new(decision))),
                 _ => Ok(TriagePhase::Fresh),
             }
         }
@@ -731,6 +752,12 @@ fn validate_decision(decision: &RawTriageDecision) -> Result<TriageAction, Dispa
                 ));
             }
         }
+        TriageAction::ExpandScope => {
+            let scope_add = decision.scope_add.as_ref().ok_or_else(|| {
+                DispatchError::TriageDecisionInvalid("scope_add 必填且非空".to_owned())
+            })?;
+            validate_scope_add(scope_add)?;
+        }
         TriageAction::WaitExternal => {
             required(decision.external_container.as_deref(), "external_container")?;
         }
@@ -739,6 +766,36 @@ fn validate_decision(decision: &RawTriageDecision) -> Result<TriageAction, Dispa
         }
     }
     Ok(action)
+}
+
+fn validate_scope_add(scope_add: &ScopeDelta) -> Result<(), DispatchError> {
+    if scope_add.created.is_empty() && scope_add.modified.is_empty() && scope_add.removed.is_empty()
+    {
+        return Err(DispatchError::TriageDecisionInvalid(
+            "scope_add 须至少包含一条路径".to_owned(),
+        ));
+    }
+    let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for (key, list) in [
+        ("created", &scope_add.created),
+        ("modified", &scope_add.modified),
+        ("removed", &scope_add.removed),
+    ] {
+        for path in list {
+            validate_scope_path(path).map_err(|detail| {
+                DispatchError::TriageDecisionInvalid(format!("scope_add.{key} {detail}"))
+            })?;
+            if let Some(&prev_key) = seen.get(path.as_str())
+                && prev_key != key
+            {
+                return Err(DispatchError::TriageDecisionInvalid(format!(
+                    "路径 '{path}' 在 scope_add 跨数组重复 ({prev_key} / {key})"
+                )));
+            }
+            seen.insert(path.as_str(), key);
+        }
+    }
+    Ok(())
 }
 
 fn validate_report(report: &str) -> Result<(), DispatchError> {
@@ -865,7 +922,11 @@ fn execute(
         }
         Err(error) => {
             let _ = conn.execute_batch("ROLLBACK");
-            let (outcome, cached) = if error.code() == "ERR_CHAIN_DEPTH_EXCEEDED" {
+            let deterministic = matches!(
+                error.code(),
+                "ERR_CHAIN_DEPTH_EXCEEDED" | "ERR_SCOPE_INVALID" | "ERR_TASK_LOCKED"
+            );
+            let (outcome, cached) = if deterministic {
                 (Outcome::ReportInvalid, Cached::No)
             } else {
                 (Outcome::ExecFailed, Cached::Yes)
@@ -920,6 +981,7 @@ fn apply_decision_in_open_transaction(
                 reused: card.reused,
             })
         }
+        TriageAction::ExpandScope => apply_expand_scope_in_tx(conn, clock, input, candidate),
         TriageAction::SplitRemainder => {
             let card = create_card(conn, clock, input, &candidate.task_id, false)?;
             append_progress(
@@ -985,6 +1047,42 @@ fn apply_decision_in_open_transaction(
             Ok(TriageApplied::Escalate { note })
         }
     }
+}
+
+fn apply_expand_scope_in_tx(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &SubmitTriageInput<'_>,
+    candidate: &TriageTaskRef,
+) -> Result<TriageApplied, DispatchError> {
+    let scope_add =
+        input.decision.scope_add.as_ref().ok_or_else(|| {
+            DispatchError::TriageDecisionInvalid("scope_add 必填且非空".to_owned())
+        })?;
+    let outcome = expand_scope_and_restore_in_tx(
+        conn,
+        clock,
+        &ExpandScopeInput {
+            project_key: input.project_key,
+            slug: input.slug,
+            local_id: &candidate.local_id,
+            scope_add,
+            reason: input.report.trim(),
+            session_id: Some(input.session_id),
+        },
+    )?;
+    append_progress(
+        conn,
+        clock,
+        input,
+        &candidate.local_id,
+        ProgressScenario::BlockedScopeExpanded,
+        &outcome.merged_scope_json,
+    )?;
+    Ok(TriageApplied::ExpandScope {
+        added_count: outcome.added_count,
+        merged_scope_json: outcome.merged_scope_json,
+    })
 }
 
 struct CreatedCard {
@@ -1073,6 +1171,10 @@ fn append_progress(
     scenario: ProgressScenario,
     note: &str,
 ) -> Result<(), DispatchError> {
+    let status = match scenario {
+        ProgressScenario::BlockedScopeExpanded => "pending",
+        _ => "blocked",
+    };
     EventLog::new(conn, clock).append_in_open_transaction(&DispatchAppend {
         project_key: input.project_key.to_owned(),
         slug: Some(input.slug.to_owned()),
@@ -1081,7 +1183,7 @@ fn append_progress(
         session_id: Some(input.session_id.to_owned()),
         payload: serde_json::json!({
             "verb": scenario.as_str(),
-            "status": "blocked",
+            "status": status,
             "local_id": source_local_id,
             "note": note,
         }),

@@ -33,7 +33,7 @@ pub enum DispatchError {
     #[error("当前项目存在多条活跃执行队列，请显式指定 chain_id：{active_chains}")]
     ScheduleAmbiguous { active_chains: String },
     #[error(
-        "越权处置动作——{0}（封闭四动作枚举 add-fix/wait-external/escalate/split-remainder 之外）"
+        "越权处置动作——{0}（封闭五动作枚举 add-fix/expand-scope/wait-external/escalate/split-remainder 之外）"
     )]
     TriageActionInvalid(String),
     #[error("处置决策/报告不合格——{0}")]

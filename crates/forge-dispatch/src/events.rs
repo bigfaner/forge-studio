@@ -69,6 +69,7 @@ pub enum ProgressScenario {
     BlockedSplit,
     BlockedWaitExternal,
     BlockedAskUser,
+    BlockedScopeExpanded,
     LoopBlockedPool,
     LoopFinishAll,
     LoopTriage,
@@ -91,6 +92,7 @@ impl ProgressScenario {
             Self::BlockedSplit => "blocked/split",
             Self::BlockedWaitExternal => "blocked/wait-external",
             Self::BlockedAskUser => "blocked/ask-user",
+            Self::BlockedScopeExpanded => "blocked/scope-expanded",
             Self::LoopBlockedPool => "loop/blocked-pool",
             Self::LoopFinishAll => "loop/finish-all",
             Self::LoopTriage => "loop/triage",
@@ -102,7 +104,7 @@ impl ProgressScenario {
 
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        const ALL: [ProgressScenario; 16] = [
+        const ALL: [ProgressScenario; 17] = [
             ProgressScenario::ClaimNew,
             ProgressScenario::ClaimSpawned,
             ProgressScenario::ClaimInterrupted,
@@ -113,6 +115,7 @@ impl ProgressScenario {
             ProgressScenario::BlockedSplit,
             ProgressScenario::BlockedWaitExternal,
             ProgressScenario::BlockedAskUser,
+            ProgressScenario::BlockedScopeExpanded,
             ProgressScenario::LoopBlockedPool,
             ProgressScenario::LoopFinishAll,
             ProgressScenario::LoopTriage,
