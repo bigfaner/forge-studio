@@ -206,16 +206,8 @@ fn standalone_evidence_block(
                         .pl(px(16.))
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(format!("{} · {}", task.local_id, task.title)),
-                )
-                .child(evidence_row(
-                    cx,
-                    page,
-                    (usize::MAX, index),
-                    index,
-                    reference,
-                    task,
-                ));
+                        .child(format!("任务 {}-{}", task.local_id, task.title)),
+                );
             if let Some(rationale) = reference
                 .evidence
                 .as_deref()
@@ -224,6 +216,14 @@ fn standalone_evidence_block(
             {
                 item = item.child(ac_rationale_row(cx, usize::MAX, index, rationale));
             }
+            item = item.child(evidence_row(
+                cx,
+                page,
+                (usize::MAX, index),
+                index,
+                reference,
+                task,
+            ));
             Some(item.into_any_element())
         })
         .collect::<Vec<_>>();
