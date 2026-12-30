@@ -82,7 +82,6 @@ flowchart TB
   - 配置文件：`~/.codex/hooks.json`（用户级）与 `<项目>/.codex/hooks.json`（项目级），顶层 `"hooks"` 键下配置命令型 hook。
   - **Hook Trust**：非托管本地/项目 `hooks.json` 按内容 hash 校验信任，默认需用户在 Codex 中经 `/hooks` 审查确认后生效（或显式启动参数 `--dangerously-bypass-hook-trust`）。
   - **执行 shell**：命令型 hook 经会话 shell 执行（codex 0.180 `hooks/src/engine/command_runner.rs::build_command`，shell 取自 `core/src/session/mod.rs::build_hooks_config`）。macOS 为登录 shell `-lc`；Windows 默认 PowerShell `-NoProfile -Command`（`shell-command/src/shell_detect.rs::default_user_shell_from_path`）。因此 Windows 写入的 command 须用调用运算符：`& "<forge 绝对路径>" hook <cli> --agent codex`；引号可执行路径 `"…" hook …` 在 PowerShell 下报 `Unexpected token 'hook'`，hook 恒 exit 1、`updatedInput` 不注入。
-  - **执行 shell**：命令型 hook 经会话 shell 执行（codex 0.180 `hooks/src/engine/command_runner.rs::build_command`，shell 取自 `core/src/session/mod.rs::build_hooks_config`）。macOS 为登录 shell `-lc`；Windows 默认 PowerShell `-NoProfile -Command`（`shell-command/src/shell_detect.rs::default_user_shell_from_path`）。因此 Windows 写入的 command 须用调用运算符：`& "<forge 绝对路径>" hook <cli> --agent codex`；引号可执行路径 `"…" hook …` 在 PowerShell 下报 `Unexpected token 'hook'`，hook 恒 exit 1、`updatedInput` 不注入。
 
 | 事件 | 实测触发与入参 | 实测返回与限制 | 核销结论 |
 |---|---|---|---|
