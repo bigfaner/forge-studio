@@ -80,7 +80,9 @@ use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
     stderr_diag_sink,
 };
-use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color, head_surface, soft_accent, soft_amber};
+use crate::theme::{
+    DOT_AMBER, DOT_GREEN, DOT_RED, dot_color, head_surface, soft_accent, soft_amber,
+};
 use gpui_kit::base::TestTextExt as _;
 
 /// 窄屏断点：主区宽低于该值收右栏、左树与 KPI 布局。
@@ -707,6 +709,8 @@ pub struct OverviewPage {
     commit_host: CommitDialogHost,
     create_wt_dialog_open: Rc<Cell<bool>>,
     schedule_spec_dialog_open: Rc<Cell<bool>>,
+    schedule_stop_dialog_open: Rc<Cell<bool>>,
+    schedule_stop_dialog_state: Option<Entity<ScheduleStopDialogState>>,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
@@ -1172,6 +1176,37 @@ impl OverviewPage {
         self.open_schedule_spec_dialog(&mode, window, cx);
     }
 
+    pub fn open_stop_schedule_dialog(
+        &mut self,
+        chain_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.schedule_inflight || self.schedule_stop_dialog_open.get() {
+            return;
+        }
+        let Some(chain) = self
+            .schedule
+            .open
+            .iter()
+            .find(|c| c.chain_id == chain_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.schedule_stop_dialog_open.set(true);
+        let dialog_state = cx.new(|cx| ScheduleStopDialogState::new(chain, window, cx));
+        self.schedule_stop_dialog_state = Some(dialog_state.clone());
+        let page = cx.entity().downgrade();
+        let flag = Rc::clone(&self.schedule_stop_dialog_open);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let inflight = page
+                .upgrade()
+                .is_some_and(|entity| entity.read(cx).schedule_inflight);
+            build_schedule_stop_dialog(dialog, &dialog_state, &page, &flag, inflight, cx)
+        });
+    }
+
     fn open_schedule_spec_dialog(
         &mut self,
         mode: &ScheduleSpecDialogMode,
@@ -1386,6 +1421,28 @@ impl OverviewPage {
             success_message,
             "移出规格",
             move |writer, project_key| writer.update_chain(project_key, &chain_id, &[], &[slug]),
+            window,
+            cx,
+        );
+    }
+
+    fn stop_schedule_chain(
+        &mut self,
+        chain_id: &str,
+        reason: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reason_trimmed = reason.trim().to_owned();
+        if reason_trimmed.is_empty() {
+            return;
+        }
+        let chain_id = chain_id.to_owned();
+        let success_message = format!("已停止执行队列 #{}", short_id(&chain_id));
+        self.run_schedule_write(
+            success_message,
+            "停止队列",
+            move |writer, project_key| writer.stop_chain(project_key, &chain_id, &reason_trimmed),
             window,
             cx,
         );
@@ -3357,7 +3414,16 @@ fn schedule_chain_header_actions(
             .xsmall()
             .outline()
             .label("停止队列")
-            .disabled(state.schedule_inflight),
+            .disabled(state.schedule_inflight)
+            .on_click({
+                let page = page.clone();
+                let chain_id = chain.chain_id.clone();
+                move |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.open_stop_schedule_dialog(&chain_id, window, cx);
+                    });
+                }
+            }),
         )
         .into_any_element()
 }
@@ -4484,6 +4550,198 @@ fn schedule_spec_dialog_footer(
         )
 }
 
+struct ScheduleStopDialogState {
+    chain: OpenScheduleView,
+    reason_input: Entity<InputState>,
+}
+
+impl ScheduleStopDialogState {
+    fn new(chain: OpenScheduleView, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let reason_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("请填写停止原因，如：调整优先级、临时插单…")
+        });
+        cx.subscribe(
+            &reason_input,
+            |_, _, event: &InputEvent, cx: &mut Context<Self>| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        Self {
+            chain,
+            reason_input,
+        }
+    }
+}
+
+fn schedule_stop_summary_line(chain: &OpenScheduleView) -> String {
+    let done_count = chain.nodes.iter().filter(|n| n.done).count();
+    let total_count = chain.nodes.len();
+    let mut parts = Vec::new();
+    if let Some(head) = chain
+        .head
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("当前执行：{head}"));
+    }
+    parts.push(format!("已完成 {done_count}/{total_count}"));
+    if let Some(wt) = chain
+        .worktree
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("Worktree：{}", worktree_basename(wt)));
+    }
+    parts.join(" · ")
+}
+
+fn build_schedule_stop_dialog(
+    dialog: Dialog,
+    state: &Entity<ScheduleStopDialogState>,
+    page: &WeakEntity<OverviewPage>,
+    open_flag: &Rc<Cell<bool>>,
+    inflight: bool,
+    cx: &mut App,
+) -> Dialog {
+    let flag = Rc::clone(open_flag);
+    let page_on_close = page.clone();
+    widgets::dialog::shell_dialog(dialog, cx)
+        .w(px(480.))
+        .title("停止执行队列")
+        .on_close(move |_, _, cx| {
+            flag.set(false);
+            let _ = page_on_close.update(cx, |page, _| {
+                page.schedule_stop_dialog_state = None;
+            });
+        })
+        .child(schedule_stop_dialog_body(state, cx))
+        .footer(schedule_stop_dialog_footer(
+            state, page, open_flag, inflight, cx,
+        ))
+}
+
+fn schedule_stop_dialog_body(state: &Entity<ScheduleStopDialogState>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let snapshot = state.read(cx);
+    let warning_text = format!(
+        "停止后，仅关闭当前执行队列（#{}）并归入历史记录，本队列内规格的顺序门禁同步解除；不影响同项目其他并行活跃队列。",
+        short_id(&snapshot.chain.chain_id)
+    );
+    let summary_text = schedule_stop_summary_line(&snapshot.chain);
+
+    v_flex()
+        .id("ov-schedule-stop-dialog")
+        .test_support()
+        .w_full()
+        .gap_3()
+        .child(widgets::warning_alert(
+            "ov-schedule-stop-warning",
+            warning_text,
+        ))
+        .child(
+            div()
+                .id("ov-schedule-stop-summary")
+                .test_support()
+                .test_text(summary_text.clone())
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child(summary_text),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(6.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child("停止原因"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(dot_color(DOT_RED))
+                                .child("*"),
+                        ),
+                )
+                .child(
+                    Input::new(&snapshot.reason_input)
+                        .id("ov-schedule-stop-reason")
+                        .small()
+                        .w_full(),
+                ),
+        )
+        .into_any_element()
+}
+
+fn schedule_stop_dialog_footer(
+    state: &Entity<ScheduleStopDialogState>,
+    page: &WeakEntity<OverviewPage>,
+    open_flag: &Rc<Cell<bool>>,
+    inflight: bool,
+    cx: &App,
+) -> DialogFooter {
+    let reason = state.read(cx).reason_input.read(cx).value().to_string();
+    let can_confirm = !inflight && !reason.trim().is_empty();
+    let state_for_ok = state.clone();
+    let page_for_cancel = page.clone();
+    let page_for_ok = page.clone();
+    let cancel_flag = Rc::clone(open_flag);
+    let confirm_flag = Rc::clone(open_flag);
+
+    DialogFooter::new()
+        .gap_2()
+        .child(
+            Button::new("ov-schedule-stop-cancel")
+                .small()
+                .label("取消")
+                .disabled(inflight)
+                .on_click(move |_, window, cx| {
+                    cancel_flag.set(false);
+                    let _ = page_for_cancel.update(cx, |page, _| {
+                        page.schedule_stop_dialog_state = None;
+                    });
+                    window.close_dialog(cx);
+                }),
+        )
+        .child(
+            Button::new("ov-schedule-stop-confirm")
+                .danger()
+                .small()
+                .label("确认停止")
+                .disabled(!can_confirm)
+                .on_click(move |_, window, cx| {
+                    let (chain_id, reason) = {
+                        let snapshot = state_for_ok.read(cx);
+                        (
+                            snapshot.chain.chain_id.clone(),
+                            snapshot.reason_input.read(cx).value().to_string(),
+                        )
+                    };
+                    if reason.trim().is_empty() {
+                        return;
+                    }
+                    confirm_flag.set(false);
+                    let _ = page_for_ok.update(cx, |page, cx| {
+                        page.schedule_stop_dialog_state = None;
+                        page.stop_schedule_chain(&chain_id, &reason, window, cx);
+                    });
+                    window.close_dialog(cx);
+                }),
+        )
+}
+
 /// 规格进度卡：卡头「规格进度」(筛选时 · 里程碑名) + 「N 份」；
 /// 行 = slug + 标题 / 出身 · 任务 · 欠账 / 迷你进度条 + AC + 状态 pill（可点弹流转）。
 fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
@@ -5442,6 +5700,8 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             commit_host: CommitDialogHost::default(),
             create_wt_dialog_open: Rc::new(Cell::new(false)),
             schedule_spec_dialog_open: Rc::new(Cell::new(false)),
+            schedule_stop_dialog_open: Rc::new(Cell::new(false)),
+            schedule_stop_dialog_state: None,
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -5863,6 +6123,8 @@ mod tests {
             commit_host: CommitDialogHost::default(),
             create_wt_dialog_open: Rc::new(Cell::new(false)),
             schedule_spec_dialog_open: Rc::new(Cell::new(false)),
+            schedule_stop_dialog_open: Rc::new(Cell::new(false)),
+            schedule_stop_dialog_state: None,
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -7040,10 +7302,42 @@ mod tests {
 
         fn stop_chain(
             &self,
-            _project_key: &str,
-            _chain_id: &str,
-            _reason: &str,
+            project_key: &str,
+            chain_id: &str,
+            reason: &str,
         ) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("stop:{project_key}:{chain_id}:{reason}"));
+            if let Some(err) = &self.fail {
+                return Err(err.clone());
+            }
+            let mut guard = self.schedule.lock().expect("schedule 锁");
+            if let Ok(view) = guard.as_mut()
+                && let Some(pos) = view.open.iter().position(|c| c.chain_id == chain_id)
+            {
+                let closed = view.open.remove(pos);
+                let slugs = closed.nodes.iter().map(|n| n.slug.clone()).collect();
+                let done = closed
+                    .nodes
+                    .iter()
+                    .filter(|n| n.done)
+                    .map(|n| n.slug.clone())
+                    .collect();
+                view.history.insert(
+                    0,
+                    super::ClosedScheduleSummary {
+                        chain_id: closed.chain_id,
+                        slugs,
+                        done,
+                        created_at: closed.created_at,
+                        stopped_at: "2026-12-30T02:00:00Z".to_owned(),
+                        reason: Some(reason.to_owned()),
+                        close_kind: forge_dispatch::studio_read::ScheduleCloseKind::ManualStopped,
+                    },
+                );
+            }
             Ok(())
         }
     }
@@ -8091,5 +8385,234 @@ mod tests {
                 .collect()
         });
         assert_eq!(slugs, vec!["cur-b".to_owned(), "next-c".to_owned()]);
+    }
+
+    fn set_stop_dialog_reason_and_confirm(
+        page: &gpui_kit::Entity<OverviewPage>,
+        reason: &str,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let dialog_state = page
+            .read_with(cx, |p, _| p.schedule_stop_dialog_state.clone())
+            .expect("停止队列弹窗状态应存在");
+        dialog_state.update(cx, |s, cx| {
+            s.reason_input
+                .update(cx, |input, cx| input.set_value(reason, window, cx));
+        });
+        window.render_frame(cx);
+        window.click(ElementId::from("ov-schedule-stop-confirm"), cx);
+    }
+
+    #[gpui_kit::test]
+    fn schedule_stop_dialog_requires_reason_closes_only_target_chain_and_resets_to_empty(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let ScheduleDialogTestHarness {
+            window,
+            page,
+            calls,
+        } = setup_schedule_dialog_test_window(cx, sample_dual_schedule_view(), vec![], None);
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-stop-c1"), cx);
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-stop-dialog"))
+                .expect("停止队列确认框应打开");
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-stop-warning"))
+                .expect("停止队列警告条应展示");
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-stop-summary"))
+                .expect("目标队列摘要应展示");
+            window.click(ElementId::from("ov-schedule-stop-confirm"), cx);
+        });
+        cx.run_until_parked();
+        assert!(calls.lock().expect("calls 锁").is_empty());
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            set_stop_dialog_reason_and_confirm(&page, "   \t ", window, cx);
+        });
+        cx.run_until_parked();
+        assert!(calls.lock().expect("calls 锁").is_empty());
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            set_stop_dialog_reason_and_confirm(&page, "调整优先级", window, cx);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            calls.lock().expect("calls 锁").clone(),
+            vec!["stop:proj:c1:调整优先级".to_owned()]
+        );
+        let (open_ids, history_len, history_reason) = page.read_with(cx, |p, _| {
+            (
+                p.schedule()
+                    .open
+                    .iter()
+                    .map(|c| c.chain_id.clone())
+                    .collect::<Vec<_>>(),
+                p.schedule().history.len(),
+                p.schedule().history.first().and_then(|h| h.reason.clone()),
+            )
+        });
+        assert_eq!(open_ids, vec!["c2".to_owned()]);
+        assert_eq!(history_len, 1);
+        assert_eq!(history_reason.as_deref(), Some("调整优先级"));
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ElementId::from("ov-schedule-chain-c1"))
+                    .is_none()
+            );
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-chain-c2"))
+                .expect("另一条并行队列应继续保留");
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-history-toggle"))
+                .expect("停链归入历史后应展示历史折叠区");
+
+            window.click(ElementId::from("ov-schedule-stop-c2"), cx);
+            window.render_frame(cx);
+            set_stop_dialog_reason_and_confirm(&page, "全部暂停", window, cx);
+        });
+        cx.run_until_parked();
+
+        let _ = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-empty"))
+                .expect("无剩余活跃队列时应回到紧凑空态");
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-history-toggle"))
+                .expect("空态下仍应挂接历史折叠区");
+        });
+        let (open_len, history_len) = page.read_with(cx, |p, _| {
+            (p.schedule().open.len(), p.schedule().history.len())
+        });
+        assert_eq!(open_len, 0);
+        assert_eq!(history_len, 2);
+    }
+
+    #[gpui_kit::test]
+    fn schedule_all_five_write_failures_push_non_autohide_notifications_and_preserve_state(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::WindowExt as _;
+
+        let initial = sample_dual_schedule_view();
+        let ScheduleDialogTestHarness { window, page, .. } = setup_schedule_dialog_test_window(
+            cx,
+            initial.clone(),
+            vec![],
+            Some(WriteFailure {
+                code: "ERR_SCHEDULE_WRITE".to_owned(),
+                detail: "模拟写失败".to_owned(),
+            }),
+        );
+
+        let before_open_ids: Vec<String> =
+            initial.open.iter().map(|c| c.chain_id.clone()).collect();
+        let before_c1_slugs: Vec<String> = initial.open[0]
+            .nodes
+            .iter()
+            .map(|n| n.slug.clone())
+            .collect();
+
+        let ops: [fn(
+            &mut OverviewPage,
+            &mut gpui_kit::Window,
+            &mut gpui_kit::Context<OverviewPage>,
+        ); 5] = [
+            |p, w, cx| {
+                p.submit_schedule_spec_dialog(
+                    super::ScheduleSpecDialogMode::Create {
+                        has_open_chains: true,
+                    },
+                    vec!["spec-x".to_owned()],
+                    w,
+                    cx,
+                );
+            },
+            |p, w, cx| {
+                p.submit_schedule_spec_dialog(
+                    super::ScheduleSpecDialogMode::Append {
+                        chain_id: "c1".to_owned(),
+                    },
+                    vec!["spec-y".to_owned()],
+                    w,
+                    cx,
+                );
+            },
+            |p, w, cx| {
+                p.reorder_schedule_node_by_move(
+                    "c1",
+                    "cur-b",
+                    super::ReorderDirection::Down,
+                    w,
+                    cx,
+                );
+            },
+            |p, w, cx| {
+                p.remove_schedule_node("c1", "next-c", w, cx);
+            },
+            |p, w, cx| {
+                p.stop_schedule_chain("c1", "测试停止", w, cx);
+            },
+        ];
+
+        for op in ops {
+            let _ = cx.update_window(window.into(), |_, window, cx| {
+                window.clear_notifications(cx);
+                page.update(cx, |p, cx| {
+                    op(p, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_secs(10));
+            cx.run_until_parked();
+
+            let notif_count = cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.notifications(cx).len()
+                })
+                .expect("读取通知数");
+            assert_eq!(
+                notif_count, 1,
+                "写失败通知必须为非自动隐藏（等待 10s 后仍存在）"
+            );
+
+            let (inflight, open_ids, c1_slugs, history_len) = page.read_with(cx, |p, _| {
+                (
+                    p.schedule_inflight,
+                    p.schedule()
+                        .open
+                        .iter()
+                        .map(|c| c.chain_id.clone())
+                        .collect::<Vec<_>>(),
+                    p.schedule().open[0]
+                        .nodes
+                        .iter()
+                        .map(|n| n.slug.clone())
+                        .collect::<Vec<_>>(),
+                    p.schedule().history.len(),
+                )
+            });
+            assert!(!inflight, "写失败后必须释放 schedule_inflight");
+            assert_eq!(open_ids, before_open_ids);
+            assert_eq!(c1_slugs, before_c1_slugs);
+            assert_eq!(history_len, 0);
+        }
     }
 }
