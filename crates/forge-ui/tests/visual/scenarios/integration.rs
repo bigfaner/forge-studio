@@ -1199,6 +1199,114 @@ fn external_config_scenario() -> Scenario {
     }
 }
 
+fn clear_pi_dirs() -> Step {
+    Step::Act {
+        describe: "清理隔离目录中的 Pi 产物",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            for dir in [home.join(".pi"), home.join("project").join(".pi")] {
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir).expect("清理 Pi 目录");
+                }
+            }
+        }),
+    }
+}
+
+fn pi_dual_scope_scenario() -> Scenario {
+    let pi_ix = agent_card_ix("Pi");
+    let mut steps = vec![
+        Step::Resize {
+            size: CLI_VIEWPORT,
+        },
+        Step::ExpectState(expect_viewport(CLI_VIEWPORT)),
+        clear_pi_dirs(),
+    ];
+    steps.extend(badge_fixture_steps(PageId::Integration));
+    steps.extend(pick_agent("Pi"));
+    steps.extend(open_install_dialog());
+    steps.extend([
+        Step::ExpectState(Box::new(|_, window, _| {
+            let blocks = text_under(window, "overall-blocks");
+            assert!(
+                blocks.contains("AGENTS.md"),
+                "用户级默认应提示 AGENTS.md 托管块，实际：{blocks}"
+            );
+        })),
+        Step::Snapshot("pi-user-dialog"),
+    ]);
+    steps.extend(choose_project_scope());
+    steps.push(settle_when("项目级托管块说明更新", |_, window, _| {
+        text_under(window, "overall-blocks").contains("不涉及指令托管块")
+    }));
+    steps.extend(confirm_and_settle(
+        "Pi 项目级安装回流",
+        "confirm-install",
+        "执行安装",
+    ));
+    steps.extend([
+        settle_toasts("Pi 项目级安装 toast 到场", 1),
+        Step::ExpectState(Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            let project_pi = home.join("project").join(".pi");
+            let mcp_json = project_pi.join("mcp.json");
+            let forge_ts = project_pi.join("extensions").join("forge.ts");
+            assert!(mcp_json.is_file(), "项目级 .pi/mcp.json 应已落盘");
+            assert!(forge_ts.is_file(), "项目级 .pi/extensions/forge.ts 应已落盘");
+            assert!(
+                !project_pi.join("AGENTS.md").exists(),
+                "项目级不应创建 .pi/AGENTS.md"
+            );
+            assert!(
+                !home.join(".pi").join("agent").join("extensions").join("forge.ts").exists(),
+                "用户级 forge.ts 不应被写入"
+            );
+            let mcp_raw = std::fs::read_to_string(&mcp_json).expect("读取 .pi/mcp.json");
+            let mcp_val: serde_json::Value =
+                serde_json::from_str(&mcp_raw).expect("解析 .pi/mcp.json");
+            assert_eq!(
+                mcp_val["mcpServers"]["forge"]["exposure"].as_str(),
+                Some("direct"),
+                "Pi mcp.json 应包含 exposure: direct"
+            );
+        })),
+        Step::Snapshot("pi-project-installed"),
+    ]);
+    steps.extend(click_sidebar(PageId::Mcp));
+    steps.extend([
+        click("打开 MCP Agent 选择器", id("mcp-agent-picker")),
+        settle_when("MCP 下拉 Pi 选项可见", move |_, window, _| {
+            select_row_visible(window, 0, pi_ix)
+        }),
+        click("MCP 页选择 Pi", Anchor::By(select_row(0, pi_ix))),
+        settle_when("MCP 页选中 Pi 且正本卡收敛", move |studio, window, cx| {
+            let selected_pi = page_of(studio, PageId::Mcp)
+                .downcast::<forge_ui::mcp_page::McpPage>()
+                .is_ok_and(|p| format!("{:?}", p.read(cx)).contains("selected: Some(\"Pi\")"));
+            !select_row_visible(window, 0, pi_ix)
+                && selected_pi
+                && visible(window, "mcp-card")
+                && visible(window, "mcp-copy-snippet")
+                && visible(window, "tag-项目级 · 已登记")
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert_eq!(
+                forge_ui::mcp_page::format_label(Agent::Pi.definition().install.user.mcp.format),
+                "JSON 条目（直连暴露）"
+            );
+            assert!(
+                visible(window, "tag-用户级 · 未登记")
+                    && visible(window, "tag-项目级 · 已登记")
+                    && visible(window, "mcp-copy-snippet"),
+                "MCP 页应展示 Pi 的用户级未登记、项目级已登记与配置片段"
+            );
+        })),
+        Step::Snapshot("pi-mcp-direct-label"),
+        clear_pi_dirs(),
+    ]);
+    scenario("integration-pi-dual-scope", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let mut table = scenario(
         "integration-table-narrow-wide",
@@ -1286,6 +1394,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             no_cli_banner_scenario(),
             external_config_scenario(),
             mcp_stale_scenario(),
+            pi_dual_scope_scenario(),
         ])
         .collect()
 }
