@@ -433,7 +433,7 @@ pub fn compose_triage_prompt(input: &TriagePromptInput) -> String {
     lines.push(String::new());
     if input.no_progress {
         lines.push("<no-progress>".to_owned());
-        lines.push("本次结算没有任何进展信号（零提交、零文件改动）。请优先评估能否用 add-fix 修复阻塞根因，或用 split-remainder 保留潜在已完成部分；仅在确实无法自动处置时选择 escalate。".to_owned());
+        lines.push("本次结算没有任何进展信号（零提交、零文件改动）。请结合阻塞类型判断：范围漏列（scope-mismatch）优先选 expand-scope 补齐 scope；环境阻塞、外部依赖不可达或范围外模块/包测试失败严禁 add-fix 而直接选 escalate；仅在确属任务自身可修复缺陷时才选 add-fix，或用 split-remainder 保留结构性独立范围。".to_owned());
         lines.push("</no-progress>".to_owned());
         lines.push(String::new());
     }
@@ -473,8 +473,8 @@ pub fn compose_triage_prompt(input: &TriagePromptInput) -> String {
                 .to_owned(),
         );
         lines.push(failure.to_owned());
-        lines.push("决策契约重申：只允许封闭四动作枚举 add-fix / wait-external / escalate / split-remainder，输出唯一一行 JSON；".to_owned());
-        lines.push("add-fix / split-remainder 必带 acceptance_criteria（非空验收判据字符串数组——缺省/空数组/空白条目即无效）。".to_owned());
+        lines.push("决策契约重申：只允许封闭五动作枚举 add-fix / expand-scope / wait-external / escalate / split-remainder，输出唯一一行 JSON；".to_owned());
+        lines.push("add-fix / split-remainder 必带 acceptance_criteria（非空验收判据字符串数组——缺省/空数组/空白条目即无效）；expand-scope 必带 scope_add（created/modified/removed 至少含一条合法相对路径）。".to_owned());
         lines.push("</last-failure>".to_owned());
         lines.push(String::new());
     }
@@ -501,23 +501,28 @@ fn record_line(record: &TriageRecordLine) -> String {
     )
 }
 
-const DECISION_RULES: [&str; 22] = [
-    "决策规则（四选一，封闭枚举，无第五种）：",
-    r#"1. "add-fix" —— 阻塞可由一个修复任务解决（依赖安装、脚本修正、配置修补、测试修复等）。提供："#,
+const DECISION_RULES: [&str; 27] = [
+    "决策规则（五选一，封闭枚举，无第六种）：",
+    r#"1. "add-fix" —— 阻塞可由一个修复任务解决（脚本修正、配置修补、本任务范围内测试修复等）。提供："#,
     "   title（修复任务标题）、brief（必填，修复说明）、",
     "   acceptance_criteria（必填非空，验收判据字符串数组——缺省/空数组/空白条目即无效决策，建卡门拒绝）、",
     "   expert（可选，专家覆盖）、tiers（可选，交付档位覆盖）。",
-    r#"2. "wait-external" —— 阻塞原因在其它任务源（另一个容器的工作需先落地，此刻建修复任务无意义）。提供：external_container（外部容器 slug）。"#,
-    r#"3. "escalate" —— 上浮主会话处置（任务自身矛盾或无法自动处置、自判高危不盲试）。提供：escalation_note（必填，包含问题归类、建议处置与理由、建议委派目标、证据指针——bug_id 或路径，不搬运全文）。"#,
-    r#"4. "split-remainder" —— 剩余范围是结构性独立范围（已完成部分应保留、不应重跑整个任务）。提供：title（继任任务标题）、brief（必填，剩余范围说明）、acceptance_criteria（必填非空）、expert（可选）、tiers（可选）。"#,
-    "   分界指引：窄因可解整个源任务（修好即可继续原范围）→ 选 add-fix（源任务恢复后续跑）；",
+    r#"2. "expand-scope" —— 阻塞为范围漏列（scope-mismatch，仅缺少数被波及文件路径即可继续原任务）。提供："#,
+    "   scope_add（必填，JSON 对象含 created / modified / removed 字符串数组，三者合计至少一条合法项目相对路径，且不得与源任务既有 scope 跨组冲突）。",
+    r#"3. "wait-external" —— 阻塞原因在其它任务源（另一个容器的工作需先落地，此刻建修复任务无意义）。提供：external_container（外部容器 slug）。"#,
+    r#"4. "escalate" —— 上浮主会话处置（任务自身矛盾或无法自动处置、环境阻塞、范围外失败、自判高危不盲试）。提供：escalation_note（必填，包含问题归类、建议处置与理由、建议委派目标、证据指针——bug_id 或路径，不搬运全文）。"#,
+    r#"5. "split-remainder" —— 剩余范围是结构性独立范围（已完成部分应保留、不应重跑整个任务）。提供：title（继任任务标题）、brief（必填，剩余范围说明）、acceptance_criteria（必填非空）、expert（可选）、tiers（可选）。"#,
+    "   分界指引：scope-mismatch（仅缺漏少数被波及文件）优先选 expand-scope（原任务扩域恢复后继续）；",
+    "   窄因可解整个源任务（修好即可继续原范围）→ 选 add-fix（源任务恢复后续跑）；",
     "   剩余是结构性独立范围（已完成部分有价值且不应重做）→ 选 split-remainder。",
     "",
+    "硬刹车规则：遇到环境阻塞（缺工具、权限/网络/外部服务不可达、环境变量或运行时缺失）或范围外模块/包测试失败时，严禁选择 add-fix，必须直接选 escalate。",
     "防盲试条款：你自判为可形式化形态（状态机无不变式、并发竞态/时序、修复只堵单点必复发类）时主动 escalate，",
     "不要用 add-fix 盲试——盲试的单点修复是家族复发链的成因本身。",
     "",
     "输出契约（严格）：分析结束后，输出唯一一行 JSON（不带代码围栏、其后不得有任何文字），字段名与 submit_triage 的 decision 对齐：",
     r#"{"action":"add-fix","title":"...","brief":"...","acceptance_criteria":["判据 1","判据 2"]}"#,
+    r#"{"action":"expand-scope","scope_add":{"created":[],"modified":["..."],"removed":[]}}"#,
     r#"{"action":"wait-external","external_container":"..."}"#,
     r#"{"action":"escalate","escalation_note":"问题归类：...；建议处置：...；建议委派：...；证据指针：..."}"#,
     r#"{"action":"split-remainder","title":"...","brief":"...","acceptance_criteria":["判据 1","判据 2"]}"#,

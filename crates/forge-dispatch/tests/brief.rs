@@ -299,12 +299,18 @@ fn triage_prompt_carries_context_reason_pool_records_chain_and_output_contract()
         "- [submit] → blocked — 失败 摘要",
         "<fix-chain>",
         "fix 链深: 2（上限 7，剩余余量 5）",
-        "决策规则（四选一，封闭枚举，无第五种）：",
+        "决策规则（五选一，封闭枚举，无第六种）：",
+        "\"expand-scope\"",
+        "\"scope_add\"",
         "\"wait-external\"",
         "输出契约（严格）",
+        "{\"action\":\"expand-scope\",\"scope_add\":{\"created\":[],\"modified\":[\"...\"],\"removed\":[]}}",
         "\"acceptance_criteria\"",
         "\"external_container\"",
         "\"escalation_note\"",
+        "scope-mismatch（仅缺漏少数被波及文件）优先选 expand-scope",
+        "硬刹车规则：遇到环境阻塞",
+        "范围外模块/包测试失败时，严禁选择 add-fix，必须直接选 escalate。",
         "list_bugs / get_bug",
     ] {
         assert!(
@@ -343,7 +349,23 @@ fn triage_prompt_renders_no_progress_last_failure_and_chain_exhaustion_guards() 
     });
 
     assert!(prompt.contains("<no-progress>"), "{prompt}");
+    assert!(
+        !prompt.contains("优先评估能否用 add-fix 修复阻塞根因"),
+        "应移除旧的零改动优先 add-fix 措辞：{prompt}"
+    );
+    assert!(
+        prompt.contains("scope-mismatch")
+            && prompt.contains("expand-scope")
+            && prompt.contains("范围外模块/包测试失败严禁 add-fix 而直接选 escalate"),
+        "no-progress 应按阻塞类型分流并带硬刹车：{prompt}"
+    );
     assert!(prompt.contains("<last-failure>"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "封闭五动作枚举 add-fix / expand-scope / wait-external / escalate / split-remainder"
+        ) && prompt.contains("expand-scope 必带 scope_add"),
+        "last-failure 应重申五动作与 scope_add：{prompt}"
+    );
     assert!(prompt.contains("上次报告不合格"), "{prompt}");
     assert!(prompt.contains("余量不足——禁止选择 add-fix"), "{prompt}");
     assert!(prompt.contains("-（无记录）"), "{prompt}");
