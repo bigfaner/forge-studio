@@ -1,3 +1,5 @@
+#![allow(dead_code, reason = "共用支撑模块，各测试目标按需取用")]
+
 //! 测试侧用户 PATH 存储：内存原值 + 写入计数，可切换为写入失败；经全局
 //! `UserPathStoreOverride` 注入，正式装配恒走注册表。
 

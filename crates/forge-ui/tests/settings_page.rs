@@ -738,7 +738,7 @@ mod path_toggle {
     fn path_toggle_writes_and_removes_cli_dir_in_user_path(cx: &mut TestAppContext) {
         let home = forge_root_with_cli();
         let store = Arc::new(MemoryUserPath::new(Some(EXISTING.to_owned())));
-        set_store(store.clone(), cx);
+        set_store(Arc::clone(&store), cx);
         let (window, page) = open_settings(home.path(), cx);
         let cli_dir = page
             .read_with(cx, |page, _| page.effective_cli_dir())
@@ -794,7 +794,7 @@ mod path_toggle {
         );
 
         let failing = Arc::new(MemoryUserPath::failing());
-        set_store(failing.clone(), cx);
+        set_store(Arc::clone(&failing), cx);
         assert!(!toggle(window, &page, cx), "失败后保持操作前实际态");
         assert_eq!(failing.writes(), 1, "失败的那次写入已尝试");
         let toasts = cx

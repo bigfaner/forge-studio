@@ -499,7 +499,6 @@ mod macos {
 mod windows {
     use std::sync::Arc;
 
-    use forge_infra::ports::UserPathStore;
     use forge_ui::pages::settings::UserPathStoreOverride;
 
     use super::user_path_support::MemoryUserPath;
