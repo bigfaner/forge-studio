@@ -7,6 +7,10 @@
     reason = "装载器类型未经 crate 根 re-export，按既有壳测试口径写 Default"
 )]
 
+#[cfg(windows)]
+#[path = "support/user_path.rs"]
+mod user_path_support;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +18,9 @@ use forge_infra::forge_home::settings::{self, StudioSettings};
 use forge_ui::Studio;
 use forge_ui::integration_page::IntegrationPage;
 use forge_ui::pages::project::tree_source::load_tree_rail;
-use forge_ui::pages::settings::{SettingsPage, linux_path_command, windows_path_command};
+use forge_ui::pages::settings::{
+    SettingsPage, linux_path_command, path_line_hint, windows_path_command,
+};
 use forge_ui::pages::{NavTarget, PageId};
 use forge_ui::studio_read::{list_projects, stderr_diag_sink};
 use gpui_kit::component::Root;
@@ -659,12 +665,199 @@ mod path_toggle {
     }
 }
 
+#[cfg(windows)]
+mod path_toggle {
+    use forge_ui::pages::settings::UserPathStoreOverride;
+    use gpui_kit::base::test_support::ElementSnapshot;
+    use gpui_kit::component::WindowExt as _;
+
+    use super::user_path_support::MemoryUserPath;
+    use super::*;
+
+    const TOGGLE_ID: &str = "settings-path-toggle";
+    const LINE_VALUE_ID: &str = "settings-path-line-value";
+    const HINT_ID: &str = "settings-path-line-hint";
+    const EXISTING: &str = r"C:\Windows";
+
+    fn set_store(store: Arc<MemoryUserPath>, cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(UserPathStoreOverride(store)));
+    }
+
+    fn open_settings(
+        forge_root: &Path,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Root>, Entity<SettingsPage>) {
+        let (window, studio) = open_studio(forge_root, cx);
+        navigate(&studio, window, cx, NavTarget::Settings);
+        let page = page_view::<SettingsPage>(&studio, window, cx, PageId::Settings);
+        wait_forge_cli_ready(&page, cx);
+        wait_path_settled(&page, cx);
+        (window, page)
+    }
+
+    fn wait_path_settled(page: &Entity<SettingsPage>, cx: &mut TestAppContext) {
+        for _ in 0..40 {
+            let settled = page.read_with(cx, |page, _| {
+                page.path_enabled().is_some() && !page.path_busy()
+            });
+            if settled {
+                return;
+            }
+            cx.run_until_parked();
+        }
+        panic!("PATH 开关读写未返回");
+    }
+
+    fn find(
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+        id: &'static str,
+    ) -> Option<ElementSnapshot> {
+        cx.update_window(window.into(), |_, window, _| window.try_find(id))
+            .expect("查找元素")
+    }
+
+    fn toggle(
+        window: WindowHandle<Root>,
+        page: &Entity<SettingsPage>,
+        cx: &mut TestAppContext,
+    ) -> bool {
+        click(window, cx, TOGGLE_ID);
+        wait_path_settled(page, cx);
+        page.read_with(cx, |page, _| page.path_enabled())
+            .expect("读写返回后开关有确定态")
+    }
+
+    fn forge_root_with_cli() -> tempfile::TempDir {
+        let home = tempfile::tempdir().expect("forge 根");
+        write_executable(&forge_infra::forge_home::forge_cli_path(home.path()));
+        home
+    }
+
+    #[gpui_kit::test]
+    fn path_toggle_writes_and_removes_cli_dir_in_user_path(cx: &mut TestAppContext) {
+        let home = forge_root_with_cli();
+        let store = Arc::new(MemoryUserPath::new(Some(EXISTING.to_owned())));
+        set_store(store.clone(), cx);
+        let (window, page) = open_settings(home.path(), cx);
+        let cli_dir = page
+            .read_with(cx, |page, _| page.effective_cli_dir())
+            .expect("已定位 Forge CLI 时有生效目录");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_enabled()),
+            Some(false),
+            "用户 PATH 不含 CLI 目录时为关"
+        );
+        render(window, cx);
+        assert_eq!(
+            find(window, cx, TOGGLE_ID).expect("开关在场").checked(),
+            Some(false),
+            "开关显示态 = 实际态"
+        );
+        assert_eq!(
+            find(window, cx, LINE_VALUE_ID).map(|snapshot| snapshot.visible()),
+            Some(true),
+            "手抄行常显作兜底"
+        );
+        assert_eq!(
+            find(window, cx, HINT_ID).map(|snapshot| snapshot.visible()),
+            Some(true),
+            "手抄行下常显终端提示"
+        );
+
+        assert!(toggle(window, &page, cx), "开启后重读为开");
+        assert_eq!(
+            store.raw(),
+            Some(format!("{EXISTING};{}", cli_dir.display())),
+            "只追加生效 CLI 目录，原有条目前置保留"
+        );
+        assert!(!toggle(window, &page, cx), "关闭后重读为关");
+        assert_eq!(store.raw(), Some(EXISTING.to_owned()), "只移除 CLI 目录");
+
+        assert!(toggle(window, &page, cx), "再次开启");
+        assert!(!toggle(window, &page, cx), "再次关闭");
+        assert_eq!(
+            store.raw(),
+            Some(EXISTING.to_owned()),
+            "反复开关不残留、不重复追加"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn path_toggle_reports_write_failure_and_keeps_actual_state(cx: &mut TestAppContext) {
+        let home = forge_root_with_cli();
+        set_store(Arc::new(MemoryUserPath::new(Some(EXISTING.to_owned()))), cx);
+        let (window, page) = open_settings(home.path(), cx);
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_enabled()),
+            Some(false)
+        );
+
+        let failing = Arc::new(MemoryUserPath::failing());
+        set_store(failing.clone(), cx);
+        assert!(!toggle(window, &page, cx), "失败后保持操作前实际态");
+        assert_eq!(failing.writes(), 1, "失败的那次写入已尝试");
+        let toasts = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.notifications(cx).len()
+            })
+            .expect("读 toast");
+        assert_eq!(toasts, 1, "失败弹错误 toast，成功不弹");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.path_enabled()),
+            Some(false),
+            "失败后开关回到可用态且保持实际态"
+        );
+        render(window, cx);
+        assert_eq!(
+            find(window, cx, TOGGLE_ID).expect("开关在场").checked(),
+            Some(false)
+        );
+    }
+}
+
 #[test]
 fn windows_path_command_takes_cli_directory() {
     assert_eq!(
         windows_path_command(Path::new(r"C:\Users\dev\.forge\bin")),
-        r#"setx PATH "%PATH%;C:\Users\dev\.forge\bin""#
+        r"[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';C:\Users\dev\.forge\bin', 'User')"
     );
+}
+
+#[gpui_kit::test]
+fn path_line_hint_row_sits_below_command_on_hand_copy_platforms(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().expect("forge 根");
+    let home = home.path();
+    write_executable(&forge_infra::forge_home::forge_cli_path(home));
+
+    let (window, studio) = open_studio(home, cx);
+    navigate(&studio, window, cx, NavTarget::Settings);
+    let settings_page = page_view::<SettingsPage>(&studio, window, cx, PageId::Settings);
+    wait_forge_cli_ready(&settings_page, cx);
+    render(window, cx);
+
+    let (line_top, hint) = cx
+        .update_window(window.into(), |_, window, _| {
+            let line_top = window
+                .try_find("settings-path-line-value")
+                .expect("手抄行在场")
+                .bounds()
+                .top();
+            let hint = window
+                .try_find("settings-path-line-hint")
+                .map(|snapshot| (snapshot.visible(), snapshot.bounds()));
+            (line_top, hint)
+        })
+        .expect("渲染窗口");
+    match path_line_hint() {
+        Some(_) => {
+            let (visible, bounds) = hint.expect("手抄行下方有终端提示行");
+            assert!(visible, "终端提示行可见");
+            assert!(bounds.top() >= line_top, "终端提示行在手抄行下方");
+        }
+        None => assert_eq!(hint, None, "macOS 由开关代写，无终端提示行"),
+    }
 }
 
 #[test]

@@ -1,5 +1,9 @@
 //! 设置页走查（ui-usage §7 ①–③）：Forge CLI 卡置顶与标签列对齐、输入不存在路径的
-//! 校验态、macOS 的 ~/.zshrc 开关与手抄行。
+//! 校验态、macOS 的 ~/.zshrc 开关、Windows 的用户 PATH 开关与手抄行。
+
+#[cfg(windows)]
+#[path = "../../support/user_path.rs"]
+mod user_path_support;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -491,6 +495,175 @@ mod macos {
     }
 }
 
+#[cfg(windows)]
+mod windows {
+    use std::sync::Arc;
+
+    use forge_infra::ports::UserPathStore;
+    use forge_ui::pages::settings::UserPathStoreOverride;
+
+    use super::user_path_support::MemoryUserPath;
+    use super::*;
+
+    const TOGGLE_ID: &str = "settings-path-toggle";
+    const LINE_VALUE_ID: &str = "settings-path-line-value";
+    const COPY_ID: &str = "settings-path-line";
+    const HINT_ID: &str = "settings-path-line-hint";
+    const PATH_KEY_ID: &str = "kv-key-将 Forge CLI 加入 PATH";
+
+    fn path_settled(studio: &Studio, cx: &App) -> bool {
+        let page = settings_state(studio).read(cx);
+        page.path_enabled().is_some() && !page.path_busy()
+    }
+
+    fn expected_cli_dir(studio: &Studio, cx: &App) -> String {
+        settings_state(studio)
+            .read(cx)
+            .effective_cli_dir()
+            .expect("已定位 Forge CLI 时有生效目录")
+            .display()
+            .to_string()
+    }
+
+    fn stored(cx: &App) -> Option<String> {
+        cx.global::<UserPathStoreOverride>()
+            .0
+            .read_raw()
+            .expect("读注入的用户 PATH 存储")
+    }
+
+    /// 手抄行：值列在场且与复制按钮同行；下一行是终端提示。
+    fn expect_line_and_hint(window: &Window) {
+        let value = window.find(ElementId::from(LINE_VALUE_ID)).bounds();
+        let copy = window.find(ElementId::from(COPY_ID)).bounds();
+        assert!(
+            copy.right() > value.right() && copy.bottom() <= value.bottom() + px(8.),
+            "手抄行复制按钮应在场且位于值列右侧同行：value={value:?} copy={copy:?}"
+        );
+        let hint = window.find(ElementId::from(HINT_ID));
+        assert!(hint.visible(), "终端提示行可见");
+        assert!(
+            hint.bounds().top() >= value.top(),
+            "终端提示行应在手抄行下方：value={value:?} hint={:?}",
+            hint.bounds()
+        );
+    }
+
+    /// 根目录位（自动探测首选）放一个真能应答 `version` 的替身 CLI，定位级别为 forge-root-bin。
+    fn write_forge_fixture() -> PathBuf {
+        let exe = forge_infra::forge_home::forge_cli_path(&catalog::forge_home());
+        std::fs::create_dir_all(exe.parent().expect("bin 目录")).expect("创建 bin 目录");
+        let source = exe.with_extension("fixture.rs");
+        std::fs::write(
+            &source,
+            "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"version\") {\n        println!(\"0.5.0\");\n    }\n}\n",
+        )
+        .expect("写 CLI 夹具源码");
+        let rustc = PathBuf::from(env!("CARGO"))
+            .with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        let output = std::process::Command::new(rustc)
+            .args([
+                "--crate-name",
+                "forge_cli_fixture",
+                "--edition",
+                "2021",
+                "-o",
+            ])
+            .arg(&exe)
+            .arg(&source)
+            .output()
+            .expect("编译 CLI 夹具");
+        assert!(
+            output.status.success(),
+            "CLI 夹具编译失败：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::remove_file(&source).expect("清理 CLI 夹具源码");
+        exe
+    }
+
+    pub(super) fn toggle_scenario() -> Scenario {
+        let mut steps = viewport_steps();
+        steps.push(Step::Act {
+            describe: "回到自动探测默认态，根目录位放替身 CLI，并注入空的用户 PATH 存储",
+            action: Box::new(|_, _, cx| {
+                let _ = std::fs::remove_file(settings_file());
+                write_forge_fixture();
+                cx.set_global(UserPathStoreOverride(Arc::new(MemoryUserPath::new(None))));
+            }),
+        });
+        steps.extend(open_settings_from_sidebar());
+        steps.extend([
+            settle_when("开关读写返回", |studio, window, cx| {
+                visible(window, SAVE_ID) && path_settled(studio, cx)
+            }),
+            Step::ExpectState(Box::new(move |studio, window, cx| {
+                let page = settings_state(studio);
+                assert_eq!(
+                    page.read(cx).path_enabled(),
+                    Some(false),
+                    "空用户 PATH 应为关闭"
+                );
+                assert_ne!(
+                    window.find(ElementId::from(TOGGLE_ID)).disabled(),
+                    Some(true),
+                    "开关不应处于禁用态"
+                );
+                let cli_key = bounds_of(window, CLI_KEY_ID);
+                let path_key = bounds_of(window, PATH_KEY_ID);
+                assert!(
+                    (cli_key.origin.x - path_key.origin.x).abs() <= px(0.5),
+                    "PATH 标签列应与 Forge CLI 标签列对齐"
+                );
+                assert!(
+                    path_key.origin.y > cli_key.origin.y,
+                    "开关行应在 Forge CLI 行之下"
+                );
+                expect_line_and_hint(window);
+            })),
+            click("打开 PATH 开关", id(TOGGLE_ID)),
+            settle_when("开关写入完成", |studio, _, cx| {
+                let page = settings_state(studio).read(cx);
+                page.path_enabled() == Some(true) && !page.path_busy()
+            }),
+            Step::ExpectState(Box::new(move |studio, window, cx| {
+                let expected = expected_cli_dir(studio, cx);
+                assert_eq!(
+                    stored(cx).as_deref(),
+                    Some(expected.as_str()),
+                    "开启后用户 PATH 应只含生效 CLI 目录"
+                );
+                assert_eq!(
+                    window.find(ElementId::from(TOGGLE_ID)).checked(),
+                    Some(true),
+                    "开关显示态 = 实际态"
+                );
+                expect_line_and_hint(window);
+            })),
+            Step::Snapshot("toggle-on"),
+            click("关闭 PATH 开关", id(TOGGLE_ID)),
+            settle_when("开关移除完成", |studio, _, cx| {
+                let page = settings_state(studio).read(cx);
+                page.path_enabled() == Some(false) && !page.path_busy()
+            }),
+            Step::ExpectState(Box::new(move |_, window, cx| {
+                assert_eq!(
+                    stored(cx).as_deref(),
+                    Some(""),
+                    "关闭后用户 PATH 唯一条目移除，留空串"
+                );
+                assert_eq!(
+                    window.find(ElementId::from(TOGGLE_ID)).checked(),
+                    Some(false)
+                );
+                expect_line_and_hint(window);
+            })),
+            Step::Snapshot("toggle-off-again"),
+        ]);
+        scenario("settings-forge-cli-path-toggle", steps)
+    }
+}
+
 struct WalkHomeProbe(PathBuf);
 
 impl WalkHomeProbe {
@@ -684,8 +857,8 @@ fn forge_home_conflict_and_switch_scenario() -> Scenario {
 
 pub(super) fn scenarios() -> Vec<Scenario> {
     #[cfg_attr(
-        not(target_os = "macos"),
-        expect(unused_mut, reason = "开关场景仅 macOS 追加")
+        not(any(target_os = "macos", windows)),
+        expect(unused_mut, reason = "开关场景仅 macOS / Windows 追加")
     )]
     let mut all = vec![
         default_scenario(),
@@ -694,5 +867,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     ];
     #[cfg(target_os = "macos")]
     all.push(macos::toggle_scenario());
+    #[cfg(windows)]
+    all.push(windows::toggle_scenario());
     all
 }

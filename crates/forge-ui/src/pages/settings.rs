@@ -23,8 +23,12 @@ use gpui_kit::{
     SharedString, Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
 
+#[cfg(windows)]
+use forge_infra::forge_home::user_path;
 #[cfg(target_os = "macos")]
 use forge_infra::forge_home::zshrc::{self, ZshrcError};
+#[cfg(windows)]
+use forge_infra::ports::UserPathError;
 #[cfg(target_os = "macos")]
 use gpui_kit::Task;
 
@@ -58,6 +62,9 @@ const FORGE_HOME_PENDING_NOTE_ID: &str = "settings-forge-home-pending-note";
 const CLI_BROWSE_ID: &str = "settings-forge-cli-browse";
 const FORGE_HOME_BROWSE_ID: &str = "settings-forge-home-browse";
 const PATH_NOTE_ID: &str = "settings-path-note";
+#[cfg(any(target_os = "macos", windows))]
+const PATH_READ_ERROR_ID: &str = "settings-path-read-error";
+const PATH_HINT_ID: &str = "settings-path-line-hint";
 const SETTINGS_KEY_WIDTH: f32 = 180.;
 
 #[derive(Clone)]
@@ -217,15 +224,14 @@ impl PathCheck {
     }
 }
 
+#[cfg(windows)]
+pub use user_path_toggle::UserPathStoreOverride;
 #[cfg(target_os = "macos")]
 pub use zshrc_toggle::ZshrcHomeOverride;
 
-#[cfg(target_os = "macos")]
-pub(crate) mod zshrc_toggle {
-    use std::path::{Path, PathBuf};
-
-    use forge_infra::forge_home::zshrc::{self, ZshrcError};
-    use forge_infra::ports::{EnvProbe, SystemProbe};
+/// 「加入 PATH」开关的共用件：开关元素与成功文案；后端按平台（macOS 写 ~/.zshrc，Windows 写用户 PATH）。
+#[cfg(any(target_os = "macos", windows))]
+mod path_toggle {
     use gpui_kit::component::switch::Switch;
     use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
     use gpui_kit::{
@@ -236,6 +242,61 @@ pub(crate) mod zshrc_toggle {
     use super::PATH_ROW_LABEL;
 
     pub(crate) const TOGGLE_ID: &str = "settings-path-toggle";
+
+    pub(crate) fn success_text(enabled: bool) -> &'static str {
+        if enabled {
+            enabled_text()
+        } else {
+            "已从 PATH 移除"
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn enabled_text() -> &'static str {
+        "已加入 PATH（新开终端生效）"
+    }
+
+    #[cfg(windows)]
+    fn enabled_text() -> &'static str {
+        "已加入用户 PATH（重新登录后生效）"
+    }
+
+    pub(crate) fn toggle(
+        enabled: bool,
+        disabled: bool,
+        on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let switch = Switch::new(ElementId::from(SharedString::from(TOGGLE_ID)))
+            .small()
+            .checked(enabled)
+            .disabled(disabled)
+            .accessibility_label(PATH_ROW_LABEL)
+            .on_click(move |checked: &bool, window, cx: &mut App| on_toggle(checked, window, cx));
+        h_flex().items_center().child(switch).into_any_element()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn success_texts_follow_spec() {
+            #[cfg(target_os = "macos")]
+            assert_eq!(success_text(true), "已加入 PATH（新开终端生效）");
+            #[cfg(windows)]
+            assert_eq!(success_text(true), "已加入用户 PATH（重新登录后生效）");
+            assert_eq!(success_text(false), "已从 PATH 移除");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod zshrc_toggle {
+    use std::path::{Path, PathBuf};
+
+    use forge_infra::forge_home::zshrc::{self, ZshrcError};
+    use forge_infra::ports::{EnvProbe, SystemProbe};
+    use gpui_kit::App;
 
     /// 测试注入的 HOME：全局在场时覆盖 `SystemProbe` 的 HOME，内部 `None` 表示 HOME 缺席。
     #[derive(Debug)]
@@ -311,28 +372,6 @@ pub(crate) mod zshrc_toggle {
         }
     }
 
-    pub(crate) fn success_text(enabled: bool) -> &'static str {
-        if enabled {
-            "已加入 PATH（新开终端生效）"
-        } else {
-            "已从 PATH 移除"
-        }
-    }
-
-    pub(crate) fn toggle(
-        enabled: bool,
-        disabled: bool,
-        on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    ) -> AnyElement {
-        let switch = Switch::new(ElementId::from(SharedString::from(TOGGLE_ID)))
-            .small()
-            .checked(enabled)
-            .disabled(disabled)
-            .accessibility_label(PATH_ROW_LABEL)
-            .on_click(move |checked: &bool, window, cx: &mut App| on_toggle(checked, window, cx));
-        h_flex().items_center().child(switch).into_any_element()
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -356,12 +395,49 @@ pub(crate) mod zshrc_toggle {
                 "~/.zshrc 由 dotfiles 软链管理，请手工加入下面的行。"
             );
         }
+    }
+}
 
-        #[test]
-        fn success_texts_follow_spec() {
-            assert_eq!(success_text(true), "已加入 PATH（新开终端生效）");
-            assert_eq!(success_text(false), "已从 PATH 移除");
+/// Windows 侧开关后端：读写当前用户 PATH（`HKCU\Environment\Path`），其余条目原样保留。
+#[cfg(windows)]
+pub(crate) mod user_path_toggle {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use forge_infra::forge_home::user_path::{self, RegistryUserPath};
+    use forge_infra::ports::{UserPathError, UserPathStore};
+    use gpui_kit::App;
+
+    /// 测试注入的用户 PATH 存储：全局在场时替代注册表。
+    #[derive(Debug)]
+    pub struct UserPathStoreOverride(pub Arc<dyn UserPathStore>);
+    impl gpui_kit::Global for UserPathStoreOverride {}
+
+    pub(crate) fn store(cx: &App) -> Arc<dyn UserPathStore> {
+        match cx.try_global::<UserPathStoreOverride>() {
+            Some(override_store) => Arc::clone(&override_store.0),
+            None => Arc::new(RegistryUserPath::user_environment()),
         }
+    }
+
+    pub(crate) fn write(
+        store: &(impl UserPathStore + ?Sized),
+        cli_dir: &Path,
+        enable: bool,
+    ) -> Result<(), UserPathError> {
+        if enable {
+            user_path::enable(store, cli_dir)
+        } else {
+            user_path::disable(store, cli_dir)
+        }
+    }
+
+    pub(crate) fn read_error_text(error: &UserPathError) -> String {
+        format!("无法读取用户 PATH：{error}")
+    }
+
+    pub(crate) fn write_error_text(error: &UserPathError) -> String {
+        format!("无法写入用户 PATH：{error}。可手工执行下方命令。")
     }
 }
 
@@ -402,12 +478,32 @@ fn path_line_value(cx: &App, command: &str) -> AnyElement {
 /// `cli_dir` 是生效 Forge CLI 所在目录（不是 forge 根）。
 #[must_use]
 pub fn windows_path_command(cli_dir: &Path) -> String {
-    format!("setx PATH \"%PATH%;{}\"", cli_dir.display())
+    let dir = cli_dir.display().to_string().replace('\'', "''");
+    format!(
+        "[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';{dir}', 'User')"
+    )
 }
 
 #[must_use]
 pub fn linux_path_command(cli_dir: &Path) -> String {
     format!("export PATH=\"{}:$PATH\"", cli_dir.display())
+}
+
+/// 手抄行下方的终端提示：命令只在写明的终端里成立。
+#[must_use]
+pub fn path_line_hint() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        Some("在 PowerShell 中执行，新开终端后生效")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Some("仅对当前 shell 生效；永久生效请写入 shell 配置（如 ~/.bashrc、~/.zshrc）")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        None
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -452,11 +548,11 @@ pub struct SettingsPage {
     forge_home_error: Option<PathError>,
     pending_forge_home: Option<PathBuf>,
     _forge_home_events: Subscription,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     path_enabled: Option<bool>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     path_read_error: Option<String>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     path_writing: bool,
 }
 
@@ -518,11 +614,11 @@ impl SettingsPage {
                 forge_home_error: None,
                 pending_forge_home: None,
                 _forge_home_events: forge_home_events,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 path_enabled: None,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 path_read_error: None,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 path_writing: false,
             };
             page.load_forge_cli(cx);
@@ -1021,6 +1117,8 @@ impl SettingsPage {
                 page.validate_path(cx);
                 #[cfg(target_os = "macos")]
                 page.apply_zshrc_read(zshrc);
+                #[cfg(windows)]
+                page.reload_user_path(cx);
                 cx.notify();
             });
         })
@@ -1028,13 +1126,13 @@ impl SettingsPage {
     }
 
     /// 开关显示态：装配读未返回时为 `None`（渲染为关并禁用）。
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[must_use]
     pub fn path_enabled(&self) -> Option<bool> {
         self.path_enabled
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[must_use]
     pub fn path_busy(&self) -> bool {
         self.path_writing
@@ -1081,7 +1179,7 @@ impl SettingsPage {
                 match written {
                     Ok(()) => {
                         window.push_notification(
-                            Notification::success(zshrc_toggle::success_text(enable)),
+                            Notification::success(path_toggle::success_text(enable)),
                             cx,
                         );
                         Self::reload_zshrc(cx);
@@ -1107,6 +1205,80 @@ impl SettingsPage {
             let result = zshrc.await;
             let _ = page.update_in(cx, |page, _, cx| {
                 page.apply_zshrc_read(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn reload_user_path(&self, cx: &mut Context<Self>) {
+        let store = user_path_toggle::store(cx);
+        let cli_dir = self.effective_cli_dir();
+        cx.spawn(async move |page, cx| {
+            let result = match cli_dir {
+                Some(dir) => {
+                    cx.background_spawn(async move { user_path::is_enabled(&*store, &dir) })
+                        .await
+                }
+                None => Ok(false),
+            };
+            let _ = page.update_in(cx, |page, _, cx| {
+                page.apply_user_path_read(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(windows)]
+    fn apply_user_path_read(&mut self, result: Result<bool, UserPathError>) {
+        self.path_writing = false;
+        match result {
+            Ok(enabled) => {
+                self.path_enabled = Some(enabled);
+                self.path_read_error = None;
+            }
+            Err(error) => {
+                self.path_enabled = None;
+                self.path_read_error = Some(user_path_toggle::read_error_text(&error));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn set_path_enabled(&mut self, enable: bool, cx: &mut Context<Self>) {
+        if self.path_writing || self.snapshot.is_none() || self.path_enabled.is_none() {
+            return;
+        }
+        let Some(cli_dir) = self.effective_cli_dir() else {
+            return;
+        };
+        self.path_writing = true;
+        cx.notify();
+        let store = user_path_toggle::store(cx);
+        cx.spawn(async move |page, cx| {
+            let written = cx
+                .background_spawn(async move { user_path_toggle::write(&*store, &cli_dir, enable) })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.path_writing = false;
+                match written {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(path_toggle::success_text(enable)),
+                            cx,
+                        );
+                        page.reload_user_path(cx);
+                    }
+                    Err(error) => {
+                        window.push_notification(
+                            Notification::error(user_path_toggle::write_error_text(&error))
+                                .autohide(false),
+                            cx,
+                        );
+                    }
+                }
                 cx.notify();
             });
         })
@@ -1315,10 +1487,10 @@ impl SettingsPage {
                 cx,
                 SETTINGS_KEY_WIDTH,
                 PATH_ROW_LABEL,
-                path_note_value(cx, &note),
+                path_note_value(cx, PATH_NOTE_ID, &note),
             ));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let enabled = self.path_enabled.unwrap_or(false);
             let disabled = self.path_writing || self.path_enabled.is_none();
@@ -1329,7 +1501,7 @@ impl SettingsPage {
                 cx,
                 SETTINGS_KEY_WIDTH,
                 PATH_ROW_LABEL,
-                zshrc_toggle::toggle(enabled, disabled, move |checked, window, cx| {
+                path_toggle::toggle(enabled, disabled, move |checked, window, cx| {
                     on_toggle(checked, window, cx);
                 }),
             ));
@@ -1339,7 +1511,7 @@ impl SettingsPage {
                     SETTINGS_KEY_WIDTH,
                     "",
                     div()
-                        .id("settings-path-read-error")
+                        .id(PATH_READ_ERROR_ID)
                         .test_support()
                         .text_size(px(12.))
                         .text_color(cx.theme().muted_foreground)
@@ -1347,29 +1519,49 @@ impl SettingsPage {
                 )),
                 None => body,
             };
-            body.child(kv_row_w(
+            let body = body.child(kv_row_w(
                 cx,
                 SETTINGS_KEY_WIDTH,
                 "",
                 path_line_value(cx, &self.path_line_command().unwrap_or_default()),
-            ))
+            ));
+            #[cfg(windows)]
+            let body = match path_line_hint() {
+                Some(hint) => body.child(kv_row_w(
+                    cx,
+                    SETTINGS_KEY_WIDTH,
+                    "",
+                    path_note_value(cx, PATH_HINT_ID, hint),
+                )),
+                None => body,
+            };
+            body
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
-            body.child(kv_row_w(
+            let body = body.child(kv_row_w(
                 cx,
                 SETTINGS_KEY_WIDTH,
                 PATH_ROW_LABEL,
                 path_line_value(cx, &self.path_line_command().unwrap_or_default()),
-            ))
+            ));
+            match path_line_hint() {
+                Some(hint) => body.child(kv_row_w(
+                    cx,
+                    SETTINGS_KEY_WIDTH,
+                    "",
+                    path_note_value(cx, PATH_HINT_ID, hint),
+                )),
+                None => body,
+            }
         }
     }
 }
 
-/// 「加入 PATH」行的说明态（无 CLI / 已在 PATH 中）：muted 文本，无复制按钮。
-fn path_note_value(cx: &App, text: &str) -> AnyElement {
+/// 「加入 PATH」分组的 muted 说明行（无 CLI / 已在 PATH 中 / 终端提示）：无复制按钮。
+fn path_note_value(cx: &App, id: &'static str, text: &str) -> AnyElement {
     div()
-        .id(PATH_NOTE_ID)
+        .id(id)
         .test_support()
         .min_w_0()
         .text_size(px(12.))
@@ -1872,11 +2064,34 @@ mod tests {
     fn path_commands_take_cli_directory_verbatim() {
         assert_eq!(
             windows_path_command(Path::new(r"C:\tools\forge")),
-            r#"setx PATH "%PATH%;C:\tools\forge""#
+            r"[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';C:\tools\forge', 'User')"
         );
         assert_eq!(
             linux_path_command(Path::new("/opt/forge/bin")),
             r#"export PATH="/opt/forge/bin:$PATH""#
+        );
+    }
+
+    #[test]
+    fn windows_path_command_escapes_single_quotes() {
+        assert_eq!(
+            windows_path_command(Path::new(r"C:\o'brien\forge")),
+            r"[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';C:\o''brien\forge', 'User')"
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn path_line_hint_names_the_terminal() {
+        #[cfg(windows)]
+        assert_eq!(
+            path_line_hint(),
+            Some("在 PowerShell 中执行，新开终端后生效")
+        );
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(
+            path_line_hint(),
+            Some("仅对当前 shell 生效；永久生效请写入 shell 配置（如 ~/.bashrc、~/.zshrc）")
         );
     }
 }
