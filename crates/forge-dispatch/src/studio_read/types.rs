@@ -637,3 +637,32 @@ pub struct SchedulableSpecRow {
     pub task_done: u64,
     pub task_total: u64,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageCursorScope {
+    Overview {
+        project_key: String,
+    },
+    SpecDetail {
+        project_key: String,
+        slug: String,
+    },
+    Ledger {
+        project_key: String,
+    },
+    Milestone {
+        project_key: String,
+        roadmap_slug: String,
+        milestone_id: String,
+    },
+    RoadmapXray {
+        project_key: String,
+        roadmap_slug: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageCursor {
+    pub primary: String,
+    pub secondary: u64,
+}
