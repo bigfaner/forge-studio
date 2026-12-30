@@ -17,9 +17,11 @@ use gpui_kit::component::Size;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::{Combobox, ComboboxState};
-use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::dialog::{Dialog, DialogFooter};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
@@ -67,7 +69,8 @@ use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
     self, BugTopRow, ClosedScheduleSummary, DecisionItem, DecisionSource, KernelOverview,
     KpiCounts, LoadFailure, OpenScheduleView, OverviewReadSource, ProjectScheduleView,
-    ScheduleNodeView, ScheduleWrite, SharedScheduleWrite, TimelineRow, WorkerDetailView,
+    SchedulableSpecRow, ScheduleNodeView, ScheduleWrite, SharedScheduleWrite, TimelineRow,
+    WorkerDetailView,
 };
 use crate::studio_read::{doc_size_label, doc_updated_label, read_doc_file};
 
@@ -77,7 +80,7 @@ use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
     stderr_diag_sink,
 };
-use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color, head_surface, soft_amber};
+use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color, head_surface, soft_accent, soft_amber};
 use gpui_kit::base::TestTextExt as _;
 
 /// 窄屏断点：主区宽低于该值收右栏、左树与 KPI 布局。
@@ -636,7 +639,6 @@ pub struct OverviewPage {
     decision_write: Option<SharedDecisionWrite>,
     /// 进行中裁决动作槽集（多槽并发）：非空时对应行动作禁用、主动作加转圈。
     decision_inflight: DecisionInflight,
-    #[expect(dead_code, reason = "3.3/3.4 写入交互复用")]
     schedule_write: Option<SharedScheduleWrite>,
     schedule: ProjectScheduleView,
     schedule_failure: Option<LoadFailure>,
@@ -704,6 +706,7 @@ pub struct OverviewPage {
     commit_open_request: Option<String>,
     commit_host: CommitDialogHost,
     create_wt_dialog_open: Rc<Cell<bool>>,
+    schedule_spec_dialog_open: Rc<Cell<bool>>,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
@@ -1146,6 +1149,145 @@ impl OverviewPage {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    pub fn open_create_schedule_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = ScheduleSpecDialogMode::Create {
+            has_open_chains: !self.schedule.open.is_empty(),
+        };
+        self.open_schedule_spec_dialog(&mode, window, cx);
+    }
+
+    pub fn open_append_schedule_dialog(
+        &mut self,
+        chain_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mode = ScheduleSpecDialogMode::Append {
+            chain_id: chain_id.to_owned(),
+        };
+        self.open_schedule_spec_dialog(&mode, window, cx);
+    }
+
+    fn open_schedule_spec_dialog(
+        &mut self,
+        mode: &ScheduleSpecDialogMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.schedule_inflight || self.schedule_spec_dialog_open.get() {
+            return;
+        }
+        self.schedule_spec_dialog_open.set(true);
+        let dialog_state = cx.new(|cx| ScheduleSpecDialogState::new(mode.clone(), window, cx));
+        let page = cx.entity().downgrade();
+        let flag = Rc::clone(&self.schedule_spec_dialog_open);
+        let state_for_dialog = dialog_state.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let inflight = page
+                .upgrade()
+                .is_some_and(|entity| entity.read(cx).schedule_inflight);
+            build_schedule_spec_dialog(dialog, &state_for_dialog, &page, &flag, inflight, cx)
+        });
+
+        let source = Arc::clone(&self.read_source);
+        let project_key = self.project_key.clone();
+        let page = cx.entity().downgrade();
+        let target_chain_id = match mode {
+            ScheduleSpecDialogMode::Create { .. } => None,
+            ScheduleSpecDialogMode::Append { chain_id } => Some(chain_id.clone()),
+        };
+        let task = cx.background_spawn(async move { source.schedulable_specs(&project_key) });
+        cx.spawn(async move |_, cx| {
+            let loaded = task.await;
+            let open_schedules = page
+                .update(cx, |page, _| page.schedule.open.clone())
+                .unwrap_or_default();
+            dialog_state.update(cx, |state, cx| {
+                state.loading = false;
+                match loaded {
+                    Ok(raw) => {
+                        state.candidates = overview_data::filter_schedulable_specs(
+                            &raw,
+                            &open_schedules,
+                            target_chain_id.as_deref(),
+                        );
+                        state.load_failure = None;
+                    }
+                    Err(failure) => {
+                        state.candidates.clear();
+                        state.load_failure = Some(failure);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_schedule_spec_dialog(
+        &mut self,
+        mode: ScheduleSpecDialogMode,
+        slugs: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.schedule_inflight || slugs.is_empty() {
+            return;
+        }
+        let Some(writer) = self.schedule_write.as_ref().map(Arc::clone) else {
+            return;
+        };
+        self.schedule_inflight = true;
+        cx.notify();
+        let project_key = self.project_key.clone();
+        let page = cx.entity().downgrade();
+        let window_handle = window.window_handle();
+        let count = slugs.len();
+        let task = cx.background_spawn(async move {
+            match &mode {
+                ScheduleSpecDialogMode::Create { .. } => writer.create_chain(&project_key, &slugs),
+                ScheduleSpecDialogMode::Append { chain_id } => {
+                    writer.update_chain(&project_key, chain_id, &slugs, &[])
+                }
+            }
+            .map(|()| mode)
+        });
+        cx.spawn(async move |_, cx| {
+            let result = task.await;
+            let _ = page.update(cx, |page, cx| {
+                page.schedule_inflight = false;
+                if result.is_ok() {
+                    page.reload_schedule(cx);
+                }
+                cx.notify();
+            });
+            let _ = cx.update_window(window_handle, |_, window, cx| match result {
+                Ok(ScheduleSpecDialogMode::Create { .. }) => {
+                    window.push_notification(
+                        Notification::success(format!("已创建执行队列（{count} 项）")),
+                        cx,
+                    );
+                }
+                Ok(ScheduleSpecDialogMode::Append { chain_id }) => {
+                    window.push_notification(
+                        Notification::success(format!(
+                            "已将 {count} 项加入队列 #{}",
+                            short_id(&chain_id)
+                        )),
+                        cx,
+                    );
+                }
+                Err(failure) => {
+                    window.push_notification(
+                        Notification::error(format!("操作失败：{failure}")).autohide(false),
+                        cx,
+                    );
+                }
+            });
         })
         .detach();
     }
@@ -2647,7 +2789,15 @@ fn schedule_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage
                 .xsmall()
                 .outline()
                 .label("新建队列")
-                .disabled(state.schedule_inflight),
+                .disabled(state.schedule_inflight)
+                .on_click({
+                    let page = page.clone();
+                    move |_, window, cx| {
+                        let _ = page.update(cx, |page, cx| {
+                            page.open_create_schedule_dialog(window, cx);
+                        });
+                    }
+                }),
         )
         .into_any_element();
 
@@ -2722,7 +2872,15 @@ fn schedule_empty_card(
                         .xsmall()
                         .outline()
                         .label("创建队列")
-                        .disabled(state.schedule_inflight),
+                        .disabled(state.schedule_inflight)
+                        .on_click({
+                            let page = page.clone();
+                            move |_, window, cx| {
+                                let _ = page.update(cx, |page, cx| {
+                                    page.open_create_schedule_dialog(window, cx);
+                                });
+                            }
+                        }),
                 ),
         )
         .when_some(
@@ -2930,14 +3088,19 @@ fn schedule_chain_card(
         .border_color(theme.border)
         .rounded(theme.radius)
         .overflow_hidden()
-        .child(schedule_chain_header(cx, state, chain))
+        .child(schedule_chain_header(cx, page, state, chain))
         .children(chain.nodes.iter().enumerate().map(|(ix, node)| {
             schedule_node_row(cx, page, &chain.chain_id, ix, node, ix + 1 == total)
         }))
         .into_any_element()
 }
 
-fn schedule_chain_header(cx: &App, state: &OverviewPage, chain: &OpenScheduleView) -> AnyElement {
+fn schedule_chain_header(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+    chain: &OpenScheduleView,
+) -> AnyElement {
     let theme = cx.theme();
     let done_count = chain.nodes.iter().filter(|node| node.done).count();
     let total_count = chain.nodes.len();
@@ -2999,7 +3162,30 @@ fn schedule_chain_header(cx: &App, state: &OverviewPage, chain: &OpenScheduleVie
             .child(format!("{done_count}/{total_count} 已完成")),
     );
 
-    let actions = h_flex()
+    let actions = schedule_chain_header_actions(page, state, chain, copy_text);
+
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .py(px(7.))
+        .px(px(12.))
+        .bg(head_surface())
+        .border_b_1()
+        .border_color(theme.border)
+        .child(left)
+        .child(actions)
+        .into_any_element()
+}
+
+fn schedule_chain_header_actions(
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+    chain: &OpenScheduleView,
+    copy_text: String,
+) -> AnyElement {
+    h_flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(6.))
@@ -3016,7 +3202,16 @@ fn schedule_chain_header(cx: &App, state: &OverviewPage, chain: &OpenScheduleVie
             .xsmall()
             .outline()
             .label("加入队列")
-            .disabled(state.schedule_inflight),
+            .disabled(state.schedule_inflight)
+            .on_click({
+                let page = page.clone();
+                let chain_id = chain.chain_id.clone();
+                move |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.open_append_schedule_dialog(&chain_id, window, cx);
+                    });
+                }
+            }),
         )
         .child(
             Button::new(SharedString::from(format!(
@@ -3027,20 +3222,7 @@ fn schedule_chain_header(cx: &App, state: &OverviewPage, chain: &OpenScheduleVie
             .outline()
             .label("停止队列")
             .disabled(state.schedule_inflight),
-        );
-
-    h_flex()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(px(8.))
-        .py(px(7.))
-        .px(px(12.))
-        .bg(head_surface())
-        .border_b_1()
-        .border_color(theme.border)
-        .child(left)
-        .child(actions)
+        )
         .into_any_element()
 }
 
@@ -3233,6 +3415,772 @@ fn schedule_node_row(
         )
         .child(body)
         .into_any_element()
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ScheduleSpecDialogMode {
+    Create { has_open_chains: bool },
+    Append { chain_id: String },
+}
+
+#[derive(Clone)]
+struct ScheduleDialogDragPayload {
+    slug: String,
+    title: String,
+    index: usize,
+}
+
+struct ScheduleDialogDragGhost {
+    slug: String,
+    title: String,
+}
+
+impl Render for ScheduleDialogDragGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.ring)
+            .rounded(theme.radius)
+            .shadow_md()
+            .opacity(0.92)
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted_foreground)
+                    .child("⋮⋮"),
+            )
+            .child(
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.slug.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.foreground)
+                    .child(self.title.clone()),
+            )
+    }
+}
+
+struct ScheduleSpecDialogState {
+    mode: ScheduleSpecDialogMode,
+    loading: bool,
+    load_failure: Option<LoadFailure>,
+    candidates: Vec<SchedulableSpecRow>,
+    selected_slugs: Vec<String>,
+    search_input: Entity<InputState>,
+    candidates_scroll: ScrollHandle,
+    selected_scroll: ScrollHandle,
+}
+
+impl ScheduleSpecDialogState {
+    fn new(mode: ScheduleSpecDialogMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索 slug 或标题…"));
+        cx.subscribe(
+            &search_input,
+            |_, _, event: &InputEvent, cx: &mut Context<Self>| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        Self {
+            mode,
+            loading: true,
+            load_failure: None,
+            candidates: Vec::new(),
+            selected_slugs: Vec::new(),
+            search_input,
+            candidates_scroll: ScrollHandle::default(),
+            selected_scroll: ScrollHandle::default(),
+        }
+    }
+
+    fn toggle_candidate(&mut self, slug: &str, checked: bool, cx: &mut Context<Self>) {
+        if checked {
+            if !self.selected_slugs.iter().any(|item| item == slug) {
+                self.selected_slugs.push(slug.to_owned());
+            }
+        } else {
+            self.selected_slugs.retain(|item| item != slug);
+        }
+        cx.notify();
+    }
+
+    fn move_selected_by_offset(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
+        let Ok(target) = isize::try_from(index).map(|idx| idx + delta) else {
+            return;
+        };
+        let Ok(target_idx) = usize::try_from(target) else {
+            return;
+        };
+        if index >= self.selected_slugs.len() || target_idx >= self.selected_slugs.len() {
+            return;
+        }
+        self.selected_slugs.swap(index, target_idx);
+        cx.notify();
+    }
+
+    fn move_selected_by_drop(
+        &mut self,
+        dragged_slug: &str,
+        target_slug: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if dragged_slug == target_slug {
+            return;
+        }
+        let Some(from) = self
+            .selected_slugs
+            .iter()
+            .position(|item| item == dragged_slug)
+        else {
+            return;
+        };
+        let Some(to) = self
+            .selected_slugs
+            .iter()
+            .position(|item| item == target_slug)
+        else {
+            return;
+        };
+        let item = self.selected_slugs.remove(from);
+        self.selected_slugs.insert(to, item);
+        cx.notify();
+    }
+
+    fn remove_selected(&mut self, slug: &str, cx: &mut Context<Self>) {
+        self.selected_slugs.retain(|item| item != slug);
+        cx.notify();
+    }
+
+    fn filtered_candidates(&self, cx: &App) -> Vec<SchedulableSpecRow> {
+        let query = self
+            .search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
+        if query.is_empty() {
+            return self.candidates.clone();
+        }
+        self.candidates
+            .iter()
+            .filter(|row| {
+                row.slug.to_ascii_lowercase().contains(&query)
+                    || row.title.to_ascii_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn candidate_by_slug(&self, slug: &str) -> Option<&SchedulableSpecRow> {
+        self.candidates.iter().find(|row| row.slug == slug)
+    }
+}
+
+fn build_schedule_spec_dialog(
+    dialog: Dialog,
+    state: &Entity<ScheduleSpecDialogState>,
+    page: &WeakEntity<OverviewPage>,
+    open_flag: &Rc<Cell<bool>>,
+    inflight: bool,
+    cx: &mut App,
+) -> Dialog {
+    let snapshot = state.read(cx);
+    let title = match &snapshot.mode {
+        ScheduleSpecDialogMode::Create {
+            has_open_chains: true,
+        } => "新建执行队列".to_owned(),
+        ScheduleSpecDialogMode::Create {
+            has_open_chains: false,
+        } => "创建执行队列".to_owned(),
+        ScheduleSpecDialogMode::Append { chain_id } => {
+            format!("加入执行队列 · #{}", short_id(chain_id))
+        }
+    };
+    let flag = Rc::clone(open_flag);
+    widgets::dialog::shell_dialog(dialog, cx)
+        .w(px(640.))
+        .title(title)
+        .on_close(move |_, _, _| flag.set(false))
+        .child(schedule_spec_dialog_body(state, inflight, cx))
+        .footer(schedule_spec_dialog_footer(
+            state, page, open_flag, inflight, cx,
+        ))
+}
+
+fn schedule_spec_dialog_body(
+    state: &Entity<ScheduleSpecDialogState>,
+    inflight: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let snapshot = state.read(cx);
+    let dialog_id = match &snapshot.mode {
+        ScheduleSpecDialogMode::Create { .. } => "ov-schedule-create-dialog",
+        ScheduleSpecDialogMode::Append { .. } => "ov-schedule-append-dialog",
+    };
+    let root = v_flex().id(dialog_id).test_support().w_full().gap(px(10.));
+
+    if snapshot.loading {
+        return root
+            .child(widgets::loading_skeleton("ov-schedule-dialog-skeleton", 3))
+            .into_any_element();
+    }
+    if let Some(failure) = snapshot.load_failure.as_ref() {
+        return root
+            .child(widgets::failure_bar(
+                cx,
+                "ov-schedule-dialog-failure",
+                failure.code,
+                div().into_any_element(),
+            ))
+            .into_any_element();
+    }
+    if snapshot.candidates.is_empty() {
+        let empty_text = match &snapshot.mode {
+            ScheduleSpecDialogMode::Create { .. } => {
+                "当前项目没有可编入队列的「实现中」或「已批准」规格（或均已在活跃队列中）"
+            }
+            ScheduleSpecDialogMode::Append { .. } => {
+                "没有更多可加入的「实现中」或「已批准」规格（其余可能已在活跃队列中）"
+            }
+        };
+        return root
+            .child(
+                div()
+                    .id("ov-schedule-dialog-empty")
+                    .test_support()
+                    .w_full()
+                    .py(px(28.))
+                    .px(px(16.))
+                    .text_center()
+                    .text_size(px(12.5))
+                    .text_color(theme.muted_foreground)
+                    .child(empty_text),
+            )
+            .into_any_element();
+    }
+
+    root.child(
+        h_flex()
+            .w_full()
+            .items_stretch()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .overflow_hidden()
+            .child(schedule_spec_dialog_left_pane(state, inflight, cx))
+            .child(schedule_spec_dialog_right_pane(state, inflight, cx)),
+    )
+    .into_any_element()
+}
+
+fn schedule_spec_dialog_left_pane(
+    state: &Entity<ScheduleSpecDialogState>,
+    inflight: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let snapshot = state.read(cx);
+    let filtered = snapshot.filtered_candidates(cx);
+    let heading = match &snapshot.mode {
+        ScheduleSpecDialogMode::Create { .. } => format!("可选规格 ({})", filtered.len()),
+        ScheduleSpecDialogMode::Append { .. } => format!("可加入规格 ({})", filtered.len()),
+    };
+    let selected: HashSet<&str> = snapshot.selected_slugs.iter().map(String::as_str).collect();
+    let list_body = if filtered.is_empty() {
+        div()
+            .w_full()
+            .py(px(24.))
+            .text_center()
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .child("无匹配规格")
+            .into_any_element()
+    } else {
+        let rows: Vec<AnyElement> = filtered
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                schedule_spec_dialog_candidate_row(
+                    cx,
+                    state,
+                    row,
+                    selected.contains(row.slug.as_str()),
+                    inflight,
+                    ix + 1 == filtered.len(),
+                )
+            })
+            .collect();
+        div()
+            .w_full()
+            .h(px(300.))
+            .max_h(px(360.))
+            .child(widgets::vertical_scroll_area(
+                &snapshot.candidates_scroll,
+                SharedString::from("ov-schedule-dialog-candidates"),
+                move |el| el.child(v_flex().w_full().children(rows)),
+            ))
+            .into_any_element()
+    };
+
+    v_flex()
+        .w(px(312.))
+        .flex_shrink_0()
+        .p(px(10.))
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(heading),
+        )
+        .child(
+            Input::new(&snapshot.search_input)
+                .id("ov-schedule-dialog-search")
+                .small()
+                .w_full(),
+        )
+        .child(list_body)
+        .into_any_element()
+}
+
+fn schedule_spec_dialog_candidate_row(
+    cx: &App,
+    state: &Entity<ScheduleSpecDialogState>,
+    row: &SchedulableSpecRow,
+    checked: bool,
+    inflight: bool,
+    last: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let status_label = spec_status_label(&row.status);
+    let slug = row.slug.clone();
+    let state_for_check = state.clone();
+    h_flex()
+        .id(SharedString::from(format!(
+            "ov-schedule-dialog-candidate-{}",
+            row.slug
+        )))
+        .test_support()
+        .w_full()
+        .items_start()
+        .gap(px(8.))
+        .py(px(7.))
+        .px(px(6.))
+        .when(!last, |el| el.border_b_1().border_color(theme.border))
+        .child(
+            Checkbox::new(SharedString::from(format!(
+                "ov-schedule-dialog-check-{}",
+                row.slug
+            )))
+            .checked(checked)
+            .disabled(inflight)
+            .on_click(move |checked, _, cx| {
+                let is_checked = *checked;
+                let slug = slug.clone();
+                state_for_check.update(cx, |state, cx| {
+                    state.toggle_candidate(&slug, is_checked, cx);
+                });
+            }),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(row.slug.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(12.))
+                                .text_color(theme.foreground)
+                                .child(row.title.clone()),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(pill(cx, status_label.variant, status_label.label))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}/{} 任务", row.task_done, row.task_total)),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn schedule_spec_dialog_right_pane(
+    state: &Entity<ScheduleSpecDialogState>,
+    inflight: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let snapshot = state.read(cx);
+    let count = snapshot.selected_slugs.len();
+    let (heading, hint) = match &snapshot.mode {
+        ScheduleSpecDialogMode::Create { .. } => (
+            format!("已选顺序 ({count})"),
+            "无需指定 Worktree，任务领取后自动显示归属",
+        ),
+        ScheduleSpecDialogMode::Append { .. } => (
+            format!("待追加顺序 ({count})"),
+            "确认后将按此顺序追加至当前队列末尾",
+        ),
+    };
+    let list_body = if snapshot.selected_slugs.is_empty() {
+        div()
+            .w_full()
+            .py(px(36.))
+            .text_center()
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .child("从左侧勾选规格以编排顺序")
+            .into_any_element()
+    } else {
+        let rows: Vec<AnyElement> = snapshot
+            .selected_slugs
+            .iter()
+            .enumerate()
+            .map(|(ix, slug)| {
+                let title = snapshot
+                    .candidate_by_slug(slug)
+                    .map_or_else(String::new, |row| row.title.clone());
+                schedule_spec_dialog_selected_row(cx, state, ix, count, slug, &title, inflight)
+            })
+            .collect();
+        div()
+            .w_full()
+            .h(px(300.))
+            .max_h(px(360.))
+            .child(widgets::vertical_scroll_area(
+                &snapshot.selected_scroll,
+                SharedString::from("ov-schedule-dialog-selected"),
+                move |el| el.child(v_flex().w_full().children(rows)),
+            ))
+            .into_any_element()
+    };
+
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .border_l_1()
+        .border_color(theme.border)
+        .p(px(10.))
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(heading),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .child(hint),
+        )
+        .child(list_body)
+        .into_any_element()
+}
+
+fn schedule_spec_dialog_selected_row(
+    cx: &App,
+    state: &Entity<ScheduleSpecDialogState>,
+    index: usize,
+    total: usize,
+    slug: &str,
+    title: &str,
+    inflight: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let accent = soft_accent().text;
+    let draggable = !inflight && total > 1;
+    let drag_slug = slug.to_owned();
+    let drag_title = title.to_owned();
+    let drop_target_slug = slug.to_owned();
+    let drop_state = state.clone();
+    let up_state = state.clone();
+    let down_state = state.clone();
+    let remove_state = state.clone();
+    let remove_slug = slug.to_owned();
+
+    let mut row = h_flex()
+        .id(SharedString::from(format!(
+            "ov-schedule-dialog-selected-{slug}"
+        )))
+        .w_full()
+        .items_center()
+        .gap(px(6.))
+        .py(px(6.))
+        .px(px(6.))
+        .when(index + 1 < total, |el| {
+            el.border_b_1().border_color(theme.border)
+        });
+    if draggable {
+        row = bind_selected_row_drag(
+            row,
+            drop_state,
+            drag_slug,
+            drag_title,
+            drop_target_slug,
+            index,
+            accent,
+        );
+    }
+    row.test_support()
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .child("⋮⋮"),
+        )
+        .child(
+            div()
+                .w(px(18.))
+                .flex_shrink_0()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .child(format!("{}.", index + 1)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(slug.to_owned()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(title.to_owned()),
+                ),
+        )
+        .child(schedule_spec_dialog_selected_actions(
+            up_state,
+            down_state,
+            remove_state,
+            index,
+            total,
+            slug,
+            remove_slug,
+            inflight,
+        ))
+        .into_any_element()
+}
+
+fn bind_selected_row_drag(
+    el: gpui_kit::Stateful<gpui_kit::Div>,
+    drop_state: Entity<ScheduleSpecDialogState>,
+    drag_slug: String,
+    drag_title: String,
+    drop_target_slug: String,
+    index: usize,
+    accent: gpui_kit::Hsla,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let over_slug = drag_slug.clone();
+    el.cursor_grab()
+        .on_drag(
+            ScheduleDialogDragPayload {
+                slug: drag_slug,
+                title: drag_title,
+                index,
+            },
+            |payload, _, _, cx| {
+                cx.new(|_| ScheduleDialogDragGhost {
+                    slug: payload.slug.clone(),
+                    title: payload.title.clone(),
+                })
+            },
+        )
+        .drag_over::<ScheduleDialogDragPayload>(move |style, payload, _, _| {
+            if payload.slug == over_slug {
+                return style;
+            }
+            if payload.index < index {
+                style.border_b_2().border_color(accent)
+            } else {
+                style.border_t_2().border_color(accent)
+            }
+        })
+        .on_drop(move |payload: &ScheduleDialogDragPayload, _, cx| {
+            let dragged = payload.slug.clone();
+            let target = drop_target_slug.clone();
+            drop_state.update(cx, |state, cx| {
+                state.move_selected_by_drop(&dragged, &target, cx);
+            });
+        })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "行内上移/下移/移除按钮需绑定各自回调句柄与行序号"
+)]
+fn schedule_spec_dialog_selected_actions(
+    up_state: Entity<ScheduleSpecDialogState>,
+    down_state: Entity<ScheduleSpecDialogState>,
+    remove_state: Entity<ScheduleSpecDialogState>,
+    index: usize,
+    total: usize,
+    slug: &str,
+    remove_slug: String,
+    inflight: bool,
+) -> AnyElement {
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(2.))
+        .child(
+            Button::new(SharedString::from(format!("ov-schedule-dialog-up-{slug}")))
+                .xsmall()
+                .ghost()
+                .icon(IconName::ArrowUp)
+                .disabled(inflight || index == 0)
+                .on_click(move |_, _, cx| {
+                    up_state.update(cx, |state, cx| {
+                        state.move_selected_by_offset(index, -1, cx);
+                    });
+                }),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "ov-schedule-dialog-down-{slug}"
+            )))
+            .xsmall()
+            .ghost()
+            .icon(IconName::ArrowDown)
+            .disabled(inflight || index + 1 >= total)
+            .on_click(move |_, _, cx| {
+                down_state.update(cx, |state, cx| {
+                    state.move_selected_by_offset(index, 1, cx);
+                });
+            }),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "ov-schedule-dialog-remove-{slug}"
+            )))
+            .xsmall()
+            .ghost()
+            .label("移除")
+            .disabled(inflight)
+            .on_click(move |_, _, cx| {
+                let slug = remove_slug.clone();
+                remove_state.update(cx, |state, cx| {
+                    state.remove_selected(&slug, cx);
+                });
+            }),
+        )
+        .into_any_element()
+}
+
+fn schedule_spec_dialog_footer(
+    state: &Entity<ScheduleSpecDialogState>,
+    page: &WeakEntity<OverviewPage>,
+    open_flag: &Rc<Cell<bool>>,
+    inflight: bool,
+    cx: &App,
+) -> DialogFooter {
+    let snapshot = state.read(cx);
+    let (cancel_id, confirm_id, confirm_label) = match &snapshot.mode {
+        ScheduleSpecDialogMode::Create { .. } => (
+            "ov-schedule-create-cancel",
+            "ov-schedule-create-confirm",
+            "创建队列",
+        ),
+        ScheduleSpecDialogMode::Append { .. } => (
+            "ov-schedule-append-cancel",
+            "ov-schedule-append-confirm",
+            "加入队列",
+        ),
+    };
+    let can_confirm = !inflight
+        && !snapshot.loading
+        && snapshot.load_failure.is_none()
+        && !snapshot.selected_slugs.is_empty();
+    let state_for_ok = state.clone();
+    let page_for_ok = page.clone();
+    let cancel_flag = Rc::clone(open_flag);
+    let confirm_flag = Rc::clone(open_flag);
+
+    DialogFooter::new()
+        .gap_2()
+        .child(
+            Button::new(cancel_id)
+                .small()
+                .label("取消")
+                .disabled(inflight)
+                .on_click(move |_, window, cx| {
+                    cancel_flag.set(false);
+                    window.close_dialog(cx);
+                }),
+        )
+        .child(
+            Button::new(confirm_id)
+                .primary()
+                .small()
+                .label(confirm_label)
+                .disabled(!can_confirm)
+                .on_click(move |_, window, cx| {
+                    let (mode, slugs) = {
+                        let snapshot = state_for_ok.read(cx);
+                        (snapshot.mode.clone(), snapshot.selected_slugs.clone())
+                    };
+                    if slugs.is_empty() {
+                        return;
+                    }
+                    let _ = page_for_ok.update(cx, |page, cx| {
+                        page.submit_schedule_spec_dialog(mode, slugs, window, cx);
+                    });
+                    confirm_flag.set(false);
+                    window.close_dialog(cx);
+                }),
+        )
 }
 
 /// 规格进度卡：卡头「规格进度」(筛选时 · 里程碑名) + 「N 份」；
@@ -4192,6 +5140,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             commit_open_request: None,
             commit_host: CommitDialogHost::default(),
             create_wt_dialog_open: Rc::new(Cell::new(false)),
+            schedule_spec_dialog_open: Rc::new(Cell::new(false)),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -4214,10 +5163,11 @@ mod tests {
 
     use super::{
         ActiveTab, BlockLoaded, CommitDialogHost, DecisionActionKey, DecisionInflight,
-        DecisionWriteJob, DecisionWriteOutcome, LoadFailure, OverviewBlock, OverviewEvent,
-        OverviewPage, PagerState, ProjectScheduleView, ScrollHandle, SharedDecisionWrite,
-        SharedReader, SpecCard, WriteFailure, action_inflight_key, action_plan, block_index,
-        event_nav_target, failure_toast, is_completed, new_detail_cache, px, union_width,
+        DecisionWriteJob, DecisionWriteOutcome, LoadFailure, OpenScheduleView, OverviewBlock,
+        OverviewEvent, OverviewPage, PagerState, ProjectScheduleView, SchedulableSpecRow,
+        ScheduleWrite, ScrollHandle, SharedDecisionWrite, SharedReader, SharedScheduleWrite,
+        SpecCard, WriteFailure, action_inflight_key, action_plan, block_index, event_nav_target,
+        failure_toast, is_completed, new_detail_cache, px, union_width,
     };
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
@@ -4611,6 +5561,7 @@ mod tests {
             commit_open_request: None,
             commit_host: CommitDialogHost::default(),
             create_wt_dialog_open: Rc::new(Cell::new(false)),
+            schedule_spec_dialog_open: Rc::new(Cell::new(false)),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -5126,7 +6077,7 @@ mod tests {
     fn sample_parallel_schedule_view() -> ProjectScheduleView {
         ProjectScheduleView {
             open: vec![
-                forge_dispatch::studio_read::OpenScheduleView {
+                OpenScheduleView {
                     chain_id: "chain-alpha-111111".to_owned(),
                     created_at: "2026-12-30T01:00:00Z".to_owned(),
                     head: Some("spec-b".to_owned()),
@@ -5162,7 +6113,7 @@ mod tests {
                         ),
                     ],
                 },
-                forge_dispatch::studio_read::OpenScheduleView {
+                OpenScheduleView {
                     chain_id: "chain-beta-222222".to_owned(),
                     created_at: "2026-12-30T01:10:00Z".to_owned(),
                     head: Some("spec-d".to_owned()),
@@ -5178,7 +6129,7 @@ mod tests {
                         true,
                     )],
                 },
-                forge_dispatch::studio_read::OpenScheduleView {
+                OpenScheduleView {
                     chain_id: "chain-gamma-333333".to_owned(),
                     created_at: "2026-12-30T01:20:00Z".to_owned(),
                     head: Some("spec-e".to_owned()),
@@ -5635,5 +6586,830 @@ mod tests {
                 .expect("已展开状态下切换至生效态仍应展示历史列表");
         })
         .expect("生效态挂接历史折叠区断言失败");
+    }
+
+    struct FakeScheduleDialogReadSource {
+        schedule: Arc<Mutex<Result<ProjectScheduleView, LoadFailure>>>,
+        schedulable: Arc<Mutex<Result<Vec<SchedulableSpecRow>, LoadFailure>>>,
+    }
+
+    impl crate::pages::project::overview_data::OverviewReadSource for FakeScheduleDialogReadSource {
+        fn kpi(
+            &self,
+            _: &str,
+        ) -> Result<crate::pages::project::overview_data::KpiCounts, LoadFailure> {
+            Ok(crate::pages::project::overview_data::KpiCounts {
+                pending_decisions: 0,
+                awaiting_acceptance_specs: 0,
+                active_specs: 0,
+                ac_met: 0,
+                ac_total: 0,
+                open_bugs: 0,
+                running_workers: 0,
+                max_slots: 0,
+            })
+        }
+
+        fn workers(
+            &self,
+            _: &str,
+        ) -> Result<Vec<forge_dispatch::studio_read::WorkerCard>, LoadFailure> {
+            Ok(Vec::new())
+        }
+
+        fn attempt_page(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<forge_dispatch::studio_read::AttemptPage, LoadFailure> {
+            Ok(forge_dispatch::studio_read::AttemptPage {
+                rows: Vec::new(),
+                total: 0,
+            })
+        }
+
+        fn spec_page(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: u64,
+        ) -> Result<forge_dispatch::studio_read::SpecCardPage, LoadFailure> {
+            Ok(forge_dispatch::studio_read::SpecCardPage {
+                rows: Vec::new(),
+                total: 0,
+            })
+        }
+
+        fn worker_detail(
+            &self,
+            _: &str,
+        ) -> Result<crate::pages::project::overview_data::WorkerDetailView, LoadFailure> {
+            Err(LoadFailure {
+                code: "ERR_NOT_FOUND",
+                detail: "unused".to_owned(),
+            })
+        }
+
+        fn schedule(&self, _: &str) -> Result<ProjectScheduleView, LoadFailure> {
+            self.schedule.lock().expect("schedule 锁").clone()
+        }
+
+        fn schedulable_specs(&self, _: &str) -> Result<Vec<SchedulableSpecRow>, LoadFailure> {
+            self.schedulable.lock().expect("schedulable 锁").clone()
+        }
+    }
+
+    struct FakeScheduleWrite {
+        calls: Arc<Mutex<Vec<String>>>,
+        fail: Option<WriteFailure>,
+        schedule: Arc<Mutex<Result<ProjectScheduleView, LoadFailure>>>,
+    }
+
+    impl ScheduleWrite for FakeScheduleWrite {
+        fn create_chain(&self, project_key: &str, slugs: &[String]) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("create:{project_key}:{}", slugs.join(",")));
+            if let Some(err) = &self.fail {
+                return Err(err.clone());
+            }
+            let mut guard = self.schedule.lock().expect("schedule 锁");
+            if let Ok(view) = guard.as_mut() {
+                let nodes = slugs
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, slug)| {
+                        sample_schedule_node(slug, slug, Some("in_progress"), 0, 2, false, ix == 0)
+                    })
+                    .collect();
+                view.open.push(OpenScheduleView {
+                    chain_id: "created-chain-1".to_owned(),
+                    created_at: "2026-12-30T00:00:00Z".to_owned(),
+                    head: slugs.first().cloned(),
+                    worktree: None,
+                    worktree_conflict: false,
+                    nodes,
+                });
+            }
+            Ok(())
+        }
+
+        fn update_chain(
+            &self,
+            project_key: &str,
+            chain_id: &str,
+            append: &[String],
+            remove: &[String],
+        ) -> Result<(), WriteFailure> {
+            self.calls.lock().expect("calls 锁").push(format!(
+                "update:{project_key}:{chain_id}:+{}:-{}",
+                append.join(","),
+                remove.join(",")
+            ));
+            if let Some(err) = &self.fail {
+                return Err(err.clone());
+            }
+            let mut guard = self.schedule.lock().expect("schedule 锁");
+            if let Ok(view) = guard.as_mut()
+                && let Some(chain) = view.open.iter_mut().find(|c| c.chain_id == chain_id)
+            {
+                for slug in append {
+                    chain.nodes.push(sample_schedule_node(
+                        slug,
+                        slug,
+                        Some("approved"),
+                        0,
+                        1,
+                        false,
+                        false,
+                    ));
+                }
+            }
+            Ok(())
+        }
+
+        fn reorder_chain(
+            &self,
+            _project_key: &str,
+            _chain_id: &str,
+            _slugs: &[String],
+        ) -> Result<(), WriteFailure> {
+            Ok(())
+        }
+
+        fn stop_chain(
+            &self,
+            _project_key: &str,
+            _chain_id: &str,
+            _reason: &str,
+        ) -> Result<(), WriteFailure> {
+            Ok(())
+        }
+    }
+
+    fn sample_schedulable_row(
+        slug: &str,
+        title: &str,
+        status: &str,
+        task_done: u64,
+        task_total: u64,
+    ) -> SchedulableSpecRow {
+        SchedulableSpecRow {
+            slug: slug.to_owned(),
+            title: title.to_owned(),
+            status: status.to_owned(),
+            task_done,
+            task_total,
+        }
+    }
+
+    struct ScheduleDialogTestHarness {
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        page: gpui_kit::Entity<OverviewPage>,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn setup_schedule_dialog_test_window(
+        cx: &mut gpui_kit::TestAppContext,
+        initial: ProjectScheduleView,
+        candidates: Vec<SchedulableSpecRow>,
+        fail: Option<WriteFailure>,
+    ) -> ScheduleDialogTestHarness {
+        let schedule_slot = Arc::new(Mutex::new(Ok(initial)));
+        let schedulable_slot = Arc::new(Mutex::new(Ok(candidates)));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let read_source = Arc::new(FakeScheduleDialogReadSource {
+            schedule: Arc::clone(&schedule_slot),
+            schedulable: schedulable_slot,
+        });
+        let writer: SharedScheduleWrite = Arc::new(FakeScheduleWrite {
+            calls: Arc::clone(&calls),
+            fail,
+            schedule: schedule_slot,
+        });
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = test_overview_page_with_read_source(read_source, cx);
+                page.schedule_write = Some(writer);
+                page.reload_schedule(cx);
+                page
+            });
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let page = entity.expect("页面实体应在开窗时构造");
+        cx.run_until_parked();
+        ScheduleDialogTestHarness {
+            window,
+            page,
+            calls,
+        }
+    }
+
+    fn assert_create_dialog_candidates(window: &mut gpui_kit::Window) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let _ = window
+            .try_find(ElementId::from("ov-schedule-create-dialog"))
+            .expect("创建队列对话框应在场");
+        let _ = window
+            .try_find(ElementId::from(
+                "ov-schedule-dialog-candidate-spec-progress",
+            ))
+            .expect("in_progress 候选应在场");
+        let _ = window
+            .try_find(ElementId::from(
+                "ov-schedule-dialog-candidate-spec-approved",
+            ))
+            .expect("approved 候选应在场");
+        let _ = window
+            .try_find(ElementId::from(
+                "ov-schedule-dialog-candidate-done-in-other",
+            ))
+            .expect("其他活跃队列已完成项应允许编入新队列");
+        assert!(
+            window
+                .try_find(ElementId::from(
+                    "ov-schedule-dialog-candidate-active-in-other"
+                ))
+                .is_none(),
+            "其他活跃队列未完成项应被剔除"
+        );
+        assert!(
+            window
+                .try_find(ElementId::from(
+                    "ov-schedule-dialog-candidate-spec-completed"
+                ))
+                .is_none(),
+            "已完成规格应被剔除"
+        );
+        let progress_y = window
+            .try_find(ElementId::from(
+                "ov-schedule-dialog-candidate-spec-progress",
+            ))
+            .expect("spec-progress bounds")
+            .bounds()
+            .origin
+            .y;
+        let approved_y = window
+            .try_find(ElementId::from(
+                "ov-schedule-dialog-candidate-spec-approved",
+            ))
+            .expect("spec-approved bounds")
+            .bounds()
+            .origin
+            .y;
+        assert!(progress_y < approved_y, "in_progress 应排在 approved 之前");
+    }
+
+    fn sample_schedule_chain(
+        chain_id: &str,
+        head: Option<&str>,
+        nodes: Vec<forge_dispatch::studio_read::ScheduleNodeView>,
+    ) -> OpenScheduleView {
+        OpenScheduleView {
+            chain_id: chain_id.to_owned(),
+            created_at: "2026-12-30T00:00:00Z".to_owned(),
+            head: head.map(str::to_owned),
+            worktree: None,
+            worktree_conflict: false,
+            nodes,
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "端到端交互测试流程完整校验")]
+    #[gpui_kit::test]
+    fn create_schedule_dialog_filters_sorts_reorders_and_creates_chain(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let initial = ProjectScheduleView {
+            open: vec![sample_schedule_chain(
+                "existing-chain-1",
+                Some("active-in-other"),
+                vec![
+                    sample_schedule_node(
+                        "done-in-other",
+                        "其他链已完成",
+                        Some("in_progress"),
+                        2,
+                        2,
+                        true,
+                        false,
+                    ),
+                    sample_schedule_node(
+                        "active-in-other",
+                        "其他链未完成",
+                        Some("in_progress"),
+                        1,
+                        3,
+                        false,
+                        true,
+                    ),
+                ],
+            )],
+            history: Vec::new(),
+        };
+        let candidates = vec![
+            sample_schedulable_row("spec-approved", "已批准规格", "approved", 0, 2),
+            sample_schedulable_row("active-in-other", "其他链未完成", "in_progress", 1, 3),
+            sample_schedulable_row("done-in-other", "其他链已完成", "in_progress", 2, 2),
+            sample_schedulable_row("spec-progress", "实现中规格", "in_progress", 1, 4),
+            sample_schedulable_row("spec-completed", "已完成规格", "completed", 3, 3),
+        ];
+        let ScheduleDialogTestHarness {
+            window,
+            page,
+            calls,
+        } = setup_schedule_dialog_test_window(cx, initial, candidates, None);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-create"), cx);
+            window.render_frame(cx);
+        })
+        .expect("点击新建队列按钮");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_create_dialog_candidates(window);
+
+            window.click(ElementId::from("ov-schedule-create-confirm"), cx);
+            window.render_frame(cx);
+            assert!(
+                calls.lock().expect("calls 锁").is_empty(),
+                "未选时应禁用确认"
+            );
+
+            window.click(
+                ElementId::from("ov-schedule-dialog-check-spec-approved"),
+                cx,
+            );
+            window.click(
+                ElementId::from("ov-schedule-dialog-check-spec-progress"),
+                cx,
+            );
+            window.render_frame(cx);
+
+            window.click(ElementId::from("ov-schedule-dialog-up-spec-progress"), cx);
+            window.render_frame(cx);
+
+            let first_y = window
+                .try_find(ElementId::from("ov-schedule-dialog-selected-spec-progress"))
+                .expect("selected progress bounds")
+                .bounds()
+                .origin
+                .y;
+            let second_y = window
+                .try_find(ElementId::from("ov-schedule-dialog-selected-spec-approved"))
+                .expect("selected approved bounds")
+                .bounds()
+                .origin
+                .y;
+            assert!(first_y < second_y, "上移后 spec-progress 应位于首位");
+
+            window.click(ElementId::from("ov-schedule-create-confirm"), cx);
+            window.render_frame(cx);
+        })
+        .expect("创建队列勾选排序并提交");
+        cx.run_until_parked();
+
+        assert_eq!(
+            *calls.lock().expect("calls 锁"),
+            vec!["create:proj:spec-progress,spec-approved".to_owned()]
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(page.read_with(cx, |p, _| p.schedule().open.len()), 2);
+            let _ = window
+                .try_find(ElementId::from(SharedString::from(
+                    "ov-schedule-chain-created-chain-1",
+                )))
+                .expect("提交后应刷新并渲染新创建的队列子卡");
+
+            window.click(ElementId::from("ov-schedule-create"), cx);
+            window.render_frame(cx);
+        })
+        .expect("刷新并再次开窗验证草稿清空");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ElementId::from("ov-schedule-dialog-selected-spec-progress"))
+                    .is_none(),
+                "再次打开创建弹窗时已选草稿态应已清空"
+            );
+            window.click(ElementId::from("ov-schedule-create-cancel"), cx);
+        })
+        .expect("关闭创建弹窗");
+    }
+
+    fn assert_append_dialog_candidates(window: &mut gpui_kit::Window) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let _ = window
+            .try_find(ElementId::from("ov-schedule-append-dialog"))
+            .expect("加入队列对话框应在场");
+        assert!(
+            window
+                .try_find(ElementId::from("ov-schedule-dialog-candidate-done-c1"))
+                .is_none(),
+            "目标队列已有已完成项也应排除"
+        );
+        assert!(
+            window
+                .try_find(ElementId::from("ov-schedule-dialog-candidate-pending-c1"))
+                .is_none(),
+            "目标队列已有未完成项应排除"
+        );
+        assert!(
+            window
+                .try_find(ElementId::from("ov-schedule-dialog-candidate-pending-c2"))
+                .is_none(),
+            "其他活跃队列未完成项应排除"
+        );
+        let _ = window
+            .try_find(ElementId::from("ov-schedule-dialog-candidate-done-c2"))
+            .expect("其他活跃队列已完成项应可选");
+        let _ = window
+            .try_find(ElementId::from(
+                "ov-schedule-dialog-candidate-free-approved",
+            ))
+            .expect("空闲已批准规格应可选");
+    }
+
+    #[expect(clippy::too_many_lines, reason = "端到端交互测试流程完整校验")]
+    #[gpui_kit::test]
+    fn append_schedule_dialog_excludes_target_and_other_pending_and_appends(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let initial = ProjectScheduleView {
+            open: vec![
+                sample_schedule_chain(
+                    "c1",
+                    Some("pending-c1"),
+                    vec![
+                        sample_schedule_node(
+                            "done-c1",
+                            "目标已完成",
+                            Some("in_progress"),
+                            1,
+                            1,
+                            true,
+                            false,
+                        ),
+                        sample_schedule_node(
+                            "pending-c1",
+                            "目标未完成",
+                            Some("in_progress"),
+                            0,
+                            2,
+                            false,
+                            true,
+                        ),
+                    ],
+                ),
+                sample_schedule_chain(
+                    "c2",
+                    Some("pending-c2"),
+                    vec![
+                        sample_schedule_node(
+                            "done-c2",
+                            "他链已完成",
+                            Some("in_progress"),
+                            1,
+                            1,
+                            true,
+                            false,
+                        ),
+                        sample_schedule_node(
+                            "pending-c2",
+                            "他链未完成",
+                            Some("in_progress"),
+                            0,
+                            2,
+                            false,
+                            true,
+                        ),
+                    ],
+                ),
+            ],
+            history: Vec::new(),
+        };
+        let candidates = vec![
+            sample_schedulable_row("done-c1", "目标已完成", "in_progress", 1, 1),
+            sample_schedulable_row("pending-c1", "目标未完成", "in_progress", 0, 2),
+            sample_schedulable_row("done-c2", "他链已完成", "in_progress", 1, 1),
+            sample_schedulable_row("pending-c2", "他链未完成", "in_progress", 0, 2),
+            sample_schedulable_row("free-approved", "空闲已批准", "approved", 0, 2),
+        ];
+        let ScheduleDialogTestHarness {
+            window,
+            page,
+            calls,
+        } = setup_schedule_dialog_test_window(cx, initial, candidates, None);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                ElementId::from(SharedString::from("ov-schedule-append-c1")),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .expect("点击加入队列按钮");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_append_dialog_candidates(window);
+
+            window.click(ElementId::from("ov-schedule-dialog-check-done-c2"), cx);
+            window.click(
+                ElementId::from("ov-schedule-dialog-check-free-approved"),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-dialog-down-done-c2"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-append-confirm"), cx);
+            window.render_frame(cx);
+        })
+        .expect("加入队列勾选调序并提交");
+        cx.run_until_parked();
+
+        assert_eq!(
+            *calls.lock().expect("calls 锁"),
+            vec!["update:proj:c1:+free-approved,done-c2:-".to_owned()]
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let c1_len = page.read_with(cx, |p, _| p.schedule().open[0].nodes.len());
+            assert_eq!(c1_len, 4, "提交后目标队列应刷新并追加 2 项");
+        })
+        .expect("加入队列后刷新断言");
+    }
+
+    #[gpui_kit::test]
+    fn schedule_spec_dialog_shows_empty_state_and_distinguishes_read_failure(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let schedule_slot = Arc::new(Mutex::new(Ok(ProjectScheduleView::default())));
+        let schedulable_slot = Arc::new(Mutex::new(Err(LoadFailure {
+            code: "ERR_STUDIO_READ_INTERNAL",
+            detail: "db error".to_owned(),
+        })));
+        let read_source = Arc::new(FakeScheduleDialogReadSource {
+            schedule: Arc::clone(&schedule_slot),
+            schedulable: Arc::clone(&schedulable_slot),
+        });
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = test_overview_page_with_read_source(read_source, cx);
+                page.reload_schedule(cx);
+                page
+            });
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-create"), cx);
+            window.render_frame(cx);
+        })
+        .expect("打开创建队列弹窗");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-dialog-failure"))
+                .expect("读失败应展示错误条");
+            assert!(
+                window
+                    .try_find(ElementId::from("ov-schedule-dialog-empty"))
+                    .is_none(),
+                "读失败不应落空态"
+            );
+            window.click(ElementId::from("ov-schedule-create-cancel"), cx);
+            window.render_frame(cx);
+        })
+        .expect("读失败态断言");
+
+        *schedulable_slot.lock().expect("schedulable 锁") = Ok(Vec::new());
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-create"), cx);
+            window.render_frame(cx);
+        })
+        .expect("再次打开创建队列弹窗");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("ov-schedule-dialog-empty"))
+                .expect("无候选规格应展示空态提示");
+        })
+        .expect("空态断言");
+    }
+
+    #[gpui_kit::test]
+    fn schedule_spec_dialog_write_failure_keeps_schedule_unchanged(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let schedule_slot = Arc::new(Mutex::new(Ok(ProjectScheduleView::default())));
+        let schedulable_slot = Arc::new(Mutex::new(Ok(vec![sample_schedulable_row(
+            "spec-a",
+            "规格 A",
+            "in_progress",
+            1,
+            2,
+        )])));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let read_source = Arc::new(FakeScheduleDialogReadSource {
+            schedule: Arc::clone(&schedule_slot),
+            schedulable: Arc::clone(&schedulable_slot),
+        });
+        let writer: SharedScheduleWrite = Arc::new(FakeScheduleWrite {
+            calls: Arc::clone(&calls),
+            fail: Some(WriteFailure {
+                code: "ERR_SCHEDULE_SLUG_CONFLICT".to_owned(),
+                detail: "conflict".to_owned(),
+            }),
+            schedule: Arc::clone(&schedule_slot),
+        });
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = test_overview_page_with_read_source(read_source, cx);
+                page.schedule_write = Some(writer);
+                page.reload_schedule(cx);
+                page
+            });
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let page = entity.expect("页面实体应在开窗时构造");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-create"), cx);
+            window.render_frame(cx);
+        })
+        .expect("打开创建弹窗");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-dialog-check-spec-a"), cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("ov-schedule-create-confirm"), cx);
+            window.render_frame(cx);
+        })
+        .expect("触发写入失败");
+        cx.run_until_parked();
+
+        assert_eq!(
+            *calls.lock().expect("calls 锁"),
+            vec!["create:proj:spec-a".to_owned()]
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                !page.read_with(cx, |p, _| p.schedule_inflight),
+                "写失败后应释放防重入锁"
+            );
+            assert!(
+                page.read_with(cx, |p, _| p.schedule().open.is_empty()),
+                "写失败应保持原队列不变"
+            );
+        })
+        .expect("写失败态断言");
+    }
+
+    #[gpui_kit::test]
+    fn schedule_spec_dialog_search_remove_and_drop_reorder_work(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::ElementId;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        let ScheduleDialogTestHarness { window, page, .. } = setup_schedule_dialog_test_window(
+            cx,
+            ProjectScheduleView::default(),
+            vec![
+                sample_schedulable_row("spec-alpha", "Alpha Spec", "in_progress", 1, 2),
+                sample_schedulable_row("spec-beta", "Beta Spec", "approved", 0, 1),
+                sample_schedulable_row("spec-gamma", "Gamma Spec", "approved", 0, 3),
+            ],
+            None,
+        );
+
+        let dialog_state = cx
+            .update_window(window.into(), |_, window, cx| {
+                let state = cx.new(|cx| {
+                    let mut s = super::ScheduleSpecDialogState::new(
+                        super::ScheduleSpecDialogMode::Create {
+                            has_open_chains: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    s.loading = false;
+                    s.candidates = vec![
+                        sample_schedulable_row("spec-alpha", "Alpha Spec", "in_progress", 1, 2),
+                        sample_schedulable_row("spec-beta", "Beta Spec", "approved", 0, 1),
+                        sample_schedulable_row("spec-gamma", "Gamma Spec", "approved", 0, 3),
+                    ];
+                    s
+                });
+                state.update(cx, |s, cx| {
+                    s.search_input
+                        .update(cx, |input, cx| input.set_value("beta", window, cx));
+                    assert_eq!(s.filtered_candidates(cx).len(), 1);
+                    assert_eq!(s.filtered_candidates(cx)[0].slug, "spec-beta");
+
+                    s.search_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    s.toggle_candidate("spec-alpha", true, cx);
+                    s.toggle_candidate("spec-beta", true, cx);
+                    s.toggle_candidate("spec-gamma", true, cx);
+                    s.move_selected_by_drop("spec-gamma", "spec-alpha", cx);
+                    assert_eq!(
+                        s.selected_slugs,
+                        vec![
+                            "spec-gamma".to_owned(),
+                            "spec-alpha".to_owned(),
+                            "spec-beta".to_owned()
+                        ]
+                    );
+                    s.remove_selected("spec-beta", cx);
+                    assert_eq!(
+                        s.selected_slugs,
+                        vec!["spec-gamma".to_owned(), "spec-alpha".to_owned()]
+                    );
+                });
+                let flag = Rc::new(Cell::new(true));
+                let page_weak = page.downgrade();
+                let state_for_dialog = state.clone();
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    super::build_schedule_spec_dialog(
+                        dialog,
+                        &state_for_dialog,
+                        &page_weak,
+                        &flag,
+                        false,
+                        cx,
+                    )
+                });
+                window.render_frame(cx);
+                let _ = window
+                    .try_find(ElementId::from("ov-schedule-dialog-remove-spec-gamma"))
+                    .expect("移除按钮应在场");
+                window.click(ElementId::from("ov-schedule-dialog-remove-spec-gamma"), cx);
+                window.render_frame(cx);
+                state
+            })
+            .expect("搜索、拖拽与移除断言");
+
+        assert_eq!(
+            dialog_state.read_with(cx, |s, _| s.selected_slugs.clone()),
+            vec!["spec-alpha".to_owned()]
+        );
     }
 }
