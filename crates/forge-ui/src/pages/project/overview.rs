@@ -25,6 +25,7 @@ use gpui_kit::component::searchable_list::{
 };
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -49,6 +50,9 @@ use crate::common::dialogs::{
     TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data,
     doc_failure_parts, doc_path_of, doc_sequence_dialog, transition_dialog,
 };
+use crate::common::labels::{
+    UNKNOWN_STATUS, schedule_node_state_label, short_id, spec_status_label,
+};
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
 use crate::common::widgets::{self as widgets};
@@ -59,7 +63,8 @@ use crate::common::wire::{TREE_RAIL_WIDTH, TreeRailState};
 use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KernelOverview, KpiCounts, LoadFailure,
-    OverviewReadSource, TimelineRow, WorkerDetailView,
+    OpenScheduleView, OverviewReadSource, ProjectScheduleView, ScheduleNodeView, ScheduleWrite,
+    SharedScheduleWrite, TimelineRow, WorkerDetailView,
 };
 use crate::studio_read::{doc_size_label, doc_updated_label, read_doc_file};
 
@@ -69,7 +74,7 @@ use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
     stderr_diag_sink,
 };
-use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
+use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color, head_surface, soft_amber};
 use gpui_kit::base::TestTextExt as _;
 
 /// 窄屏断点：主区宽低于该值收右栏、左树与 KPI 布局。
@@ -200,8 +205,8 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
 #[must_use]
 fn phase_label(phase: &str) -> &str {
     match phase {
-        "acceptance" => crate::common::labels::spec_status_label("awaiting_acceptance").label,
-        "approval" => crate::common::labels::spec_status_label("awaiting_approval").label,
+        "acceptance" => spec_status_label("awaiting_acceptance").label,
+        "approval" => spec_status_label("awaiting_approval").label,
         "blocked" => "受阻 · 待处置",
         "branch_check" => "回滚失败 · 待处置",
         "dispatch" => "输入未送达",
@@ -597,6 +602,7 @@ impl DecisionWriteJob {
 #[derive(Debug, Default, Clone, Copy)]
 struct BlockLoaded {
     decisions: bool,
+    schedule: bool,
     workers: bool,
     attempts: bool,
     timeline: bool,
@@ -605,6 +611,10 @@ struct BlockLoaded {
     bugs: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "概览页各区块展开态与防重入标志各自独立"
+)]
 pub struct OverviewPage {
     _escape_filter: crate::shell::EscapeExitGuard,
     /// 壳层左树实体（seed 接线）：只渲染与收窄，不自建不装配模型。
@@ -623,6 +633,13 @@ pub struct OverviewPage {
     decision_write: Option<SharedDecisionWrite>,
     /// 进行中裁决动作槽集（多槽并发）：非空时对应行动作禁用、主动作加转圈。
     decision_inflight: DecisionInflight,
+    #[expect(dead_code, reason = "3.3/3.4 写入交互复用")]
+    schedule_write: Option<SharedScheduleWrite>,
+    schedule: ProjectScheduleView,
+    schedule_failure: Option<LoadFailure>,
+    #[expect(dead_code, reason = "3.4 历史折叠交互复用")]
+    schedule_history_expanded: bool,
+    schedule_inflight: bool,
     /// KPI 读面缓存；None 渲染 Skeleton。
     kpi: Option<KpiCounts>,
     /// 各读面区块失败槽：Some 渲染「读取失败，请重试」兜底态，与空态互斥。
@@ -741,6 +758,11 @@ impl OverviewPage {
     #[must_use]
     pub fn decisions(&self) -> &[DecisionItem] {
         &self.decisions
+    }
+
+    #[must_use]
+    pub fn schedule(&self) -> &ProjectScheduleView {
+        &self.schedule
     }
 
     #[must_use]
@@ -975,6 +997,29 @@ impl OverviewPage {
                 }
                 page.loaded.audit = true;
                 page.audit_pager.total = page.audit_total;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn reload_schedule(&mut self, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let source = Arc::clone(&self.read_source);
+        let project_key = self.project_key.clone();
+        let task = cx.background_spawn(async move { source.schedule(&project_key) });
+        cx.spawn(async move |_, cx| {
+            let loaded = task.await;
+            page.update(cx, |page, cx| {
+                if let Some(loaded) =
+                    overview_data::settle_result(&mut page.schedule_failure, loaded)
+                {
+                    page.schedule = loaded;
+                } else {
+                    page.schedule = ProjectScheduleView::default();
+                }
+                page.loaded.schedule = true;
                 cx.notify();
             })
             .ok();
@@ -2053,6 +2098,7 @@ fn bug_source_loaded(
 enum FailureFace {
     Kpi,
     Decisions,
+    Schedule,
     Specs,
     Bugs,
 }
@@ -2062,6 +2108,7 @@ impl FailureFace {
         match self {
             Self::Kpi => "kpi",
             Self::Decisions => "decisions",
+            Self::Schedule => "schedule",
             Self::Specs => "specs",
             Self::Bugs => "bugs",
         }
@@ -2071,6 +2118,7 @@ impl FailureFace {
         let slot = match self {
             Self::Kpi => &mut page.kpi_failure,
             Self::Decisions => &mut page.decisions_failure,
+            Self::Schedule => &mut page.schedule_failure,
             Self::Specs => &mut page.specs_failure,
             Self::Bugs => &mut page.bugs_failure,
         };
@@ -2081,6 +2129,7 @@ impl FailureFace {
         match self {
             Self::Kpi => page.reload_overview(cx),
             Self::Decisions => page.reload_decisions(cx),
+            Self::Schedule => page.reload_schedule(cx),
             Self::Specs => page.reload_specs(cx),
             Self::Bugs => page.reload_bugs(cx),
         }
@@ -2546,6 +2595,450 @@ fn meta_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
         .text_color(cx.theme().muted_foreground)
         .test_text(text.clone())
         .child(text)
+        .into_any_element()
+}
+
+fn schedule_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
+    if let Some(failure) = state.schedule_failure.as_ref() {
+        return card(
+            cx,
+            "ov-schedule-card",
+            card_title("执行队列"),
+            false,
+            [failure_row(cx, FailureFace::Schedule, failure, page)],
+        );
+    }
+    if !state.loaded.schedule {
+        return card(
+            cx,
+            "ov-schedule-card",
+            card_title("执行队列"),
+            false,
+            [widgets::loading_skeleton("ov-schedule-skeleton", 2)],
+        );
+    }
+    if state.schedule.open.is_empty() {
+        return schedule_empty_card(cx, state.schedule_inflight);
+    }
+
+    let head = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.))
+                .child(card_title("执行队列"))
+                .child(
+                    div()
+                        .id("ov-schedule-count")
+                        .test_support()
+                        .text_size(px(11.5))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{} 条活跃", state.schedule.open.len())),
+                ),
+        )
+        .child(
+            Button::new("ov-schedule-create")
+                .xsmall()
+                .outline()
+                .label("新建队列")
+                .disabled(state.schedule_inflight),
+        )
+        .into_any_element();
+
+    let chains = v_flex()
+        .w_full()
+        .p(px(10.))
+        .gap(px(10.))
+        .children(
+            state
+                .schedule
+                .open
+                .iter()
+                .map(|chain| schedule_chain_card(cx, page, state, chain)),
+        )
+        .into_any_element();
+
+    card(cx, "ov-schedule-card", head, false, [chains])
+}
+
+fn schedule_empty_card(cx: &App, inflight: bool) -> AnyElement {
+    let theme = cx.theme();
+    v_flex()
+        .id("ov-schedule-card")
+        .test_support()
+        .w_full()
+        .flex_shrink_0()
+        .bg(theme.popover)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius_lg)
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .id("ov-schedule-empty")
+                .test_support()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .py(px(9.))
+                .px(px(14.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(card_title("执行队列"))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.muted_foreground)
+                                .child("·"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.muted_foreground)
+                                .test_text("未设置执行队列")
+                                .child("未设置执行队列"),
+                        ),
+                )
+                .child(
+                    Button::new("ov-schedule-create")
+                        .xsmall()
+                        .outline()
+                        .label("创建队列")
+                        .disabled(inflight),
+                ),
+        )
+        .into_any_element()
+}
+
+fn schedule_chain_card(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+    chain: &OpenScheduleView,
+) -> AnyElement {
+    let theme = cx.theme();
+    let total = chain.nodes.len();
+    v_flex()
+        .id(SharedString::from(format!(
+            "ov-schedule-chain-{}",
+            chain.chain_id
+        )))
+        .test_support()
+        .w_full()
+        .bg(theme.popover)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .overflow_hidden()
+        .child(schedule_chain_header(cx, state, chain))
+        .children(chain.nodes.iter().enumerate().map(|(ix, node)| {
+            schedule_node_row(cx, page, &chain.chain_id, ix, node, ix + 1 == total)
+        }))
+        .into_any_element()
+}
+
+fn schedule_chain_header(cx: &App, state: &OverviewPage, chain: &OpenScheduleView) -> AnyElement {
+    let theme = cx.theme();
+    let done_count = chain.nodes.iter().filter(|node| node.done).count();
+    let total_count = chain.nodes.len();
+    let full_chain_id = chain.chain_id.clone();
+    let copy_text = overview_data::format_schedule_copy_text(
+        &state.project_key,
+        state.project_name.as_deref(),
+        chain,
+    );
+
+    let mut left = h_flex()
+        .items_center()
+        .gap(px(8.))
+        .min_w_0()
+        .flex_1()
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "ov-schedule-id-{}",
+                    chain.chain_id
+                )))
+                .test_support()
+                .flex_shrink_0()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_color(theme.muted_foreground)
+                .tooltip(move |window, cx| {
+                    Tooltip::new(SharedString::from(full_chain_id.clone())).build(window, cx)
+                })
+                .child(format!("#{}", short_id(&chain.chain_id))),
+        )
+        .child(schedule_worktree_badge(cx, chain));
+
+    if chain.worktree_conflict {
+        left = left.child(
+            div()
+                .id(SharedString::from(format!(
+                    "ov-schedule-wt-conflict-{}",
+                    chain.chain_id
+                )))
+                .test_support()
+                .flex_shrink_0()
+                .tooltip(|window, cx| {
+                    Tooltip::new(SharedString::from(
+                        "多条活跃队列当前投影在同一 Worktree，建议分置不同 Worktree；不阻断当前操作",
+                    ))
+                    .build(window, cx)
+                })
+                .child(pill(cx, PillVariant::Amber, "同 Worktree 并行")),
+        );
+    }
+
+    left = left.child(
+        div()
+            .flex_shrink_0()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(11.5))
+            .text_color(theme.muted_foreground)
+            .child(format!("{done_count}/{total_count} 已完成")),
+    );
+
+    let actions = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .child(widgets::copy_button_with_tooltip(
+            format!("ov-schedule-copy-{}", chain.chain_id),
+            copy_text,
+            "复制执行队列信息",
+        ))
+        .child(
+            Button::new(SharedString::from(format!(
+                "ov-schedule-append-{}",
+                chain.chain_id
+            )))
+            .xsmall()
+            .outline()
+            .label("加入队列")
+            .disabled(state.schedule_inflight),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "ov-schedule-stop-{}",
+                chain.chain_id
+            )))
+            .xsmall()
+            .outline()
+            .label("停止队列")
+            .disabled(state.schedule_inflight),
+        );
+
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .py(px(7.))
+        .px(px(12.))
+        .bg(head_surface())
+        .border_b_1()
+        .border_color(theme.border)
+        .child(left)
+        .child(actions)
+        .into_any_element()
+}
+
+fn worktree_basename(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+}
+
+fn schedule_worktree_badge(cx: &App, chain: &OpenScheduleView) -> AnyElement {
+    let theme = cx.theme();
+    let badge_id = SharedString::from(format!("ov-schedule-wt-{}", chain.chain_id));
+    if let Some(wt_path) = chain
+        .worktree
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        let wt_name = worktree_basename(wt_path).to_owned();
+        let full_path = wt_path.to_owned();
+        h_flex()
+            .id(badge_id)
+            .test_support()
+            .items_center()
+            .gap(px(4.))
+            .min_w_0()
+            .tooltip(move |window, cx| {
+                Tooltip::new(SharedString::from(full_path.clone())).build(window, cx)
+            })
+            .child(
+                Icon::new(IconName::FolderOpen)
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .text_color(theme.foreground)
+                    .test_text(wt_name.clone())
+                    .child(wt_name),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .id(badge_id)
+            .test_support()
+            .min_w_0()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .text_size(px(11.5))
+            .text_color(theme.muted_foreground)
+            .test_text("待执行 · 未绑定 Worktree")
+            .child("待执行 · 未绑定 Worktree")
+            .into_any_element()
+    }
+}
+
+fn schedule_node_leading(cx: &App, done: bool) -> AnyElement {
+    let theme = cx.theme();
+    if done {
+        div()
+            .w(px(18.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(6.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(dot_color(DOT_GREEN)),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .w(px(18.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(11.))
+            .text_color(theme.muted_foreground)
+            .child("⋮⋮")
+            .into_any_element()
+    }
+}
+
+fn schedule_node_row(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    chain_id: &str,
+    index: usize,
+    node: &ScheduleNodeView,
+    last: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let state_label = schedule_node_state_label(node.done, node.is_head);
+    let spec_status_text = node
+        .spec_status
+        .as_deref()
+        .map_or(UNKNOWN_STATUS, |status| spec_status_label(status).label);
+    let leading = schedule_node_leading(cx, node.done);
+
+    let event = OverviewEvent::OpenSpec {
+        slug: node.slug.clone(),
+        view: SpecView::AcLink,
+    };
+    let click_page = page.clone();
+    let body = v_flex()
+        .id(SharedString::from(format!(
+            "ov-schedule-row-{}-{}-body",
+            chain_id, node.slug
+        )))
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .gap(px(3.))
+        .cursor_pointer()
+        .hover(|style| style.bg(head_surface()))
+        .on_click(move |_, window, cx: &mut App| {
+            click_page
+                .update(cx, |page, cx| page.handle_event(&event, window, cx))
+                .ok();
+        })
+        .child(
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(node.done, |d| d.text_color(theme.muted_foreground))
+                        .child(node.slug.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(12.5))
+                        .when(!node.done, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                        })
+                        .when(node.done, |d| d.text_color(theme.muted_foreground))
+                        .child(node.title.clone()),
+                )
+                .child(pill(cx, state_label.variant, state_label.label)),
+        )
+        .child(meta_line(
+            cx,
+            format!(
+                "{spec_status_text} · {}/{} 任务",
+                node.task_done, node.task_total
+            ),
+        ));
+
+    h_flex()
+        .id(SharedString::from(format!(
+            "ov-schedule-row-{}-{}",
+            chain_id, node.slug
+        )))
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(12.))
+        .py(px(9.))
+        .px(px(12.))
+        .when(!last, |row| row.border_b_1().border_color(theme.border))
+        .child(leading)
+        .child(
+            div()
+                .w(px(20.))
+                .flex_shrink_0()
+                .text_right()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_color(theme.muted_foreground)
+                .child(format!("{}.", index + 1)),
+        )
+        .child(body)
         .into_any_element()
 }
 
@@ -3223,6 +3716,7 @@ impl Render for OverviewPage {
                                 ))
                             },
                         )
+                        .child(schedule_card(cx, &page, self))
                         .child(spec_card(cx, &page, self))
                         .child(bug_card(cx, &page, self))
                 },
@@ -3351,10 +3845,8 @@ fn overview_project_header(cx: &App, title: &str, project_root: Option<&Path>) -
                 .text_color(muted)
                 .hover(move |s| s.text_color(foreground))
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(SharedString::from(format!(
-                        "打开目录：{tooltip}"
-                    )))
-                    .build(window, cx)
+                    Tooltip::new(SharedString::from(format!("打开目录：{tooltip}")))
+                        .build(window, cx)
                 })
                 .on_click(move |_, window, cx: &mut App| {
                     let opener = cx
@@ -3394,6 +3886,8 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
     let decisions_source: Arc<dyn DecisionSource> = Arc::clone(&faces) as Arc<dyn DecisionSource>;
     let decision_write: Option<SharedDecisionWrite> =
         Some(Arc::clone(&faces) as Arc<dyn DecisionWrite>);
+    let schedule_write: Option<SharedScheduleWrite> =
+        Some(Arc::clone(&faces) as Arc<dyn ScheduleWrite>);
     let timeline_source: Arc<dyn overview_data::TimelineSource> =
         Arc::clone(&faces) as Arc<dyn overview_data::TimelineSource>;
     let bug_source: Arc<dyn overview_data::OpenBugSource> =
@@ -3455,6 +3949,11 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             decisions_source,
             decision_write,
             decision_inflight: DecisionInflight::default(),
+            schedule_write,
+            schedule: ProjectScheduleView::default(),
+            schedule_failure: None,
+            schedule_history_expanded: false,
+            schedule_inflight: false,
             decisions: Vec::new(),
             decisions_failure: None,
             loaded: BlockLoaded::default(),
@@ -3505,6 +4004,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             main_width: Rc::new(Cell::new(None)),
         };
         page.reload_decisions(cx);
+        page.reload_schedule(cx);
         page.reload_active(cx);
         page.reload_specs(cx);
         page.reload_bugs(cx);
@@ -3522,13 +4022,13 @@ mod tests {
     use super::{
         ActiveTab, BlockLoaded, CommitDialogHost, DecisionActionKey, DecisionInflight,
         DecisionWriteJob, DecisionWriteOutcome, LoadFailure, OverviewBlock, OverviewEvent,
-        OverviewPage, PagerState, ScrollHandle, SharedDecisionWrite, SharedReader, SpecCard,
-        WriteFailure, action_inflight_key, action_plan, block_index, event_nav_target,
-        failure_toast, is_completed, new_detail_cache, px, union_width,
+        OverviewPage, PagerState, ProjectScheduleView, ScrollHandle, SharedDecisionWrite,
+        SharedReader, SpecCard, WriteFailure, action_inflight_key, action_plan, block_index,
+        event_nav_target, failure_toast, is_completed, new_detail_cache, px, union_width,
     };
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
-    use crate::pages::{NavTarget, SpecView};
+    use crate::pages::{NavEvent, NavTarget, SpecView};
     use forge_spec::machines::SpecStatus;
     use gpui_kit::AppContext as _;
     use gpui_kit::{Bounds, point, size};
@@ -3868,6 +4368,11 @@ mod tests {
             decisions_source,
             decision_write: Some(write),
             decision_inflight: DecisionInflight::default(),
+            schedule_write: None,
+            schedule: ProjectScheduleView::default(),
+            schedule_failure: None,
+            schedule_history_expanded: false,
+            schedule_inflight: false,
             kpi: None,
             kpi_failure: None,
             decisions: Vec::new(),
@@ -4267,5 +4772,451 @@ mod tests {
             vec!["transition_spec proj:spec-a->AwaitingAcceptance".to_owned()],
             "弹窗内点击确认切换必须经 page.update 触发后台写径，不得因 update_in 重入窗口而静默丢弃"
         );
+    }
+
+    struct FakeScheduleReadSource {
+        schedule: Arc<Mutex<Result<ProjectScheduleView, LoadFailure>>>,
+    }
+
+    impl crate::pages::project::overview_data::OverviewReadSource for FakeScheduleReadSource {
+        fn kpi(
+            &self,
+            _: &str,
+        ) -> Result<crate::pages::project::overview_data::KpiCounts, LoadFailure> {
+            Ok(crate::pages::project::overview_data::KpiCounts {
+                pending_decisions: 0,
+                awaiting_acceptance_specs: 0,
+                active_specs: 0,
+                ac_met: 0,
+                ac_total: 0,
+                open_bugs: 0,
+                running_workers: 0,
+                max_slots: 0,
+            })
+        }
+
+        fn workers(
+            &self,
+            _: &str,
+        ) -> Result<Vec<forge_dispatch::studio_read::WorkerCard>, LoadFailure> {
+            Ok(Vec::new())
+        }
+
+        fn attempt_page(
+            &self,
+            _: &str,
+            _: u64,
+        ) -> Result<forge_dispatch::studio_read::AttemptPage, LoadFailure> {
+            Ok(forge_dispatch::studio_read::AttemptPage {
+                rows: Vec::new(),
+                total: 0,
+            })
+        }
+
+        fn spec_page(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: u64,
+        ) -> Result<forge_dispatch::studio_read::SpecCardPage, LoadFailure> {
+            Ok(forge_dispatch::studio_read::SpecCardPage {
+                rows: Vec::new(),
+                total: 0,
+            })
+        }
+
+        fn worker_detail(
+            &self,
+            _: &str,
+        ) -> Result<crate::pages::project::overview_data::WorkerDetailView, LoadFailure> {
+            Err(LoadFailure {
+                code: "ERR_NOT_FOUND",
+                detail: "unused".to_owned(),
+            })
+        }
+
+        fn schedule(&self, _: &str) -> Result<ProjectScheduleView, LoadFailure> {
+            self.schedule.lock().expect("schedule 锁").clone()
+        }
+    }
+
+    fn test_overview_page_with_read_source(
+        read_source: Arc<dyn crate::pages::project::overview_data::OverviewReadSource>,
+        cx: &mut gpui_kit::Context<OverviewPage>,
+    ) -> OverviewPage {
+        let decisions = Arc::new(Mutex::new(Vec::new()));
+        let write: SharedDecisionWrite = Arc::new(FakeDecisionWrite {
+            fail_accept: false,
+            calls: Arc::new(Mutex::new(Vec::new())),
+            decisions: Arc::clone(&decisions),
+        });
+        let mut page = test_overview_page(write, Arc::new(MutableDecisions(decisions)), cx);
+        page.read_source = read_source;
+        page
+    }
+
+    fn sample_schedule_node(
+        slug: &str,
+        title: &str,
+        spec_status: Option<&str>,
+        task_done: u64,
+        task_total: u64,
+        done: bool,
+        is_head: bool,
+    ) -> forge_dispatch::studio_read::ScheduleNodeView {
+        forge_dispatch::studio_read::ScheduleNodeView {
+            slug: slug.to_owned(),
+            title: title.to_owned(),
+            spec_status: spec_status.map(str::to_owned),
+            task_done,
+            task_total,
+            done,
+            is_head,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn schedule_card_renders_compact_empty_state_when_no_open_chains(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let read_source = Arc::new(FakeScheduleReadSource {
+            schedule: Arc::new(Mutex::new(Ok(ProjectScheduleView::default()))),
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = test_overview_page_with_read_source(read_source, cx);
+                page.reload_schedule(cx);
+                page
+            });
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-schedule-card")))
+                .expect("执行队列区块应渲染");
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-schedule-empty")))
+                .expect("0 活跃队列应渲染紧凑单行空态");
+            assert!(
+                gpui_kit::base::test_support::texts(window)
+                    .into_iter()
+                    .any(|t| t.text().contains("未设置执行队列")),
+                "空态应包含「未设置执行队列」文案"
+            );
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-schedule-create")))
+                .expect("空态应提供「创建队列」按钮");
+            assert!(
+                window
+                    .try_find(ElementId::from(SharedString::from("ov-schedule-count")))
+                    .is_none(),
+                "空态不应渲染活跃队列计数头"
+            );
+        })
+        .expect("空态断言失败");
+
+        let _ = entity;
+    }
+
+    fn sample_parallel_schedule_view() -> ProjectScheduleView {
+        ProjectScheduleView {
+            open: vec![
+                forge_dispatch::studio_read::OpenScheduleView {
+                    chain_id: "chain-alpha-111111".to_owned(),
+                    created_at: "2026-12-30T01:00:00Z".to_owned(),
+                    head: Some("spec-b".to_owned()),
+                    worktree: Some("/repo/wt-auth".to_owned()),
+                    worktree_conflict: true,
+                    nodes: vec![
+                        sample_schedule_node(
+                            "spec-a",
+                            "基础读面补齐",
+                            Some("completed"),
+                            4,
+                            4,
+                            true,
+                            false,
+                        ),
+                        sample_schedule_node(
+                            "spec-b",
+                            "队列可视化管理",
+                            Some("in_progress"),
+                            2,
+                            5,
+                            false,
+                            true,
+                        ),
+                        sample_schedule_node(
+                            "spec-c",
+                            "端到端走查收敛",
+                            Some("approved"),
+                            0,
+                            3,
+                            false,
+                            false,
+                        ),
+                    ],
+                },
+                forge_dispatch::studio_read::OpenScheduleView {
+                    chain_id: "chain-beta-222222".to_owned(),
+                    created_at: "2026-12-30T01:10:00Z".to_owned(),
+                    head: Some("spec-d".to_owned()),
+                    worktree: Some("/repo/wt-auth".to_owned()),
+                    worktree_conflict: true,
+                    nodes: vec![sample_schedule_node(
+                        "spec-d",
+                        "工作区设置收敛",
+                        Some("in_progress"),
+                        1,
+                        4,
+                        false,
+                        true,
+                    )],
+                },
+                forge_dispatch::studio_read::OpenScheduleView {
+                    chain_id: "chain-gamma-333333".to_owned(),
+                    created_at: "2026-12-30T01:20:00Z".to_owned(),
+                    head: Some("spec-e".to_owned()),
+                    worktree: None,
+                    worktree_conflict: false,
+                    nodes: vec![sample_schedule_node(
+                        "spec-e",
+                        "快捷键增强",
+                        Some("approved"),
+                        0,
+                        2,
+                        false,
+                        true,
+                    )],
+                },
+            ],
+            history: Vec::new(),
+        }
+    }
+
+    fn assert_parallel_schedule_elements(window: &mut gpui_kit::Window) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let _ = window
+            .try_find(ElementId::from(SharedString::from("ov-schedule-count")))
+            .expect("多条活跃队列应显示活跃计数");
+        let _ = window
+            .try_find(ElementId::from(SharedString::from("ov-schedule-create")))
+            .expect("多条活跃队列应提供「新建队列」按钮");
+        for chain_id in [
+            "chain-alpha-111111",
+            "chain-beta-222222",
+            "chain-gamma-333333",
+        ] {
+            let _ = window
+                .try_find(ElementId::from(SharedString::from(format!(
+                    "ov-schedule-chain-{chain_id}"
+                ))))
+                .expect("应渲染队列子卡");
+        }
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-wt-chain-alpha-111111",
+            )))
+            .expect("alpha 应显示 Worktree 归属");
+        let rendered_texts: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .map(|t| t.text().to_owned())
+            .collect();
+        assert!(
+            rendered_texts.iter().any(|text| text == "wt-auth"),
+            "应显示 Worktree 末级目录名 wt-auth"
+        );
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-wt-conflict-chain-alpha-111111",
+            )))
+            .expect("同 Worktree 并行时 alpha 应显示琥珀冲突胶囊");
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-wt-conflict-chain-beta-222222",
+            )))
+            .expect("同 Worktree 并行时 beta 应显示琥珀冲突胶囊");
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-wt-chain-gamma-333333",
+            )))
+            .expect("gamma 应显示未绑定提示");
+        assert!(
+            rendered_texts
+                .iter()
+                .any(|text| text == "待执行 · 未绑定 Worktree"),
+            "未绑定队列应显示「待执行 · 未绑定 Worktree」"
+        );
+        assert!(
+            window
+                .try_find(ElementId::from(SharedString::from(
+                    "ov-schedule-wt-conflict-chain-gamma-333333"
+                )))
+                .is_none(),
+            "未绑定 Worktree 不应显示冲突胶囊"
+        );
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-append-chain-alpha-111111",
+            )))
+            .expect("同 Worktree 冲突不应阻断加入队列按钮");
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-stop-chain-alpha-111111",
+            )))
+            .expect("同 Worktree 冲突不应阻断停止队列按钮");
+        for (chain_id, slug) in [
+            ("chain-alpha-111111", "spec-a"),
+            ("chain-alpha-111111", "spec-b"),
+            ("chain-alpha-111111", "spec-c"),
+            ("chain-beta-222222", "spec-d"),
+            ("chain-gamma-333333", "spec-e"),
+        ] {
+            let _ = window
+                .try_find(ElementId::from(SharedString::from(format!(
+                    "ov-schedule-row-{chain_id}-{slug}"
+                ))))
+                .expect("应渲染节点行");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn schedule_card_renders_parallel_chains_worktree_conflict_and_open_spec(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let read_source = Arc::new(FakeScheduleReadSource {
+            schedule: Arc::new(Mutex::new(Ok(sample_parallel_schedule_view()))),
+        });
+        let nav_events = Arc::new(Mutex::new(Vec::new()));
+        let nav_capture = Arc::clone(&nav_events);
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = test_overview_page_with_read_source(read_source, cx);
+                page.reload_schedule(cx);
+                page
+            });
+            cx.subscribe(&page, move |_, _, event: &NavEvent, _| {
+                nav_capture.lock().expect("nav 锁").push(event.clone());
+            })
+            .detach();
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_parallel_schedule_elements(window);
+            window.click(
+                ElementId::from(SharedString::from(
+                    "ov-schedule-row-chain-alpha-111111-spec-b-body",
+                )),
+                cx,
+            );
+        })
+        .expect("多并行队列与 Worktree 断言失败");
+
+        assert_eq!(
+            *nav_events.lock().expect("nav 锁"),
+            vec![NavEvent {
+                target: NavTarget::SpecDetail {
+                    slug: "spec-b".to_owned(),
+                    view: SpecView::AcLink,
+                },
+                selection: None,
+            }]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn schedule_card_renders_skeleton_and_error_with_retry_recovery(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let schedule_slot = Arc::new(Mutex::new(Err(LoadFailure {
+            code: "ERR_READ",
+            detail: "schedule read failed".to_owned(),
+        })));
+        let read_source = Arc::new(FakeScheduleReadSource {
+            schedule: Arc::clone(&schedule_slot),
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| test_overview_page_with_read_source(read_source, cx));
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let page = entity.expect("页面实体应在开窗时构造");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-schedule-skeleton")))
+                .expect("未完成首装载时应渲染骨架屏");
+            page.update(cx, OverviewPage::reload_schedule);
+        })
+        .expect("骨架态断言失败");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-failure-schedule")))
+                .expect("读失败应渲染错误条");
+            assert!(
+                window
+                    .try_find(ElementId::from(SharedString::from("ov-schedule-empty")))
+                    .is_none(),
+                "读失败不应误报为空态"
+            );
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-spec-card")))
+                .expect("执行队列失败不应阻塞概览页其余区块渲染");
+            *schedule_slot.lock().expect("schedule 锁") = Ok(ProjectScheduleView::default());
+            window.click(ElementId::from(SharedString::from("ov-retry-schedule")), cx);
+        })
+        .expect("错误态与重试点击失败");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ElementId::from(SharedString::from("ov-failure-schedule")))
+                    .is_none(),
+                "重试成功后错误条应消失"
+            );
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-schedule-empty")))
+                .expect("重试成功后应恢复为空态");
+        })
+        .expect("重试恢复断言失败");
     }
 }
