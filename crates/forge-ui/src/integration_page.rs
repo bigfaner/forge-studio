@@ -37,7 +37,8 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog::{
-    self, CellState, IntegrationKind, IntegrationOrigin, IntegrationRow, ScopeCell, StatusFilter,
+    self, CellState, IntegrationKind, IntegrationOrigin, IntegrationRow, PlacementScope, ScopeCell,
+    StatusFilter,
 };
 use crate::common::labels::FORGE_CLI_PLACEHOLDER;
 use crate::common::widgets;
@@ -874,24 +875,24 @@ struct IntegrationDelegate {
     user_root_hint: String,
     highlighted_entry: Option<String>,
     project_name: Option<String>,
-    has_project: bool,
     entry_width: Pixels,
-    scope_width: Pixels,
+    storage_width: Pixels,
     page: WeakEntity<IntegrationPage>,
 }
 
 const FIXED_CHECK_WIDTH: f32 = 40.;
 const FIXED_ACTION_WIDTH: f32 = 84.;
 const ENTRY_MIN_WIDTH: f32 = 180.;
-const SCOPE_MIN_WIDTH: f32 = 160.;
+const STORAGE_MIN_WIDTH: f32 = 360.;
+const CELL_PATH_RESERVE: f32 = 248.;
 
 #[must_use]
 fn table_column_widths(viewport: Pixels) -> (Pixels, Pixels) {
     let remaining = (viewport - px(FIXED_CHECK_WIDTH + FIXED_ACTION_WIDTH))
-        .max(px(ENTRY_MIN_WIDTH + 2. * SCOPE_MIN_WIDTH));
+        .max(px(ENTRY_MIN_WIDTH + STORAGE_MIN_WIDTH));
     let entry_width = (remaining * 0.34).max(px(ENTRY_MIN_WIDTH));
-    let scope_width = ((remaining - entry_width) * 0.5).max(px(SCOPE_MIN_WIDTH));
-    (entry_width, scope_width)
+    let storage_width = (remaining - entry_width).max(px(STORAGE_MIN_WIDTH));
+    (entry_width, storage_width)
 }
 
 fn inline_op_for_cell(row: &IntegrationRow, cell: &ScopeCell) -> Option<(SingleOp, &'static str)> {
@@ -923,140 +924,205 @@ fn inline_op_for_cell(row: &IntegrationRow, cell: &ScopeCell) -> Option<(SingleO
     }
 }
 
-fn render_cell_with_path(
-    id_prefix: &str,
-    header_row: AnyElement,
-    cell: &ScopeCell,
-    path_width: Pixels,
-    mono: SharedString,
-    muted: gpui_kit::Hsla,
-) -> AnyElement {
-    let mut box_el = v_flex().gap(px(2.)).min_w_0().child(header_row);
-    if let (Some(rel), Some(path)) = (&cell.rel_path, &cell.path) {
-        let display_rel = middle_ellipsis(rel, path_width);
-        let tip_path = path.display().to_string();
-        let copy_path = rel.clone();
-        box_el = box_el.child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-path")))
-                .test_support()
-                .test_text(display_rel.clone())
-                .cursor_pointer()
-                .font_family(mono)
-                .text_size(px(10.5))
-                .text_color(muted)
-                .whitespace_nowrap()
-                .child(display_rel)
-                .tooltip(move |window, cx| Tooltip::new(tip_path.clone()).build(window, cx))
-                .on_click(move |_, window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
-                    window.push_notification(
-                        Notification::info(format!("已复制路径：{copy_path}")).autohide(true),
-                        cx,
-                    );
-                }),
-        );
-    }
-    box_el.into_any_element()
+fn placement_cell_id(row_ix: usize, scope: PlacementScope) -> String {
+    let tag = match scope {
+        PlacementScope::User => "user",
+        PlacementScope::Project => "project",
+        PlacementScope::Builtin => "builtin",
+    };
+    format!("integration-row-{row_ix}-{tag}-cell")
 }
 
-fn render_scope_cell(
-    row_ix: usize,
-    scope: Scope,
-    row: &IntegrationRow,
-    cell: &ScopeCell,
-    path_width: Pixels,
-    page: &WeakEntity<IntegrationPage>,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    let col_tag = match scope {
-        Scope::User => "user",
-        Scope::Project => "project",
-    };
-    let id_prefix = format!("integration-row-{row_ix}-{col_tag}");
-    let pill = match cell.state {
-        CellState::NoProject => {
-            return div()
-                .id(SharedString::from(format!("{id_prefix}-no-project")))
-                .test_support()
-                .test_text("选项目后可用")
-                .text_size(px(11.5))
-                .text_color(muted)
-                .opacity(0.6)
-                .child("选项目后可用")
-                .into_any_element();
-        }
-        CellState::Absent => {
-            return div()
-                .id(SharedString::from(format!("{id_prefix}-absent")))
-                .test_support()
-                .text_size(px(11.5))
-                .text_color(muted)
-                .child("—")
-                .into_any_element();
-        }
-        CellState::External => widgets::pill(cx, widgets::PillVariant::Gray, "已安装"),
-        CellState::Disabled => widgets::pill(cx, widgets::PillVariant::Gray, "已禁用"),
-        CellState::Unsupported => widgets::pill(cx, widgets::PillVariant::Gray, "不支持"),
-        CellState::Registry => {
-            widgets::pill(cx, widgets::PillVariant::Gray, "注册表（需手工核对）")
-        }
-        CellState::Status(status) => {
-            let ui_status = catalog::entry_status(status);
-            widgets::pill(
-                cx,
-                widgets::status_pill_variant(ui_status),
-                widgets::status_word(ui_status),
-            )
-        }
-        CellState::AppBuiltin => widgets::pill(cx, widgets::PillVariant::Gray, "随应用"),
-        CellState::NameConflict { ref source } => widgets::pill(
-            cx,
-            widgets::PillVariant::Amber,
-            format!("⚠ 同名 · {source}"),
-        ),
-    };
+fn placement_line_label(scope: PlacementScope, row: &IntegrationRow) -> String {
+    match scope {
+        PlacementScope::User => "用户级".to_owned(),
+        PlacementScope::Project => "项目级".to_owned(),
+        PlacementScope::Builtin => row.source_label.clone(),
+    }
+}
 
-    let inline_action = inline_op_for_cell(row, cell);
-    let mut header_row = h_flex().items_center().gap(px(6.)).child(pill);
-    if let Some((op, label)) = inline_action {
-        let page = page.clone();
-        let row_owned = row.clone();
-        header_row = header_row.child(
-            Button::new(SharedString::from(format!("{id_prefix}-act")))
-                .outline()
-                .small()
-                .label(label)
-                .on_click(move |_, window, cx| {
-                    let _ = page.update(cx, |page, cx| {
-                        page.trigger_cell_action(&row_owned, scope, op, window, cx);
-                    });
-                }),
+fn cell_state_word(state: &CellState) -> String {
+    match state {
+        CellState::Status(status) => {
+            widgets::status_word(catalog::entry_status(*status)).to_owned()
+        }
+        CellState::External => "已安装".to_owned(),
+        CellState::Disabled => "已禁用".to_owned(),
+        CellState::Unsupported => "不支持".to_owned(),
+        CellState::Registry => "注册表（需手工核对）".to_owned(),
+        CellState::AppBuiltin => "随应用".to_owned(),
+        CellState::NameConflict { source } => format!("⚠ 同名 · {source}"),
+        CellState::NoProject => "选项目后可用".to_owned(),
+        CellState::Absent => "—".to_owned(),
+    }
+}
+
+fn state_pill(state: &CellState, word: &str, muted: gpui_kit::Hsla, cx: &App) -> AnyElement {
+    match state {
+        CellState::NoProject => div()
+            .text_size(px(11.5))
+            .text_color(muted)
+            .opacity(0.6)
+            .child(word.to_owned())
+            .into_any_element(),
+        CellState::Absent => div()
+            .text_size(px(11.5))
+            .text_color(muted)
+            .child(word.to_owned())
+            .into_any_element(),
+        CellState::Status(status) => widgets::pill(
+            cx,
+            widgets::status_pill_variant(catalog::entry_status(*status)),
+            word,
+        ),
+        CellState::External
+        | CellState::Disabled
+        | CellState::Unsupported
+        | CellState::Registry
+        | CellState::AppBuiltin => widgets::pill(cx, widgets::PillVariant::Gray, word),
+        CellState::NameConflict { .. } => widgets::pill(cx, widgets::PillVariant::Amber, word),
+    }
+}
+
+struct PlacementLine<'a> {
+    id: SharedString,
+    label: String,
+    root_hint: &'a str,
+    path_width: Pixels,
+    page: &'a WeakEntity<IntegrationPage>,
+}
+
+impl PlacementLine<'_> {
+    fn render(
+        &self,
+        scope: PlacementScope,
+        row: &IntegrationRow,
+        cell: &ScopeCell,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let state_word = cell_state_word(&cell.state);
+        let action = inline_op_for_cell(row, cell).and_then(|(op, action_label)| {
+            scope
+                .write_scope()
+                .map(|write_scope| (op, action_label, write_scope))
+        });
+        let show_path = !matches!(
+            cell.state,
+            CellState::Status(EntryStatus::Missing)
+                | CellState::NoProject
+                | CellState::Absent
+                | CellState::Unsupported
+                | CellState::Disabled
         );
+        let path = show_path
+            .then(|| cell.rel_path.clone().zip(cell.path.clone()))
+            .flatten();
+        let display_rel = path
+            .as_ref()
+            .map(|(rel, _)| middle_ellipsis(rel, self.path_width));
+
+        let mut parts = vec![self.label.clone()];
+        if !self.root_hint.is_empty() {
+            parts.push(self.root_hint.to_owned());
+        }
+        parts.push(state_word.clone());
+        if let Some((_, action_label, _)) = &action {
+            parts.push((*action_label).to_owned());
+        }
+        if let Some(display) = &display_rel {
+            parts.push(display.clone());
+        }
+
+        let mut line = h_flex()
+            .id(self.id.clone())
+            .test_support()
+            .test_text(parts.join("|"))
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .whitespace_nowrap()
+                    .child(self.label.clone()),
+            );
+        if !self.root_hint.is_empty() {
+            line = line.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .child(self.root_hint.to_owned()),
+            );
+        }
+        line = line.child(state_pill(&cell.state, &state_word, muted, cx));
+        if let Some((op, action_label, write_scope)) = action {
+            let page = self.page.clone();
+            let row_owned = row.clone();
+            line = line.child(
+                Button::new(SharedString::from(format!("{}-act", self.id)))
+                    .outline()
+                    .small()
+                    .label(action_label)
+                    .on_click(move |_, window, cx| {
+                        let _ = page.update(cx, |page, cx| {
+                            page.trigger_cell_action(&row_owned, write_scope, op, window, cx);
+                        });
+                    }),
+            );
+        }
+        if let (Some(display), Some((rel, full_path))) = (display_rel, path) {
+            line = line.child(self.path_element(
+                &display,
+                &rel,
+                &full_path,
+                theme.mono_font_family.clone(),
+                muted,
+            ));
+        }
+        line.into_any_element()
     }
 
-    let show_path = !matches!(
-        cell.state,
-        CellState::Status(EntryStatus::Missing)
-            | CellState::NoProject
-            | CellState::Absent
-            | CellState::Unsupported
-            | CellState::Disabled
-    );
-    if show_path {
-        render_cell_with_path(
-            &id_prefix,
-            header_row.into_any_element(),
-            cell,
-            path_width,
-            mono,
-            muted,
-        )
-    } else {
-        header_row.into_any_element()
+    fn path_element(
+        &self,
+        display: &str,
+        rel: &str,
+        full_path: &Path,
+        mono: SharedString,
+        muted: gpui_kit::Hsla,
+    ) -> AnyElement {
+        let tip_path = full_path.display().to_string();
+        let copy_path = rel.to_owned();
+        let path_id = SharedString::from(format!("{}-path", self.id));
+        div()
+            .id(path_id)
+            .test_support()
+            .test_text(display.to_owned())
+            .min_w_0()
+            .flex_shrink_1()
+            .overflow_hidden()
+            .cursor_pointer()
+            .font_family(mono)
+            .text_size(px(10.5))
+            .text_color(muted)
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(display.to_owned())
+            .tooltip(move |window, cx| Tooltip::new(tip_path.clone()).build(window, cx))
+            .on_click(move |_, window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+                window.push_notification(
+                    Notification::info(format!("已复制路径：{copy_path}")).autohide(true),
+                    cx,
+                );
+            })
+            .into_any_element()
     }
 }
 
@@ -1380,6 +1446,35 @@ impl IntegrationDelegate {
             })
             .into_any_element()
     }
+
+    fn render_storage_cell(
+        &self,
+        row_ix: usize,
+        row: &IntegrationRow,
+        path_width: Pixels,
+        cx: &App,
+    ) -> AnyElement {
+        let project_hint = self.project_name.as_deref().unwrap_or("");
+        v_flex()
+            .gap(px(4.))
+            .min_w_0()
+            .children(row.placements.iter().map(|placement| {
+                let root_hint = match placement.scope {
+                    PlacementScope::User => self.user_root_hint.as_str(),
+                    PlacementScope::Project => project_hint,
+                    PlacementScope::Builtin => "",
+                };
+                PlacementLine {
+                    id: SharedString::from(placement_cell_id(row_ix, placement.scope)),
+                    label: placement_line_label(placement.scope, row),
+                    root_hint,
+                    path_width,
+                    page: &self.page,
+                }
+                .render(placement.scope, row, &placement.cell, cx)
+            }))
+            .into_any_element()
+    }
 }
 impl TableDelegate for IntegrationDelegate {
     fn render_last_empty_col(
@@ -1391,7 +1486,7 @@ impl TableDelegate for IntegrationDelegate {
     }
 
     fn columns_count(&self, _: &App) -> usize {
-        5
+        4
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -1423,26 +1518,9 @@ impl TableDelegate for IntegrationDelegate {
             1 => Column::new("entry", "条目")
                 .width(self.entry_width)
                 .min_width(px(ENTRY_MIN_WIDTH)),
-            2 => {
-                let title = if self.user_root_hint.is_empty() {
-                    "用户级".to_owned()
-                } else {
-                    format!("用户级（{}）", self.user_root_hint)
-                };
-                Column::new("user_scope", title)
-                    .width(self.scope_width)
-                    .min_width(px(SCOPE_MIN_WIDTH))
-            }
-            3 => {
-                let title = match (self.has_project, self.project_name.as_deref()) {
-                    (true, Some(name)) if !name.is_empty() => format!("项目级（{name}）"),
-                    (true, _) => "项目级".to_owned(),
-                    (false, _) => "项目级（未选项目）".to_owned(),
-                };
-                Column::new("project_scope", title)
-                    .width(self.scope_width)
-                    .min_width(px(SCOPE_MIN_WIDTH))
-            }
+            2 => Column::new("storage", "存储路径")
+                .width(self.storage_width)
+                .min_width(px(STORAGE_MIN_WIDTH)),
             _ => Column::new("action", "快捷")
                 .width(px(FIXED_ACTION_WIDTH))
                 .fixed_right(),
@@ -1483,11 +1561,15 @@ impl TableDelegate for IntegrationDelegate {
                 )
                 .into_any_element();
         }
+        let column = self.column(col_ix, cx);
         div()
+            .id(SharedString::from(format!("integration-th-{}", column.key)))
+            .test_support()
+            .test_text(column.name.clone())
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(cx.theme().muted_foreground)
-            .child(self.column(col_ix, cx).name)
+            .child(column.name)
             .into_any_element()
     }
 
@@ -1504,7 +1586,6 @@ impl TableDelegate for IntegrationDelegate {
     ) -> impl IntoElement {
         let row = self.rows[row_ix].clone();
         let key = row_key(&row);
-        let path_width = self.scope_width - px(24.);
         match col_ix {
             0 => {
                 let selectable = is_row_batch_selectable(&row);
@@ -1537,39 +1618,9 @@ impl TableDelegate for IntegrationDelegate {
             }
             1 => self.render_entry(row_ix, row, cx),
             2 => {
-                let builtin_fallback = row
-                    .cell(catalog::PlacementScope::Builtin)
-                    .cloned()
-                    .unwrap_or(ScopeCell {
-                        state: CellState::AppBuiltin,
-                        path: None,
-                        rel_path: None,
-                    });
-                render_scope_cell(
-                    row_ix,
-                    Scope::User,
-                    &row,
-                    row.write_scope_cell(Scope::User)
-                        .unwrap_or(&builtin_fallback),
-                    path_width,
-                    &self.page,
-                    cx,
-                )
-                .into_any_element()
-            }
-            3 => {
-                let absent_fallback = ScopeCell::absent();
-                render_scope_cell(
-                    row_ix,
-                    Scope::Project,
-                    &row,
-                    row.write_scope_cell(Scope::Project)
-                        .unwrap_or(&absent_fallback),
-                    path_width,
-                    &self.page,
-                    cx,
-                )
-                .into_any_element()
+                let path_width = (self.storage_width - px(CELL_PATH_RESERVE)).max(px(120.));
+                self.render_storage_cell(row_ix, &row, path_width, cx)
+                    .into_any_element()
             }
             _ => self.render_shortcut(row_ix, &row),
         }
@@ -1740,7 +1791,7 @@ fn build_page(
         Some(NavTarget::AgentIntegration { highlight }) => highlight.clone(),
         _ => None,
     };
-    let (entry_width, scope_width) = table_column_widths(window.viewport_size().width);
+    let (entry_width, storage_width) = table_column_widths(window.viewport_size().width);
     cx.new(|cx| {
         let projects = seed.projects.clone();
         let initial_project = projects
@@ -1773,9 +1824,8 @@ fn build_page(
             user_root_hint: String::new(),
             highlighted_entry: highlight.clone(),
             project_name: seed.project_name.clone(),
-            has_project: seed.project_root.is_some(),
             entry_width,
-            scope_width,
+            storage_width,
             page: page.downgrade(),
         };
         let table = cx.new(|cx| TableState::new(delegate, window, cx));
@@ -1888,7 +1938,7 @@ impl IntegrationPage {
     fn render_table(&self, cx: &Context<Self>) -> AnyElement {
         let page = cx.entity().downgrade();
         let current = self.table.read(cx).delegate();
-        let widths = (current.entry_width, current.scope_width);
+        let widths = (current.entry_width, current.storage_width);
         div()
             .size_full()
             .min_w_0()
@@ -1915,12 +1965,12 @@ impl IntegrationPage {
         if viewport <= px(0.) {
             return;
         }
-        let (entry_width, scope_width) = table_column_widths(viewport);
+        let (entry_width, storage_width) = table_column_widths(viewport);
         self.table.update(cx, |table, cx| {
             let d = table.delegate_mut();
-            if d.entry_width != entry_width || d.scope_width != scope_width {
+            if d.entry_width != entry_width || d.storage_width != storage_width {
                 d.entry_width = entry_width;
-                d.scope_width = scope_width;
+                d.storage_width = storage_width;
                 table.refresh(cx);
             }
         });
@@ -1933,7 +1983,6 @@ impl IntegrationPage {
             &self.search_query,
         );
         let project_name = self.project_name.clone();
-        let has_project = self.project_root.is_some();
         let highlighted = self.highlighted_entry.clone();
         let highlight_ix = highlighted
             .as_deref()
@@ -1954,7 +2003,6 @@ impl IntegrationPage {
             d.user_root_hint = user_root_hint;
             d.highlighted_entry = highlighted;
             d.project_name = project_name;
-            d.has_project = has_project;
             table.refresh(cx);
             if let Some(row_ix) = highlight_ix {
                 table.set_selected_row(row_ix, cx);
@@ -3624,12 +3672,11 @@ mod tests {
     }
     #[test]
     fn table_column_widths_scale_and_clamp() {
-        let (entry_w, scope_w) = table_column_widths(px(1084.));
+        let (entry_w, storage_w) = table_column_widths(px(1084.));
         assert!(entry_w >= px(ENTRY_MIN_WIDTH));
-        assert!(scope_w >= px(SCOPE_MIN_WIDTH));
-        let (narrow_entry, narrow_scope) = table_column_widths(px(300.));
-        assert_eq!(narrow_entry, px(ENTRY_MIN_WIDTH));
-        assert_eq!(narrow_scope, px(SCOPE_MIN_WIDTH));
+        assert!(storage_w >= px(STORAGE_MIN_WIDTH));
+        let (_, narrow_storage) = table_column_widths(px(300.));
+        assert_eq!(narrow_storage, px(STORAGE_MIN_WIDTH));
     }
 
     #[test]
@@ -4361,7 +4408,7 @@ mod tests {
             window.render_frame(cx);
             mark_stale(cx);
             window.render_frame(cx);
-            window.click("integration-row-0-user-act", cx);
+            window.click("integration-row-0-user-cell-act", cx);
         })
         .expect("window");
         cx.background_executor
@@ -4385,7 +4432,7 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             mark_stale(cx);
             window.render_frame(cx);
-            window.click("integration-row-0-user-act", cx);
+            window.click("integration-row-0-user-cell-act", cx);
         })
         .expect("window");
         cx.background_executor.advance_clock(Duration::from_secs(6));
@@ -4478,7 +4525,7 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             page.update(cx, |page, cx| {
                 assert!(!page.scanning);
-                assert_eq!(page.table.read(cx).delegate().columns_count(cx), 5);
+                assert_eq!(page.table.read(cx).delegate().columns_count(cx), 4);
                 let old =
                     assert_managed_config_rows(page, home.path(), user.path(), project.path());
                 page.select_agent(
@@ -4545,7 +4592,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "GPUI 窗口集成测试串联建树、筛选与行内动作断言"
     )]
-    fn ui_renders_dual_columns_dimmed_no_project_filters_and_external_rows(
+    fn ui_renders_storage_cells_dimmed_no_project_filters_and_external_rows(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use gpui_kit::ElementId;
@@ -4579,12 +4626,39 @@ mod tests {
                 .try_find(ElementId::Name("integration-search-bar".into()))
                 .expect("表头应渲染搜索框");
             assert!(search_bar.bounds().size.width > px(0.));
-            let no_proj = window
-                .try_find(ElementId::Name(
-                    "integration-row-0-project-no-project".into(),
-                ))
-                .expect("无当前项目时项目级列应置灰提示");
-            assert!(no_proj.bounds().size.width > px(0.));
+            assert_eq!(
+                page_entity
+                    .read(cx)
+                    .table
+                    .read(cx)
+                    .delegate()
+                    .columns_count(cx),
+                4,
+                "表为勾选/条目/存储路径/快捷四列"
+            );
+            let texts = gpui_kit::base::test_support::texts(window);
+            let observed = |key: &str| {
+                texts
+                    .iter()
+                    .find(|t| t.path().last() == Some(&ElementId::Name(key.to_owned().into())))
+                    .map(|t| t.text().to_owned())
+            };
+            assert_eq!(observed("integration-th-entry").as_deref(), Some("条目"));
+            assert_eq!(
+                observed("integration-th-storage").as_deref(),
+                Some("存储路径")
+            );
+            assert_eq!(observed("integration-th-action").as_deref(), Some("快捷"));
+            assert_eq!(
+                observed("integration-row-0-user-cell").as_deref(),
+                Some("用户级|~/.codex|未安装|安装"),
+                "托管行用户级落点行含落点名、根提示、状态与动作"
+            );
+            assert_eq!(
+                observed("integration-row-0-project-cell").as_deref(),
+                Some("项目级|选项目后可用"),
+                "未选项目时项目级落点行提示选项目后可用"
+            );
 
             page_entity.update(cx, |page, cx| {
                 page.search_query = "外部".to_owned();
@@ -4639,7 +4713,7 @@ mod tests {
                 .map_or_default(|t| t.text().to_owned());
             assert_eq!(mcp_text, "ext_srv|MCP · 外部 · npx");
             let path_id =
-                ElementId::Name(format!("integration-row-{ext_mcp_row}-user-path").into());
+                ElementId::Name(format!("integration-row-{ext_mcp_row}-user-cell-path").into());
             window.click(path_id, cx);
             let copied = cx
                 .read_from_clipboard()

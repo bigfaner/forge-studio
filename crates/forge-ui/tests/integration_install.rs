@@ -616,7 +616,7 @@ fn page_assembles_with_injected_forge_exe_without_real_forge_cli(cx: &mut TestAp
         "{debug}"
     );
     assert!(
-        app.present(cx, "integration-row-0-user-act"),
+        app.present(cx, "integration-row-0-user-cell-act"),
         "行内安装入口应可用"
     );
     assert!(
@@ -766,8 +766,8 @@ fn without_forge_exe_no_action_writes_anything(cx: &mut TestAppContext) {
     );
     app.click(cx, "install-to-agent");
     assert!(!app.present(cx, "overall-blocks"), "禁用按钮不应打开对话框");
-    app.click(cx, "integration-row-0-user-act");
-    app.click(cx, "integration-row-0-project-act");
+    app.click(cx, "integration-row-0-user-cell-act");
+    app.click(cx, "integration-row-0-project-cell-act");
     cx.run_until_parked();
 
     assert!(
@@ -791,19 +791,19 @@ fn inline_install_and_project_uninstall_undo_only_the_clicked_scope(cx: &mut Tes
     let app = Actions::new(cx);
     let user = app.skill(cx, "integration-row-0-entry", Scope::User);
     let project = app.skill(cx, "integration-row-0-entry", Scope::Project);
-    app.click(cx, "integration-row-0-user-act");
+    app.click(cx, "integration-row-0-user-cell-act");
     assert!(user.is_file() && !project.exists());
     Actions::advance(cx, Duration::from_millis(500));
     app.click(cx, "integration-undo-btn");
     assert!(!user.exists() && !project.exists());
     Actions::expire(cx);
-    app.click(cx, "integration-row-0-project-act");
+    app.click(cx, "integration-row-0-project-cell-act");
     assert!(!user.exists() && project.is_file());
     let installed = fs::read(&project).expect("project skill");
     assert!(app.present(cx, "integration-undo-btn"));
     Actions::expire(cx);
     assert!(!app.present(cx, "integration-undo-btn"));
-    app.click(cx, "integration-row-0-project-act");
+    app.click(cx, "integration-row-0-project-cell-act");
     assert!(!project.exists());
     Actions::advance(cx, Duration::from_millis(500));
     app.click(cx, "integration-undo-btn");
@@ -815,9 +815,9 @@ fn inline_install_and_project_uninstall_undo_only_the_clicked_scope(cx: &mut Tes
 fn user_uninstall_needs_explicit_confirmation_with_the_target_path(cx: &mut TestAppContext) {
     let app = Actions::new(cx);
     let path = app.skill(cx, "integration-row-0-entry", Scope::User);
-    app.click(cx, "integration-row-0-user-act");
+    app.click(cx, "integration-row-0-user-cell-act");
     Actions::expire(cx);
-    app.click(cx, "integration-row-0-user-act");
+    app.click(cx, "integration-row-0-user-cell-act");
     assert!(path.is_file());
     let body = app.text(cx, "single-confirm-body");
     assert!(
@@ -827,7 +827,7 @@ fn user_uninstall_needs_explicit_confirmation_with_the_target_path(cx: &mut Test
     );
     app.click(cx, "cancel");
     assert!(path.is_file());
-    app.click(cx, "integration-row-0-user-act");
+    app.click(cx, "integration-row-0-user-cell-act");
     app.click(cx, "ok");
     assert!(!path.exists());
     assert!(!app.present(cx, "integration-undo-btn"));
@@ -839,7 +839,7 @@ fn batch_scope_skips_existing_rows_and_success_toast_expires(cx: &mut TestAppCon
     let first = app.skill(cx, "integration-row-0-entry", Scope::User);
     let second = app.skill(cx, "integration-row-1-entry", Scope::User);
     let project = app.skill(cx, "integration-row-1-entry", Scope::Project);
-    app.click(cx, "integration-row-0-user-act");
+    app.click(cx, "integration-row-0-user-cell-act");
     Actions::expire(cx);
     app.click(cx, "integration-row-0-check");
     app.click(cx, "integration-row-1-check");
@@ -934,7 +934,7 @@ fn batch_and_retry_keep_original_project_when_the_active_view_changes(cx: &mut T
         });
     });
     assert!(first.is_file() && !second.exists());
-    assert!(app.present(cx, "integration-row-0-project-act"));
+    assert!(app.present(cx, "integration-row-0-project-cell-act"));
     assert!(!app.present(cx, "batch-retry"));
     Actions::expire(cx);
     assert!(app.present(cx, "batch-retry-toast-btn"));
@@ -1232,7 +1232,7 @@ fn undo_user_skill_update_restores_old_tree(cx: &mut TestAppContext) {
         cx,
         CapabilityKind::Skill,
         Scope::User,
-        "integration-row-0-user-act",
+        "integration-row-0-user-cell-act",
     );
 }
 
@@ -1242,7 +1242,7 @@ fn undo_project_expert_update_restores_rendered_file(cx: &mut TestAppContext) {
         cx,
         CapabilityKind::Expert,
         Scope::Project,
-        "integration-row-0-project-act",
+        "integration-row-0-project-cell-act",
     );
 }
 
@@ -1346,7 +1346,7 @@ fn stale_mcp_row_shows_pending_update_and_update_rewrites_with_overwrite(cx: &mu
     );
     reveal_all_rows(&app, cx);
     let ix = mcp_row_ix(&app, cx);
-    let act = format!("integration-row-{ix}-project-act");
+    let act = format!("integration-row-{ix}-project-cell-act");
     assert_eq!(
         mcp_row(&app)
             .write_scope_cell(Scope::Project)

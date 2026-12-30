@@ -34,7 +34,8 @@ fn expect_integration_selected(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(studio.current_page(), PageId::Integration);
     assert_eq!(
         state.selected_agent.as_deref(),
-        Some(catalog::agent_display_names()[0])
+        Some(catalog::agent_picker_options()[0].display_name.as_str()),
+        "进入集成页默认选中 Agent 选择器首项"
     );
 }
 
@@ -120,7 +121,10 @@ fn ready() -> Step {
 }
 
 fn pick_agent(name: &'static str) -> Vec<Step> {
-    let ix = agent_card_ix(name);
+    let ix = catalog::agent_picker_options()
+        .iter()
+        .position(|opt| opt.display_name == name)
+        .unwrap_or_else(|| panic!("Agent 选择器应含 {name}"));
     vec![
         ready(),
         click("打开 Agent 选择器", id("integration-agent-picker")),
@@ -148,8 +152,7 @@ fn expect_columns(_: &Studio, window: &Window, _: &App) {
     let columns = [
         "integration-row-0-check",
         "integration-row-0-entry",
-        "integration-row-0-user-act",
-        "integration-row-0-project-act",
+        "integration-row-0-user-cell",
         "goto-0",
     ]
     .map(|key| {
@@ -162,8 +165,37 @@ fn expect_columns(_: &Studio, window: &Window, _: &App) {
             .windows(2)
             .all(|pair| pair[0].right() <= pair[1].left())
     );
-    assert!(columns[4].right() <= window.viewport_size().width);
-    assert!(columns[4].right() - columns[0].left() > window.viewport_size().width * 0.75);
+    assert!(columns[3].right() <= window.viewport_size().width);
+    assert!(columns[3].right() - columns[0].left() > window.viewport_size().width * 0.75);
+    let header_texts = gpui_kit::base::test_support::texts(window);
+    for (key, expected) in [
+        ("integration-th-entry", "条目"),
+        ("integration-th-storage", "存储路径"),
+        ("integration-th-action", "快捷"),
+    ] {
+        assert!(
+            header_texts.iter().any(|t| {
+                t.visible()
+                    && t.path().last() == Some(&ElementId::from(key))
+                    && t.text() == expected
+            }),
+            "表头 {key} 应为「{expected}」"
+        );
+    }
+    let user_cell = window
+        .find(ElementId::from("integration-row-0-user-cell"))
+        .bounds();
+    let project_cell = window
+        .find(ElementId::from("integration-row-0-project-cell"))
+        .bounds();
+    assert!(
+        user_cell.bottom() <= project_cell.origin.y,
+        "存储路径格内用户级行在上、项目级行在下：{user_cell:?} {project_cell:?}"
+    );
+    assert!(
+        project_cell.right() <= columns[3].left(),
+        "存储路径格不越过快捷列"
+    );
     assert!(
         row_text(window, 0)
             .expect("首行")
@@ -194,6 +226,7 @@ fn fingerprint(hook: bool) -> Scenario {
     let row = std::rc::Rc::new(std::cell::Cell::new(None));
     let selected = std::rc::Rc::clone(&row);
     let mut steps = badge_fixture_steps(PageId::Integration);
+    steps.extend(pick_agent("Claude Code"));
     steps.extend([
         ready(),
         click("搜索条目", id("integration-search-input")),
@@ -304,9 +337,13 @@ fn clear_user_skills() -> Step {
 fn action_fixture() -> Vec<Step> {
     let mut steps = vec![clear_user_skills()];
     steps.extend(badge_fixture_steps(PageId::Integration));
-    steps.push(ready());
+    steps.extend(pick_agent("Claude Code"));
     steps.push(Step::ExpectState(Box::new(|studio, window, cx| {
-        expect_integration_selected(studio, window, cx);
+        assert_eq!(
+            integration_state(studio, cx).selected_agent.as_deref(),
+            Some("Claude Code"),
+            "行内动作场景固定 Claude Code 行集"
+        );
         for ix in 0..2 {
             assert!(
                 row_text(window, ix)
@@ -330,7 +367,7 @@ fn expect_skill(user: bool, project: bool) -> Step {
 fn single_actions() -> Scenario {
     let mut steps = action_fixture();
     steps.extend([
-        click("项目级卸载", id("integration-row-0-project-act")),
+        click("项目级卸载", id("integration-row-0-project-cell-act")),
         settle_stable("撤销按钮就绪", "integration-undo-btn"),
         expect_skill(false, false),
         Step::Snapshot("project-undo"),
@@ -338,14 +375,14 @@ fn single_actions() -> Scenario {
         settle_when("项目技能已恢复", |_, window, _| {
             skill_file(Scope::Project, 0).is_file()
                 && !visible(window, "integration-undo-btn")
-                && visible(window, "integration-row-0-project-path")
+                && visible(window, "integration-row-0-project-cell-path")
         }),
         expect_skill(false, true),
         Step::Snapshot("project-restored"),
-        click("用户级安装", id("integration-row-0-user-act")),
-        settle_stable("用户级落点就绪", "integration-row-0-user-path"),
+        click("用户级安装", id("integration-row-0-user-cell-act")),
+        settle_stable("用户级落点就绪", "integration-row-0-user-cell-path"),
         expect_skill(true, true),
-        click("用户级卸载", id("integration-row-0-user-act")),
+        click("用户级卸载", id("integration-row-0-user-cell-act")),
         settle_dialog_stable("高危操作二次确认", "single-confirm-body"),
         Step::ExpectState(Box::new(|_, window, _| {
             let body = text_under(window, "single-confirm-body");
@@ -362,13 +399,13 @@ fn single_actions() -> Scenario {
             !visible(w, "single-confirm-body")
         }),
         expect_skill(true, true),
-        click("再次卸载", id("integration-row-0-user-act")),
+        click("再次卸载", id("integration-row-0-user-cell-act")),
         settle_dialog_stable("确认卸载", "single-confirm-body"),
         click("执行卸载", id("ok")),
         settle_when("用户级已移除", |_, w, _| {
             !skill_file(Scope::User, 0).exists()
-                && visible(w, "integration-row-0-user-act")
-                && !visible(w, "integration-row-0-user-path")
+                && visible(w, "integration-row-0-user-cell-act")
+                && !visible(w, "integration-row-0-user-cell-path")
         }),
         expect_skill(false, true),
         Step::Snapshot("user-uninstalled"),
@@ -418,7 +455,7 @@ fn batch_retry() -> Scenario {
         settle_when("仅失败行重试成功", |_, w, _| {
             skill_file(Scope::User, 1).is_file()
                 && !visible(w, "batch-retry")
-                && visible(w, "integration-row-1-user-path")
+                && visible(w, "integration-row-1-user-cell-path")
         }),
         Step::ExpectState(Box::new(|_, _, _| {
             assert_eq!(
@@ -474,6 +511,7 @@ fn overall_dialog(uninstall: bool) -> Scenario {
         )
     };
     let mut steps = badge_fixture_steps(PageId::Integration);
+    steps.extend(pick_agent("Claude Code"));
     steps.extend([
         ready(),
         click("整体操作", id(button)),
@@ -1123,7 +1161,7 @@ fn mcp_stale_scenario() -> Scenario {
                 tag.bounds()
             );
             let act = window.find(ElementId::from(SharedString::from(format!(
-                "integration-row-{ix}-user-act"
+                "integration-row-{ix}-user-cell-act"
             ))));
             assert!(
                 act.visible() && act.label() == Some("更新"),
