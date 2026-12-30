@@ -247,6 +247,22 @@ fn render_claimed(
 
 fn render_triage_required(triage: &forge_dispatch::claim::TriageRequiredReceipt) -> String {
     let key = format!("{}/{}", triage.slug, triage.local_id);
+    let next = if triage.direct_triage {
+        format!(
+            "由主 Agent 直接复核受阻原因与任务 scope/环境条件后调用 submit_triage(slug=\"{}\", local_id=\"{}\", decision=..., report=...)（scope-mismatch 优先 expand-scope，env-blocked 直接 escalate）；不要派发子代理，也不要自行建卡",
+            triage.slug, triage.local_id
+        )
+    } else {
+        format!(
+            "{}；收到报告与决策后调用 submit_triage(slug=\"{}\", local_id=\"{}\", decision=..., report=...)；不要自行建卡",
+            agent_call(
+                TRIAGE_ANALYST,
+                &placeholder_text(brief::DispatchKind::Triage, &triage.slug, &triage.local_id)
+            ),
+            triage.slug,
+            triage.local_id
+        )
+    };
     [
         format!("⚠ 需要阻塞处置：{key}"),
         format!("- 任务 ID：{}", triage.task_id),
@@ -256,15 +272,7 @@ fn render_triage_required(triage: &forge_dispatch::claim::TriageRequiredReceipt)
             "- 处置余量：已提交 {} / {} 次；剩余修复链深度 {}",
             triage.attempts_used, triage.attempts_limit, triage.fix_chain_remaining
         ),
-        next_step(&format!(
-            "{}；收到报告与决策后调用 submit_triage(slug=\"{}\", local_id=\"{}\", decision=..., report=...)；不要自行建卡",
-            agent_call(
-                TRIAGE_ANALYST,
-                &placeholder_text(brief::DispatchKind::Triage, &triage.slug, &triage.local_id)
-            ),
-            triage.slug,
-            triage.local_id
-        )),
+        next_step(&next),
     ]
     .join("\n")
 }

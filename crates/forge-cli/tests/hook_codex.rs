@@ -342,6 +342,7 @@ fn render_triage_receipt(
         attempts_used: 0,
         attempts_limit: 3,
         fix_chain_remaining: 5,
+        direct_triage: false,
     });
     let ctx = ProbeContext {
         session_id,

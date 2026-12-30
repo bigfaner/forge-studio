@@ -74,6 +74,7 @@ pub struct TriageRequiredReceipt {
     pub attempts_used: u32,
     pub attempts_limit: u32,
     pub fix_chain_remaining: u64,
+    pub direct_triage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -92,6 +92,7 @@ impl TriageDecisionArgs {
             expert: self.expert,
             tiers: self.tiers,
             acceptance_criteria: self.acceptance_criteria,
+            scope_add: None,
             external_container: self.external_container,
             escalation_note: self.escalation_note,
         }
@@ -167,6 +168,20 @@ pub fn render_submit_receipt(slug: &str, local_id: &str, applied: &TriageApplied
             ]
             .join("\n")
         }
+        TriageApplied::ExpandScope {
+            added_count,
+            merged_scope_json: _,
+        } => [
+            format!("✓ 处置已执行：{key}（expand-scope）"),
+            format!("- 任务键：{key}"),
+            "- 动作：expand-scope".to_owned(),
+            format!("- 新增 scope 条目：{added_count}"),
+            "- 源任务状态：已恢复为 pending，可重新领取".to_owned(),
+            next_step(&format!(
+                "调用 claim_task(slug=\"{slug}\") 重新领取该任务并按扩充后的 scope 派发 worker"
+            )),
+        ]
+        .join("\n"),
         TriageApplied::SplitRemainder { card_local_id } => [
             format!("✓ 处置已执行：{key}（split-remainder）"),
             format!("- 任务键：{key}"),

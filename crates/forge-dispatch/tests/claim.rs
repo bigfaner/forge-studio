@@ -13,6 +13,7 @@ use forge_dispatch::schedule::ScheduleLog;
 use forge_task::add::AddTaskInput;
 use forge_task::checkpoints::{CheckpointMark, list_checkpoints};
 use forge_task::machines::{TaskAction, TaskStatus};
+use forge_task::submit::{BlockedInfo, SubmitInput, SubmitResult, submit};
 use forge_task::transition::{TransitionInput, transition_programmatic, transition_via_tool};
 use rusqlite::params;
 use support::{FixedClock, PROJECT_KEY, fixed_clock, open_forge_db};
@@ -886,4 +887,105 @@ fn attempt_claimed_payload_carries_the_open_run_id() {
     let payload: serde_json::Value =
         serde_json::from_str(&events[0].payload_json).expect("payload");
     assert_eq!(payload["run_id"], "run-04");
+}
+
+#[test]
+fn claim_step_returns_direct_triage_for_scope_mismatch_and_env_blocked_without_fix_card() {
+    for (idx, kind) in ["scope-mismatch", "env-blocked"].iter().enumerate() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let shared = open_forge_db(&root.path().join(format!("t-{idx}.db")));
+        let clock = fixed_clock();
+        let added = add(&lock(&shared), &clock, &[]);
+        step(&shared, &clock).expect("initial claim");
+        {
+            let mut conn = lock(&shared);
+            submit(
+                &mut conn,
+                &clock,
+                &SubmitInput {
+                    project_key: PROJECT_KEY,
+                    slug: SLUG,
+                    local_id: &added.local_id,
+                    result: SubmitResult::Blocked,
+                    summary: None,
+                    blocked: Some(BlockedInfo {
+                        reason: &format!("blocked by {kind}"),
+                        kind: Some(kind),
+                        recurrence_of: None,
+                    }),
+                    gates: None,
+                    files: None,
+                    file_groups: None,
+                    commit_hash: None,
+                    ac_results_json: Some("[]"),
+                    evidence: None,
+                    evidence_debt: None,
+                    checkout_root: None,
+                    key_decisions: &[],
+                    notes: None,
+                    session_id: Some(SESSION),
+                },
+            )
+            .expect("submit blocked");
+            let fix_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM task_tasks WHERE fix_of_task_id = ?1",
+                    params![added.task_id],
+                    |row| row.get(0),
+                )
+                .expect("fix count");
+            assert_eq!(fix_count, 0, "{kind} must skip auto fix card");
+        }
+        let receipt = step(&shared, &clock).expect("triage_required step");
+        match receipt {
+            ClaimReceipt::TriageRequired(triage) => {
+                assert!(triage.direct_triage, "{kind} must set direct_triage=true");
+                assert_eq!(triage.local_id, added.local_id);
+            }
+            other => panic!("expected TriageRequired for {kind}, got {other:?}"),
+        }
+    }
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("new-problem.db"));
+    let clock = fixed_clock();
+    let added = add(&lock(&shared), &clock, &[]);
+    step(&shared, &clock).expect("initial claim");
+    {
+        let mut conn = lock(&shared);
+        submit(
+            &mut conn,
+            &clock,
+            &SubmitInput {
+                project_key: PROJECT_KEY,
+                slug: SLUG,
+                local_id: &added.local_id,
+                result: SubmitResult::Blocked,
+                summary: None,
+                blocked: Some(BlockedInfo {
+                    reason: "code defect",
+                    kind: Some("new-problem"),
+                    recurrence_of: None,
+                }),
+                gates: None,
+                files: None,
+                file_groups: None,
+                commit_hash: None,
+                ac_results_json: Some("[]"),
+                evidence: None,
+                evidence_debt: None,
+                checkout_root: None,
+                key_decisions: &[],
+                notes: None,
+                session_id: Some(SESSION),
+            },
+        )
+        .expect("submit new-problem");
+    }
+    let claimed_fix = expect_claimed(step(&shared, &clock).expect("claim auto fix card"));
+    assert!(
+        claimed_fix.local_id.starts_with("fix-"),
+        "new-problem must still auto-derive and claim fix card: {}",
+        claimed_fix.local_id
+    );
 }

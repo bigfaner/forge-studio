@@ -543,6 +543,7 @@ fn triage_receipt(
     let depth = fix_chain_depth(&TaskRepo::new(conn), &candidate.task_id)?;
     let reason = blocked_reason(conn, input.project_key, &candidate.task_id)?;
     let used = attempts_used(conn, clock, input.project_key, &candidate.task_id)?;
+    let direct_triage = is_direct_triage(conn, input.project_key, &candidate.task_id)?;
     Ok(TriageRequiredReceipt {
         task_id: candidate.task_id.clone(),
         slug: input.slug.to_owned(),
@@ -551,7 +552,28 @@ fn triage_receipt(
         attempts_used: used,
         attempts_limit: TRIAGE_ATTEMPTS_LIMIT,
         fix_chain_remaining: FIX_CHAIN_DEPTH_LIMIT.saturating_sub(depth),
+        direct_triage,
     })
+}
+
+fn is_direct_triage(
+    conn: &Connection,
+    project_key: &str,
+    task_id: &str,
+) -> Result<bool, DispatchError> {
+    let has_blocked_settlement: bool = conn.query_row(
+        "SELECT EXISTS(\
+            SELECT 1 FROM task_settlements s \
+            JOIN task_tasks t ON t.id = s.task_id \
+            WHERE t.project_key = ?1 AND s.task_id = ?2 AND s.result = 'blocked'\
+        )",
+        params![project_key, task_id],
+        |row| row.get(0),
+    )?;
+    if !has_blocked_settlement {
+        return Ok(false);
+    }
+    Ok(fix_of_successors(conn, task_id)?.is_empty())
 }
 
 // ---------------------------------------------------------------------------
