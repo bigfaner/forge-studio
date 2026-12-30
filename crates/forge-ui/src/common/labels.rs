@@ -18,6 +18,13 @@ pub(crate) const UNKNOWN_STATUS: &str = "未知状态";
 pub(crate) const ENTRY_FOREIGN_LABEL: &str = "被手改";
 pub(crate) const ENTRY_MISSING_LABEL: &str = "未安装";
 pub(crate) const ORIGIN_BUILTIN_LABEL: &str = "Forge 内置";
+pub(crate) const APP_BUILTIN_LABEL: &str = "应用内置";
+pub(crate) const SUBAGENT_KIND_LABEL: &str = "子代理";
+
+#[must_use]
+pub fn app_builtin_label(app_display: &str) -> String {
+    format!("{app_display}内置")
+}
 pub(crate) const FORGE_CLI_PLACEHOLDER: &str = "<Forge CLI 路径>";
 pub(crate) const FORGE_CLI_NOT_FOUND_LABEL: &str = "未找到 Forge CLI";
 pub(crate) const FORGE_CLI_NOT_FOUND_NOTE: &str = "未找到 Forge CLI，片段以占位路径展示";
@@ -498,6 +505,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn app_builtin_and_subagent_words_use_agent_display_name() {
+        assert_eq!(app_builtin_label("Codex"), "Codex内置");
+        assert_eq!(SUBAGENT_KIND_LABEL, "子代理");
+    }
     #[test]
     fn string_lookup_falls_back_to_unknown() {
         assert_eq!(spec_status_label("awaiting_acceptance").label, "待验收");

@@ -322,7 +322,7 @@ fn selection_of(kind: IntegrationKind) -> Option<SelectionKind> {
     match kind {
         IntegrationKind::Skill => Some(SelectionKind::Skill),
         IntegrationKind::Expert => Some(SelectionKind::Expert),
-        IntegrationKind::Hook | IntegrationKind::Mcp => None,
+        IntegrationKind::Subagent | IntegrationKind::Hook | IntegrationKind::Mcp => None,
     }
 }
 
@@ -352,22 +352,8 @@ fn row_key(row: &IntegrationRow) -> RowKey {
     }
 }
 
-fn cell_is_batch_actionable(state: &CellState) -> bool {
-    matches!(
-        state,
-        CellState::Status(
-            EntryStatus::Missing
-                | EntryStatus::Installed
-                | EntryStatus::Stale
-                | EntryStatus::PendingUninstall
-        )
-    )
-}
-
 fn is_row_batch_selectable(row: &IntegrationRow) -> bool {
-    row.origin != IntegrationOrigin::External
-        && (cell_is_batch_actionable(&row.user.state)
-            || cell_is_batch_actionable(&row.project.state))
+    row.is_batch_selectable()
 }
 
 fn middle_ellipsis(text: &str, width: Pixels) -> String {
@@ -541,7 +527,7 @@ fn snapshot_kind(item: &SingleActionItem) -> Option<CapabilityKind> {
     match item.key.kind {
         IntegrationKind::Skill => Some(CapabilityKind::Skill),
         IntegrationKind::Expert => Some(CapabilityKind::Expert),
-        IntegrationKind::Hook | IntegrationKind::Mcp => None,
+        IntegrationKind::Subagent | IntegrationKind::Hook | IntegrationKind::Mcp => None,
     }
 }
 
@@ -616,10 +602,7 @@ fn batch_item(row: &IntegrationRow, scope: Scope, action: RunAction) -> Option<S
     if !is_row_batch_selectable(row) {
         return None;
     }
-    let cell = match scope {
-        Scope::User => &row.user,
-        Scope::Project => &row.project,
-    };
+    let cell = row.write_scope_cell(scope)?;
     let op = match (action, &cell.state) {
         (RunAction::Install, CellState::Status(EntryStatus::Missing)) => SingleOp::Install,
         (RunAction::Install, CellState::Status(EntryStatus::Stale)) => SingleOp::Update,
@@ -1029,6 +1012,12 @@ fn render_scope_cell(
                 widgets::status_word(ui_status),
             )
         }
+        CellState::AppBuiltin => widgets::pill(cx, widgets::PillVariant::Gray, "随应用"),
+        CellState::NameConflict { ref source } => widgets::pill(
+            cx,
+            widgets::PillVariant::Amber,
+            format!("⚠ 同名 · {source}"),
+        ),
     };
 
     let inline_action = inline_op_for_cell(row, cell);
@@ -1076,6 +1065,7 @@ fn origin_pill_label(origin: IntegrationOrigin) -> &'static str {
         IntegrationOrigin::Builtin => "内置",
         IntegrationOrigin::Custom => "自定义",
         IntegrationOrigin::External => "外部",
+        IntegrationOrigin::AppBuiltin => "应用内置",
     }
 }
 
@@ -1546,24 +1536,41 @@ impl TableDelegate for IntegrationDelegate {
                     .into_any_element()
             }
             1 => self.render_entry(row_ix, row, cx),
-            2 => render_scope_cell(
-                row_ix,
-                Scope::User,
-                &row,
-                &row.user,
-                path_width,
-                &self.page,
-                cx,
-            ),
-            3 => render_scope_cell(
-                row_ix,
-                Scope::Project,
-                &row,
-                &row.project,
-                path_width,
-                &self.page,
-                cx,
-            ),
+            2 => {
+                let builtin_fallback = row
+                    .cell(catalog::PlacementScope::Builtin)
+                    .cloned()
+                    .unwrap_or(ScopeCell {
+                        state: CellState::AppBuiltin,
+                        path: None,
+                        rel_path: None,
+                    });
+                render_scope_cell(
+                    row_ix,
+                    Scope::User,
+                    &row,
+                    row.write_scope_cell(Scope::User)
+                        .unwrap_or(&builtin_fallback),
+                    path_width,
+                    &self.page,
+                    cx,
+                )
+                .into_any_element()
+            }
+            3 => {
+                let absent_fallback = ScopeCell::absent();
+                render_scope_cell(
+                    row_ix,
+                    Scope::Project,
+                    &row,
+                    row.write_scope_cell(Scope::Project)
+                        .unwrap_or(&absent_fallback),
+                    path_width,
+                    &self.page,
+                    cx,
+                )
+                .into_any_element()
+            }
             _ => self.render_shortcut(row_ix, &row),
         }
     }
@@ -2113,9 +2120,8 @@ impl IntegrationPage {
             window.push_notification(Notification::error(CLI_MISSING_NO_RUN).autohide(false), cx);
             return;
         }
-        let cell = match scope {
-            Scope::User => &row.user,
-            Scope::Project => &row.project,
+        let Some(cell) = row.write_scope_cell(scope) else {
+            return;
         };
         let cell_state = &cell.state;
         let item = SingleActionItem {
@@ -2124,7 +2130,9 @@ impl IntegrationPage {
             op,
             target_path: cell.path.clone(),
         };
-        let user_installed = row.user.state.is_installed();
+        let user_installed = row
+            .write_scope_cell(Scope::User)
+            .is_some_and(|cell| cell.state.is_installed());
         if op.is_reversible(scope)
             && !matches!(
                 cell_state,
@@ -2861,7 +2869,7 @@ impl IntegrationPage {
         let kind = match row.kind {
             IntegrationKind::Skill => CapabilityKind::Skill,
             IntegrationKind::Expert => CapabilityKind::Expert,
-            IntegrationKind::Hook | IntegrationKind::Mcp => return,
+            IntegrationKind::Subagent | IntegrationKind::Hook | IntegrationKind::Mcp => return,
         };
         let scope_root = match scope {
             Scope::User => {
@@ -2874,8 +2882,12 @@ impl IntegrationPage {
             },
         };
         let source_path = match scope {
-            Scope::User => row.user.path.clone(),
-            Scope::Project => row.project.path.clone(),
+            Scope::User => row
+                .write_scope_cell(Scope::User)
+                .and_then(|cell| cell.path.clone()),
+            Scope::Project => row
+                .write_scope_cell(Scope::Project)
+                .and_then(|cell| cell.path.clone()),
         }
         .unwrap_or_default();
         let existing_custom = self
@@ -3440,7 +3452,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::catalog::IntegrationOrigin;
+    use crate::catalog::{
+        IntegrationOrigin, IntegrationPlacement, PlacementScope, two_scope_placements,
+    };
 
     #[expect(
         clippy::too_many_arguments,
@@ -3495,10 +3509,12 @@ mod tests {
             origin: IntegrationOrigin::Custom,
             name: "demo".into(),
             summary: String::new(),
+            description: String::new(),
+            source_label: (IntegrationOrigin::Custom).label().to_owned(),
+            source_detail: (IntegrationOrigin::Custom).label().to_owned(),
+            placements: two_scope_placements(ScopeCell::absent(), ScopeCell::no_project()),
             detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
-            user: ScopeCell::absent(),
-            project: ScopeCell::no_project(),
         };
         for state in [
             CellState::Disabled,
@@ -3507,10 +3523,11 @@ mod tests {
             CellState::Status(EntryStatus::Foreign),
             CellState::Status(EntryStatus::Unknown),
         ] {
-            row.user.state = state;
+            row.write_scope_cell_mut(Scope::User).unwrap().state = state;
             assert!(!is_row_batch_selectable(&row));
         }
-        row.user.state = CellState::Status(EntryStatus::Foreign);
+        row.write_scope_cell_mut(Scope::User).unwrap().state =
+            CellState::Status(EntryStatus::Foreign);
         for (status, action, op) in [
             (EntryStatus::Missing, RunAction::Install, SingleOp::Install),
             (EntryStatus::Stale, RunAction::Install, SingleOp::Update),
@@ -3525,7 +3542,7 @@ mod tests {
                 SingleOp::Uninstall,
             ),
         ] {
-            row.project.state = CellState::Status(status);
+            row.write_scope_cell_mut(Scope::Project).unwrap().state = CellState::Status(status);
             assert!(is_row_batch_selectable(&row));
             assert!(batch_item(&row, Scope::User, action).is_none());
             assert_eq!(
@@ -3544,7 +3561,7 @@ mod tests {
             );
         }
         row.origin = IntegrationOrigin::External;
-        row.user.state = CellState::External;
+        row.write_scope_cell_mut(Scope::User).unwrap().state = CellState::External;
         for kind in [
             IntegrationKind::Skill,
             IntegrationKind::Expert,
@@ -3554,12 +3571,57 @@ mod tests {
             row.kind = kind;
             assert!(!is_row_batch_selectable(&row));
             assert_eq!(
-                inline_op_for_cell(&row, &row.user).is_some(),
+                inline_op_for_cell(&row, row.write_scope_cell(Scope::User).unwrap()).is_some(),
                 matches!(kind, IntegrationKind::Skill | IntegrationKind::Expert)
             );
         }
     }
 
+    fn app_builtin_row(kind: IntegrationKind, state: CellState) -> IntegrationRow {
+        IntegrationRow {
+            kind,
+            origin: IntegrationOrigin::AppBuiltin,
+            name: "builtin-demo".into(),
+            summary: String::new(),
+            description: String::new(),
+            source_label: IntegrationOrigin::AppBuiltin.source_label("Codex"),
+            source_detail: "编译内置".to_owned(),
+            detail: catalog::IntegrationRowDetail::Description,
+            hook_entry: None,
+            placements: vec![IntegrationPlacement {
+                scope: PlacementScope::Builtin,
+                cell: ScopeCell {
+                    state,
+                    path: None,
+                    rel_path: None,
+                },
+            }],
+        }
+    }
+
+    #[test]
+    fn app_builtin_rows_offer_neither_batch_nor_write_actions() {
+        for kind in [
+            IntegrationKind::Skill,
+            IntegrationKind::Subagent,
+            IntegrationKind::Expert,
+            IntegrationKind::Hook,
+            IntegrationKind::Mcp,
+        ] {
+            for state in [
+                CellState::Status(EntryStatus::Missing),
+                CellState::Status(EntryStatus::Installed),
+                CellState::Status(EntryStatus::Stale),
+                CellState::Status(EntryStatus::PendingUninstall),
+                CellState::AppBuiltin,
+            ] {
+                let row = app_builtin_row(kind, state);
+                let cell = row.cell(PlacementScope::Builtin).expect("builtin cell");
+                assert!(!is_row_batch_selectable(&row));
+                assert!(inline_op_for_cell(&row, cell).is_none());
+            }
+        }
+    }
     #[test]
     fn table_column_widths_scale_and_clamp() {
         let (entry_w, scope_w) = table_column_widths(px(1084.));
@@ -3967,60 +4029,72 @@ mod tests {
             origin: IntegrationOrigin::Builtin,
             name: "to-spec".into(),
             summary: String::new(),
+            description: String::new(),
+            source_label: (IntegrationOrigin::Builtin).label().to_owned(),
+            source_detail: (IntegrationOrigin::Builtin).label().to_owned(),
+            placements: two_scope_placements(ScopeCell::absent(), ScopeCell::no_project()),
             detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
-            user: ScopeCell::absent(),
-            project: ScopeCell::no_project(),
         };
         let expert = IntegrationRow {
             kind: IntegrationKind::Expert,
             origin: IntegrationOrigin::Custom,
             name: "grilling".into(),
             summary: String::new(),
+            description: String::new(),
+            source_label: (IntegrationOrigin::Custom).label().to_owned(),
+            source_detail: (IntegrationOrigin::Custom).label().to_owned(),
+            placements: two_scope_placements(ScopeCell::absent(), ScopeCell::no_project()),
             detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
-            user: ScopeCell::absent(),
-            project: ScopeCell::no_project(),
         };
         let hook = IntegrationRow {
             kind: IntegrationKind::Hook,
             origin: IntegrationOrigin::Builtin,
             name: "PreToolUse · Bash".into(),
             summary: "forge hook pre-tool".into(),
+            description: String::new(),
+            source_label: (IntegrationOrigin::Builtin).label().to_owned(),
+            source_detail: (IntegrationOrigin::Builtin).label().to_owned(),
+            placements: two_scope_placements(ScopeCell::absent(), ScopeCell::no_project()),
             detail: catalog::IntegrationRowDetail::Description,
             hook_entry: Some(HookEntry::PreToolUse),
-            user: ScopeCell::absent(),
-            project: ScopeCell::no_project(),
         };
         let mcp = IntegrationRow {
             kind: IntegrationKind::Mcp,
             origin: IntegrationOrigin::Builtin,
             name: "forge".into(),
             summary: "forge mcp".into(),
+            description: String::new(),
+            source_label: (IntegrationOrigin::Builtin).label().to_owned(),
+            source_detail: (IntegrationOrigin::Builtin).label().to_owned(),
+            placements: two_scope_placements(ScopeCell::absent(), ScopeCell::no_project()),
             detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
-            user: ScopeCell::absent(),
-            project: ScopeCell::no_project(),
         };
         let ext_hook = IntegrationRow {
             kind: IntegrationKind::Hook,
             origin: IntegrationOrigin::External,
             name: "Stop".into(),
             summary: "echo hi".into(),
+            description: String::new(),
+            source_label: (IntegrationOrigin::External).label().to_owned(),
+            source_detail: (IntegrationOrigin::External).label().to_owned(),
+            placements: two_scope_placements(ScopeCell::absent(), ScopeCell::no_project()),
             detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
-            user: ScopeCell::absent(),
-            project: ScopeCell::no_project(),
         };
         let ext_mcp = IntegrationRow {
             kind: IntegrationKind::Mcp,
             origin: IntegrationOrigin::External,
             name: "github".into(),
             summary: "npx".into(),
+            description: String::new(),
+            source_label: (IntegrationOrigin::External).label().to_owned(),
+            source_detail: (IntegrationOrigin::External).label().to_owned(),
+            placements: two_scope_placements(ScopeCell::absent(), ScopeCell::no_project()),
             detail: catalog::IntegrationRowDetail::Description,
             hook_entry: None,
-            user: ScopeCell::absent(),
-            project: ScopeCell::no_project(),
         };
         assert_eq!(
             nav_event_of(&skill),
@@ -4165,10 +4239,16 @@ mod tests {
             (disabled, CellState::Disabled),
             (unsupported, CellState::Unsupported),
         ] {
-            assert_eq!(row.user.state, state);
-            assert_eq!(row.project.state, state);
-            assert_eq!(inline_op_for_cell(row, &row.user), None);
-            assert_eq!(inline_op_for_cell(row, &row.project), None);
+            assert_eq!(row.write_scope_cell(Scope::User).unwrap().state, state);
+            assert_eq!(row.write_scope_cell(Scope::Project).unwrap().state, state);
+            assert_eq!(
+                inline_op_for_cell(row, row.write_scope_cell(Scope::User).unwrap()),
+                None
+            );
+            assert_eq!(
+                inline_op_for_cell(row, row.write_scope_cell(Scope::Project).unwrap()),
+                None
+            );
             assert!(!is_row_batch_selectable(row));
         }
     }
@@ -4209,7 +4289,8 @@ mod tests {
         );
         assert_eq!(hook.summary, event.command);
         assert!(
-            hook.project
+            hook.write_scope_cell(Scope::Project)
+                .unwrap()
                 .path
                 .as_ref()
                 .expect("project file")
@@ -4261,9 +4342,15 @@ mod tests {
         let mark_stale = |cx: &mut App| {
             page.update(cx, |page, cx| {
                 assert_eq!(page.all_rows[0].name, name);
-                page.all_rows[0].user.state = CellState::Status(EntryStatus::Stale);
+                page.all_rows[0]
+                    .write_scope_cell_mut(Scope::User)
+                    .unwrap()
+                    .state = CellState::Status(EntryStatus::Stale);
                 page.table.update(cx, |table, cx| {
-                    table.delegate_mut().rows[0].user.state = CellState::Status(EntryStatus::Stale);
+                    table.delegate_mut().rows[0]
+                        .write_scope_cell_mut(Scope::User)
+                        .unwrap()
+                        .state = CellState::Status(EntryStatus::Stale);
                     table.refresh(cx);
                 });
                 cx.notify();
@@ -4339,7 +4426,8 @@ mod tests {
                     .iter()
                     .filter(|row| {
                         row.origin == IntegrationOrigin::Builtin
-                            && row.user.state == CellState::Status(EntryStatus::Missing)
+                            && row.write_scope_cell(Scope::User).unwrap().state
+                                == CellState::Status(EntryStatus::Missing)
                     })
                     .map(row_key)
                     .collect();
@@ -4427,12 +4515,22 @@ mod tests {
                 .iter()
                 .find(|r| r.name == "forge")
                 .expect("registry");
-            assert_eq!(registry.user.state, CellState::Registry);
-            assert!(registry.user.rel_path.is_none());
+            assert_eq!(
+                registry.write_scope_cell(Scope::User).unwrap().state,
+                CellState::Registry
+            );
+            assert!(
+                registry
+                    .write_scope_cell(Scope::User)
+                    .unwrap()
+                    .rel_path
+                    .is_none()
+            );
             assert!(!registry.is_installed());
             assert!(
                 registry
-                    .project
+                    .write_scope_cell(Scope::Project)
+                    .unwrap()
                     .path
                     .as_ref()
                     .expect("project MCP")
@@ -4720,7 +4818,7 @@ mod tests {
                 })
                 .expect("后台重扫后应出现正本条目");
             assert_eq!(
-                adopted.user.state,
+                adopted.write_scope_cell(Scope::User).unwrap().state,
                 CellState::Status(EntryStatus::Installed),
                 "同步托管落盘后应直显已安装，绝不落成 Unknown"
             );
@@ -4882,12 +4980,12 @@ mod tests {
                 .expect("后台重扫后应出现正本专家条目");
             assert_eq!(adopted.origin, IntegrationOrigin::Custom);
             assert_ne!(
-                adopted.user.state,
+                adopted.write_scope_cell(Scope::User).unwrap().state,
                 CellState::Status(EntryStatus::Unknown),
                 "取消同步托管落盘后重扫绝不能落成 Unknown"
             );
             assert_eq!(
-                adopted.user.state,
+                adopted.write_scope_cell(Scope::User).unwrap().state,
                 CellState::Status(EntryStatus::Foreign),
                 "同名纳管未同步落盘且原文件与托管渲染存在差异时应标为被手改，绝不落成 Unknown"
             );

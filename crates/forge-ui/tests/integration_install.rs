@@ -1306,7 +1306,10 @@ fn assert_mcp_row_rewritten_as_current(app: &Actions) {
         "重装后应清除残留硬编码 env.FORGE_HOME"
     );
     assert_eq!(
-        mcp_row(app).project.state,
+        mcp_row(app)
+            .write_scope_cell(Scope::Project)
+            .expect("项目级落点")
+            .state,
         forge_ui::catalog::CellState::Status(EntryStatus::Installed),
         "重写后重扫应回到已安装"
     );
@@ -1345,7 +1348,10 @@ fn stale_mcp_row_shows_pending_update_and_update_rewrites_with_overwrite(cx: &mu
     let ix = mcp_row_ix(&app, cx);
     let act = format!("integration-row-{ix}-project-act");
     assert_eq!(
-        mcp_row(&app).project.state,
+        mcp_row(&app)
+            .write_scope_cell(Scope::Project)
+            .unwrap()
+            .state,
         forge_ui::catalog::CellState::Status(EntryStatus::Stale),
         "已登记但内容过期的项目级格应为待更新"
     );
@@ -1358,7 +1364,10 @@ fn stale_mcp_row_shows_pending_update_and_update_rewrites_with_overwrite(cx: &mu
         "Stale 的行内动作应为「更新」"
     );
     assert_eq!(
-        mcp_row(&app).user.state,
+        mcp_row(&app)
+            .write_scope_cell(Scope::User)
+            .expect("用户级落点")
+            .state,
         forge_ui::catalog::CellState::Registry,
         "用户级注册表形态维持「注册表（需手工核对）」"
     );
