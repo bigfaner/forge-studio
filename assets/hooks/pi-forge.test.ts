@@ -186,14 +186,61 @@ fs.appendFileSync(
   }) + "\\n",
 );
 
-process.stdout.write(JSON.stringify({ type: "session", id: "pi-worker-session-1" }) + "\\n");
-process.stdout.write(JSON.stringify({ type: "turn_start" }) + "\\n");
-process.stdout.write(
-  JSON.stringify({
-    type: "message_end",
-    message: { role: "assistant", content: [{ type: "text", text: "worker done" }] },
-  }) + "\\n",
-);
+const mode = process.env.FAKE_PI_MODE || "normal";
+if (mode === "multi-turn-stream") {
+  process.stdout.write(JSON.stringify({ type: "session", id: "pi-worker-stream-1" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "turn_start" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "tool_execution_start", toolName: "read" }) + "\\n");
+  process.stdout.write(
+    JSON.stringify({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "step 1" }],
+        usage: { input: 100, output: 25, cacheRead: 10, cacheWrite: 0, totalTokens: 135, cost: { total: 0.0015 } },
+      },
+    }) + "\\n",
+  );
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({ type: "turn_start" }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "tool_execution_start", toolName: "edit" }) + "\\n");
+    process.stdout.write(
+      JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "final streamed answer" }],
+          usage: { input: 200, output: 50, cacheRead: 20, cacheWrite: 5, totalTokens: 275, cost: { total: 0.0035 } },
+        },
+      }) + "\\n",
+    );
+    process.exit(0);
+  }, 30);
+} else if (mode === "nonzero-exit") {
+  process.stdout.write(JSON.stringify({ type: "session", id: "pi-worker-fail-1" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "tool_execution_start", toolName: "bash" }) + "\\n");
+  for (let i = 1; i <= 59; i += 1) {
+    process.stderr.write(\`stderr line \${i}: diagnostic noise\\n\`);
+  }
+  process.stderr.write("stderr line 60: STDERR_TAIL_SENTINEL\\n");
+  process.exit(42);
+} else if (mode === "ignore-sigterm") {
+  process.on("SIGTERM", () => {});
+  process.stdout.write(JSON.stringify({ type: "session", id: "pi-worker-abort-1" }) + "\\n");
+  if (process.env.FAKE_PI_READY_FILE) {
+    fs.writeFileSync(process.env.FAKE_PI_READY_FILE, "ready", "utf8");
+  }
+  setInterval(() => {}, 1000);
+} else {
+  process.stdout.write(JSON.stringify({ type: "session", id: "pi-worker-session-1" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "turn_start" }) + "\\n");
+  process.stdout.write(
+    JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "worker done" }] },
+    }) + "\\n",
+  );
+}
 `;
 
   fs.writeFileSync(scriptPath, source, "utf8");
@@ -263,6 +310,8 @@ describe("pi-forge extension", () => {
       FORGE_AGENT_ID: process.env.FORGE_AGENT_ID,
       FORGE_AGENT_TYPE: process.env.FORGE_AGENT_TYPE,
       FORGE_ROOT_SESSION_ID: process.env.FORGE_ROOT_SESSION_ID,
+      FAKE_PI_MODE: process.env.FAKE_PI_MODE,
+      FAKE_PI_READY_FILE: process.env.FAKE_PI_READY_FILE,
       PATH: process.env.PATH,
       HOME: process.env.HOME,
       USERPROFILE: process.env.USERPROFILE,
@@ -272,6 +321,8 @@ describe("pi-forge extension", () => {
     delete process.env.FORGE_AGENT_TYPE;
     delete process.env.FORGE_ROOT_SESSION_ID;
     delete process.env.PI_CODING_AGENT_DIR;
+    delete process.env.FAKE_PI_MODE;
+    delete process.env.FAKE_PI_READY_FILE;
   });
 
   afterEach(() => {
@@ -882,4 +933,286 @@ describe("pi-forge extension", () => {
     expect(forgeCalls[0].stdinJson.agent_type).toBe("feature-builder");
     expect(forgeCalls[0].stdinJson.session_id).toBe("root-session-xyz");
   });
+
+  test("forge_subagent parses --mode json multi-turn stream and emits structured onUpdate progress", async () => {
+    const fakeForge = createFakeForge(tempDir);
+    const fakePi = createFakePi(tempDir);
+    process.env.PATH = `${fakePi.binDir}${path.delimiter}${savedEnv.PATH ?? ""}`;
+    process.env.FAKE_PI_MODE = "multi-turn-stream";
+
+    const projectDir = path.join(tempDir, "project");
+    writeExpertFile(path.join(projectDir, ".pi"), "feature-builder", "---\ntools: read, edit\n---\nBuilder");
+
+    const register = await loadExtensionWithConfig(tempDir, {
+      exe: fakeForge.exe,
+      hooks: {
+        "pre-tool-use": true,
+        "worker-start": false,
+        "worker-stop": false,
+        stop: true,
+      },
+    });
+    const mockPi = createMockPiApi();
+    register(mockPi.api);
+    const tool = mockPi.getTool("forge_subagent")!;
+
+    const updates: Array<{
+      content: Array<{ text: string }>;
+      details: {
+        turns: number;
+        lastTool: string | null;
+        sessionId: string | null;
+        usage: { totalTokens: number; cost: number };
+      };
+    }> = [];
+
+    const res = (await tool.execute(
+      "tc-stream",
+      { subagent_type: "feature-builder", prompt: "stream work" },
+      undefined,
+      (u: unknown) => updates.push(u as (typeof updates)[number]),
+      makeCtx("root-sid-stream", projectDir),
+    )) as {
+      content: Array<{ text: string }>;
+      details: {
+        ok: boolean;
+        session_id: string;
+        turns: number;
+        lastTool: string;
+        usage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: number };
+      };
+    };
+
+    expect(updates.length).toBeGreaterThanOrEqual(6);
+    expect(updates[0].details.turns).toBe(1);
+    expect(updates[0].details.lastTool).toBeNull();
+    expect(updates[1].details.lastTool).toBe("read");
+    expect(updates[2].details.usage.totalTokens).toBe(135);
+    expect(updates[2].details.usage.cost).toBeCloseTo(0.0015, 6);
+
+    const lastUpdate = updates.at(-1)!;
+    expect(lastUpdate.details.turns).toBe(2);
+    expect(lastUpdate.details.lastTool).toBe("edit");
+    expect(lastUpdate.details.usage.totalTokens).toBe(410);
+    expect(lastUpdate.details.usage.cost).toBeCloseTo(0.005, 6);
+    expect(lastUpdate.content[0].text).toContain("turn=2");
+    expect(lastUpdate.content[0].text).toContain("tool=edit");
+    expect(lastUpdate.content[0].text).toContain("tokens=410");
+
+    expect(res.details.ok).toBe(true);
+    expect(res.details.session_id).toBe("pi-worker-stream-1");
+    expect(res.details.turns).toBe(2);
+    expect(res.details.lastTool).toBe("edit");
+    expect(res.details.usage).toEqual({
+      input: 300,
+      output: 75,
+      cacheRead: 30,
+      cacheWrite: 5,
+      totalTokens: 410,
+      cost: expect.closeTo(0.005, 6),
+    });
+    expect(res.content[0].text).toContain("final streamed answer");
+    expect(res.content[0].text).toContain("[forge_subagent session_id=pi-worker-stream-1]");
+  });
+
+  test("forge_subagent sets --session-dir, passes validated resume_session_id, and rejects path traversal", async () => {
+    const fakeForge = createFakeForge(tempDir);
+    const fakePi = createFakePi(tempDir);
+    process.env.PATH = `${fakePi.binDir}${path.delimiter}${savedEnv.PATH ?? ""}`;
+
+    const projectDir = path.join(tempDir, "project");
+    const homeDir = path.join(tempDir, "home");
+    const piCodingDir = path.join(tempDir, "pi-coding-dir");
+    process.env.HOME = homeDir;
+    process.env.USERPROFILE = homeDir;
+    writeExpertFile(path.join(projectDir, ".pi"), "builder", "---\ntools: read\n---\nBuilder");
+
+    const register = await loadExtensionWithConfig(tempDir, {
+      exe: fakeForge.exe,
+      hooks: {
+        "pre-tool-use": true,
+        "worker-start": false,
+        "worker-stop": false,
+        stop: true,
+      },
+    });
+    const mockPi = createMockPiApi();
+    register(mockPi.api);
+    const tool = mockPi.getTool("forge_subagent")!;
+
+    const firstRes = (await tool.execute(
+      "tc-1",
+      { subagent_type: "builder", prompt: "first" },
+      undefined,
+      undefined,
+      makeCtx("sid-sess", projectDir),
+    )) as { details: { session_id: string } };
+    expect(firstRes.details.session_id).toBe("pi-worker-session-1");
+
+    process.env.PI_CODING_AGENT_DIR = piCodingDir;
+    await tool.execute(
+      "tc-2",
+      { subagent_type: "builder", prompt: "second", resume_session_id: "01a2c6e7-7d4c-73b4-b835-96cc5ee931ac" },
+      undefined,
+      undefined,
+      makeCtx("sid-sess", projectDir),
+    );
+
+    const invocations = fakePi.readInvocations();
+    expect(invocations).toHaveLength(2);
+    expect(invocations[0].argv[invocations[0].argv.indexOf("--session-dir") + 1]).toBe(
+      path.join(homeDir, ".pi", "agent", "sessions", "forge-subagents"),
+    );
+    expect(invocations[0].argv).not.toContain("--session");
+
+    expect(invocations[1].argv[invocations[1].argv.indexOf("--session-dir") + 1]).toBe(
+      path.join(piCodingDir, "sessions", "forge-subagents"),
+    );
+    expect(invocations[1].argv[invocations[1].argv.indexOf("--session") + 1]).toBe(
+      "01a2c6e7-7d4c-73b4-b835-96cc5ee931ac",
+    );
+
+    for (const badId of ["../escape", "dir/id", "id;rm", "has space", ""]) {
+      const badRes = (await tool.execute(
+        "tc-bad",
+        { subagent_type: "builder", prompt: "bad", resume_session_id: badId },
+        undefined,
+        undefined,
+        makeCtx("sid-sess", projectDir),
+      )) as { isError?: boolean; content: Array<{ text: string }> };
+      expect(badRes.isError).toBe(true);
+      expect(badRes.content[0].text).toContain("Invalid resume_session_id");
+    }
+    expect(fakePi.readInvocations()).toHaveLength(2);
+  });
+
+  test("forge_subagent calls worker-stop on normal/nonzero-exit and returns structured stderr tail diagnosis", async () => {
+    const fakeForge = createFakeForge(tempDir);
+    const fakePi = createFakePi(tempDir);
+    process.env.PATH = `${fakePi.binDir}${path.delimiter}${savedEnv.PATH ?? ""}`;
+
+    const projectDir = path.join(tempDir, "project");
+    writeExpertFile(path.join(projectDir, ".pi"), "builder", "---\ntools: read\n---\nBuilder");
+
+    const register = await loadExtensionWithConfig(tempDir, {
+      exe: fakeForge.exe,
+      hooks: {
+        "pre-tool-use": true,
+        "worker-start": true,
+        "worker-stop": true,
+        stop: true,
+      },
+    });
+    const mockPi = createMockPiApi();
+    register(mockPi.api);
+    const tool = mockPi.getTool("forge_subagent")!;
+
+    const okRes = (await tool.execute(
+      "tc-ok",
+      { subagent_type: "builder", prompt: "ok" },
+      undefined,
+      undefined,
+      makeCtx("sid-exit", projectDir),
+    )) as { details: { ok: boolean; agentId: string } };
+    expect(okRes.details.ok).toBe(true);
+
+    process.env.FAKE_PI_MODE = "nonzero-exit";
+    const failRes = (await tool.execute(
+      "tc-fail",
+      { subagent_type: "builder", prompt: "y".repeat(16_385) },
+      undefined,
+      undefined,
+      makeCtx("sid-exit", projectDir),
+    )) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+      details: { ok: boolean; exitCode: number; stderrTail: string; agentId: string; session_id: string };
+    };
+
+    expect(failRes.isError).toBe(true);
+    expect(failRes.details.ok).toBe(false);
+    expect(failRes.details.exitCode).toBe(42);
+    expect(failRes.details.session_id).toBe("pi-worker-fail-1");
+    expect(failRes.details.stderrTail).toContain("STDERR_TAIL_SENTINEL");
+    expect(failRes.content[0].text).toContain("exit_code=42");
+    expect(failRes.content[0].text).toContain("STDERR_TAIL_SENTINEL");
+
+    const calls = fakeForge.readCalls();
+    expect(calls.map((c) => c.argv[1])).toEqual(["worker-start", "worker-stop", "worker-start", "worker-stop"]);
+    expect(calls[1].stdinJson.agent_id).toBe(calls[0].stdinJson.agent_id);
+    expect(calls[3].stdinJson.agent_id).toBe(calls[2].stdinJson.agent_id);
+
+    for (const inv of fakePi.readInvocations()) {
+      for (const p of inv.appendSystemPrompts) {
+        expect(fs.existsSync(p.path)).toBe(false);
+      }
+      if (inv.promptFile) {
+        expect(fs.existsSync(inv.promptFile.path)).toBe(false);
+      }
+    }
+  });
+
+  test("forge_subagent escalates SIGTERM to SIGKILL on abort, calls worker-stop, and cleans temp files", async () => {
+    const fakeForge = createFakeForge(tempDir);
+    const fakePi = createFakePi(tempDir);
+    process.env.PATH = `${fakePi.binDir}${path.delimiter}${savedEnv.PATH ?? ""}`;
+    process.env.FAKE_PI_MODE = "ignore-sigterm";
+    const readyFile = path.join(tempDir, "pi-ready.flag");
+    process.env.FAKE_PI_READY_FILE = readyFile;
+
+    const projectDir = path.join(tempDir, "project");
+    writeExpertFile(path.join(projectDir, ".pi"), "builder", "---\ntools: read\n---\nBuilder");
+
+    const register = await loadExtensionWithConfig(tempDir, {
+      exe: fakeForge.exe,
+      hooks: {
+        "pre-tool-use": true,
+        "worker-start": true,
+        "worker-stop": true,
+        stop: true,
+      },
+    });
+    const mockPi = createMockPiApi();
+    register(mockPi.api);
+    const tool = mockPi.getTool("forge_subagent")!;
+
+    const abortController = new AbortController();
+    const execPromise = tool.execute(
+      "tc-abort",
+      { subagent_type: "builder", prompt: "z".repeat(16_385) },
+      abortController.signal,
+      undefined,
+      makeCtx("sid-abort", projectDir),
+    ) as Promise<{
+      isError?: boolean;
+      details: { ok: boolean; signal: string | null; agentId: string };
+    }>;
+
+    const deadline = Date.now() + 4000;
+    while (!fs.existsSync(readyFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(fs.existsSync(readyFile)).toBe(true);
+    abortController.abort();
+
+    const abortRes = await execPromise;
+    expect(abortRes.isError).toBe(true);
+    expect(abortRes.details.ok).toBe(false);
+    if (process.platform !== "win32") {
+      expect(abortRes.details.signal).toBe("SIGKILL");
+    }
+
+    const calls = fakeForge.readCalls();
+    expect(calls.map((c) => c.argv[1])).toEqual(["worker-start", "worker-stop"]);
+    expect(calls[1].stdinJson.agent_id).toBe(calls[0].stdinJson.agent_id);
+
+    const invocations = fakePi.readInvocations();
+    expect(invocations).toHaveLength(1);
+    for (const p of invocations[0].appendSystemPrompts) {
+      expect(fs.existsSync(p.path)).toBe(false);
+    }
+    if (invocations[0].promptFile) {
+      expect(fs.existsSync(invocations[0].promptFile.path)).toBe(false);
+    }
+  }, 10_000);
 });

@@ -428,12 +428,12 @@ export default function registerPiForge(pi: PiExtensionApi): void {
           return errorResult("prompt must be a non-empty string");
         }
 
-        const resumeSessionId =
-          typeof params.resume_session_id === "string" && params.resume_session_id.length > 0
-            ? params.resume_session_id
-            : undefined;
-        if (resumeSessionId !== undefined && !RESUME_SESSION_ID_RE.test(resumeSessionId)) {
-          return errorResult(`Invalid resume_session_id: ${resumeSessionId}`);
+        let resumeSessionId: string | undefined;
+        if (params.resume_session_id !== undefined) {
+          if (typeof params.resume_session_id !== "string" || !RESUME_SESSION_ID_RE.test(params.resume_session_id)) {
+            return errorResult(`Invalid resume_session_id: ${String(params.resume_session_id)}`);
+          }
+          resumeSessionId = params.resume_session_id;
         }
 
         const effectiveCwd =
@@ -758,15 +758,18 @@ export default function registerPiForge(pi: PiExtensionApi): void {
             },
           };
         } finally {
-          if (workerLifecycleStarted && config?.hooks["worker-stop"] && config.exe) {
-            runForgeHook(config.exe, "worker-stop", {
-              session_id: rootSessionId,
-              cwd: effectiveCwd,
-              agent_id: agentId,
-              agent_type: subagentType,
-            });
+          try {
+            if (workerLifecycleStarted && config?.hooks["worker-stop"] && config.exe) {
+              runForgeHook(config.exe, "worker-stop", {
+                session_id: rootSessionId,
+                cwd: effectiveCwd,
+                agent_id: agentId,
+                agent_type: subagentType,
+              });
+            }
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
           }
-          fs.rmSync(tmpDir, { recursive: true, force: true });
         }
       },
     });
