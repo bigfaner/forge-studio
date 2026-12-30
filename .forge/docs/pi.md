@@ -145,7 +145,7 @@ forge-studio:managed-hook:end */
   1. 项目级：`<cwd>/.pi/agents/<subagent_type>.md`
   2. 用户级：`$PI_CODING_AGENT_DIR/agents/<subagent_type>.md`（未设置时回退 `~/.pi/agent/agents/<subagent_type>.md`）
 - **系统提示词**：保留 Pi 默认系统提示词，通过两次 `--append-system-prompt <tmpFile>` 依次追加专家档案正文与 `worker-start` 返回的 `additionalContext`。
-- **内置工具隔离（`--tools`）**：仅从专家 frontmatter `tools` 提取 Pi 内置工具子集（`read`、`grep`、`find`、`ls`、`edit`、`write`、`bash`）传给 `--tools`；`mcp__forge__*` 不写入 `--tools`，保持 Pi 放通并由内核 `pre-tool-use` 统一裁决白名单。
+- **内置工具隔离与 MCP 透传（`--tools`）**：从专家 frontmatter `tools` 提取 Pi 内置工具子集（`read`、`grep`、`find`、`ls`、`edit`、`write`、`bash`）传给 `--tools`；当专家声明了任意 `mcp__forge__*` 工具时，自动附加 `mcp__forge__*`（实测 Pi 1.12.0 在传入 `--tools` 且未列 `mcp__forge__*` 时会丢弃 MCP 工具），具体单个 MCP 工具白名单仍由内核 `pre-tool-use` 统一裁决。
 - **模型与思考继承**：专家未指定 `model` 时自动继承主会话 `provider/id`；存在思考级别时透传 `--thinking`。
 - **超长 Prompt**：超过 `16,384` 字节时自动写入临时文件并以 `@<tmpFile>` 传入，避免命令行参数长度超限。
 
