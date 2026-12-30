@@ -46,7 +46,7 @@ type Row = (
     Option<&'static str>,
 );
 
-/// HookSpecific 格（claude、codex 共用同一张表，各跑一遍）。
+/// HookSpecific 格（claude、codex、pi 共用同一张表，各跑一遍）。
 fn hookspec_rows(agent: Agent) -> Vec<Row> {
     vec![
         (
@@ -263,6 +263,7 @@ fn decision_stop_rows() -> Vec<Row> {
 fn matrix() -> Vec<Row> {
     let mut rows = hookspec_rows(Agent::ClaudeCode);
     rows.extend(hookspec_rows(Agent::Codex));
+    rows.extend(hookspec_rows(Agent::Pi));
     rows.extend(decision_pre_and_start_rows());
     rows.extend(decision_stop_rows());
     rows
@@ -289,8 +290,8 @@ fn matrix_enumerates_all_format_entry_shape_cells() {
     let rows = matrix();
     assert_eq!(
         rows.len(),
-        72,
-        "矩阵应含 claude/codex/agy × 4 入口 × 6 形状全格"
+        96,
+        "矩阵应含 claude/codex/agy/pi × 4 入口 × 6 形状全格"
     );
     for agent in AGENTS {
         let own: Vec<&Row> = rows.iter().filter(|(a, ..)| *a == agent).collect();

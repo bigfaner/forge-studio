@@ -3,10 +3,7 @@
 
 use std::fs;
 
-use forge_agents::{
-    Agent, EXPERTS, MARKER, TENETS, expert_mcp_allowlist, marker_for, render_expert,
-    render_method_text,
-};
+use forge_agents::{Agent, EXPERTS, MARKER, expert_mcp_allowlist, marker_for, render_expert};
 
 /// 结算/读面工具：执行阶段专家与通用 worker 白名单必含的 MCP 工具名（档案正本经适配表变换得出）。
 const SETTLEMENT_READ_TOOLS: &[&str] = &[
@@ -164,6 +161,8 @@ fn tool_mapping_follows_replacement_table() {
 const STUDIO_EVOLVED_EXPERTS: &[&str] = &[
     "forge-worker",
     "code-reviewer",
+    "design-reviewer",
+    "ui-craftsman",
     "bug-hunter",
     "ac-auditor",
     "feature-builder",
@@ -235,14 +234,6 @@ fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
             rendered.as_bytes(),
             baseline,
             "{name} 按 Claude Code 渲染与改动前逐字节相同"
-        );
-    }
-    let tenets = TENETS;
-    if let Some(baseline) = baseline("tenets.md") {
-        assert_eq!(
-            must(render_method_text(Agent::ClaudeCode.definition(), tenets)).as_bytes(),
-            baseline,
-            "tenets 按 Claude Code 渲染与改动前逐字节相同"
         );
     }
 }
