@@ -7,6 +7,7 @@ pub(crate) enum AgentArg {
     #[value(name = "agy")]
     Antigravity,
     Codex,
+    Pi,
 }
 
 impl From<AgentArg> for Agent {
@@ -15,6 +16,7 @@ impl From<AgentArg> for Agent {
             AgentArg::Claude => Agent::ClaudeCode,
             AgentArg::Antigravity => Agent::Antigravity,
             AgentArg::Codex => Agent::Codex,
+            AgentArg::Pi => Agent::Pi,
         }
     }
 }
@@ -39,7 +41,7 @@ impl std::fmt::Display for Scope {
 pub(crate) struct InstallArgs {
     #[arg(
         long,
-        help = "目标 agent，只接受 claude、agy 或 codex，其余值报错退出码 2"
+        help = "目标 agent，只接受 claude、agy、codex 或 pi，其余值报错退出码 2"
     )]
     pub(crate) agent: AgentArg,
 
