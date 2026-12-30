@@ -103,7 +103,7 @@ flowchart TB
 - **内置子代理全集**：`default`、`explorer`、`worker`（`core/src/agent/role.rs`）；app-server 无 agent types 读面。
 - **假设**：同一 `<marketplace>/<plugin>` 下多个版本目录时取最高 SemVer 是本仓规格假设，非官方口径。
 
-信息源：[studio-integration-builtin-probe/spec.md §3](../specs/studio-integration-builtin-probe/spec.md)。
+信息源：[codex 仓库 rust-v0.180.0 的 codex-rs/skills](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills) 与本机 `~/.codex` 取证。
 
 ## 8. 版本基线说明（`0.177.4` 与 `0.156.1`）
 
