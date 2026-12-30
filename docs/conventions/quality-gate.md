@@ -16,12 +16,10 @@
 
 - 质量门的执行单位是改动面，不是任务数：任务卡内用 `cargo gate --changed`（反向依赖闭包，含消费本改动的下游 crate 的 golden 与快照）；手点 `-p <crate>` 只在确知无下游消费时用。全量门禁只在整批收口或合并点跑一次。
 - 提交前跑 `cargo gate` 全绿；任务循环收尾跑一次不带参数的全量。
-- **结果只看末行标记** `GATE RESULT: PASSED|FAILED`，不读管道后的退出码（详见 `lints/README.md`「结果读取协议」）。红时末行之前有一段多行回执：`只复跑：` 下的命令逐条跑（廉价项在前），`未执行：` 列出被跳过的重量级步骤——照抄复跑，不整套重跑；跳过的步骤修复后整套复跑时自动再验。
-- **gate 有红项时只复跑汇总列出的失败项：先修并复跑廉价项（forge-lints / ast-grep / comment-density / fmt），再复跑其余失败项**，修一组跑一组；不读输出整套重跑属无效动作。
+- **结果只看末行标记** `GATE RESULT: PASSED|FAILED`，不读管道后的退出码（回执格式与跳步说明见 `lints/README.md`「结果读取协议」）。
+- **gate 有红项时只复跑汇总列出的失败项**：先修并复跑廉价项（`forge-lints` / `ast-grep` / `comment-density` / `fmt`），再复跑其余失败项，修一组跑一组；禁止不读回执直接整套重跑。
 - 质量门与任务一律 run-once，禁用 `--watch`。
 - 迭代中只用 `cargo check -p` 与 `cargo test -p <crate> <过滤>`，不跑全量；不自设 `CARGO_TARGET_DIR`。
 - 参数见 `cargo gate -h`，明细见 `lints/README.md`，新增流程见 `lints/AGENTS.md`。
 
-## 后台编译与文件锁
-
-后台 cargo 编译未结束时，不编辑正在被编译的 crate 的源文件：rustc 此期间持有源文件句柄，写入会报 `ReplaceFileW EIO` 时**不重试同一文件、不长睡眠**——先改别的文件，等编译结束再回来。锁源处理见 `windows.md`。
+- 后台编译占用源文件（`ReplaceFileW EIO`）的处理方式见 `docs/conventions/windows.md`。

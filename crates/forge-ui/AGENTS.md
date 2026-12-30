@@ -14,7 +14,7 @@
 - 迭代期只用单场景过滤跑；全量走查只在出证据时跑一次。
 - 走查同一形态连红 3 次，不再改一处跑一次：切最小复现（单独一个场景、最少夹具），或先打印状态。
 - 不用截图取色探像素来找问题：颜色与位置先从 bounds.json 与集成测试的 bounds 断言定位，像素探针只做最终断言。
-- cargo 编译期间不编辑被编译的源文件：rustc 持有句柄，写入报 `ReplaceFileW EIO`，先改别的文件，等编译结束再回来。EIO 时不要改用 shell 命令整文件重写源码——编码会坏（见 `docs/conventions/windows.md`）。
+- 后台编译占用源文件（`ReplaceFileW EIO`）的处理见 `docs/conventions/windows.md`。
 - 编译报 `E0786 found invalid metadata files` / `E0463 can't find crate`：构建产物损坏，`cargo clean -p <crate>` 一次后重跑，不原样重试。
 
 ## 读与写的线程
