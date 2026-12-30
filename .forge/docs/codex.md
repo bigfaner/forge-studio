@@ -1,7 +1,6 @@
 # OpenAI Codex（codex-cli）事实依据与能力核销
 
-> 依据 2026-12-15 本机实测与规格核销整理，基准版本为 `codex-cli 0.177.4`（`/opt/homebrew/bin/codex`，macOS，`multi_agent = true`、`hooks = true`）。
-> 2026-12-29 增补「系统技能、插件缓存与内置子代理」节；该节取证版本为 `codex-cli 0.180.0`。
+> 取证日期与版本：2026-12-15 / `codex-cli 0.177.4`（`/opt/homebrew/bin/codex`，macOS，`multi_agent = true`、`hooks = true`）；2026-12-29 / `codex-cli 0.180.0`（系统技能、插件缓存与内置子代理）。
 > 信息源：[codex-install/spec.md](../specs/codex-install/spec.md)、[codex-dispatch/spec.md](../specs/codex-dispatch/spec.md)、[codex-hook-dispatch/README.md](../spikes/codex-hook-dispatch/README.md)。
 
 ## 1. 定位与定制目录总览

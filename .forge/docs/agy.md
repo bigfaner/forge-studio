@@ -1,7 +1,7 @@
 # Antigravity CLI（agy）特性与能力
 
 > 依据 Google Antigravity 官方文档整理，取数日期 2026-12-13。每节末列出信息源。
-> 2026-12-29 增补内置项、插件清单字段与同名优先级；取证版本为 `agy 1.6.5` / Antigravity App `44.9.1`。
+> 内置项、插件清单字段与同名优先级的取证日期为 2026-12-29，版本为 `agy 1.6.5` / Antigravity App `44.9.1`。
 > 文档中的版本号是官方标注的最低版本（CLI 为 `v1.5.x`，App 为 `v2.xx.x`）。
 > 任一文档页在去掉末尾斜杠后加 `.md` 即得 Markdown 原文（如 `https://antigravity.google/docs/hooks.md`；带上末尾斜杠会 404）；全量索引见 [llms.txt](https://antigravity.google/llms.txt)。
 
@@ -100,7 +100,7 @@ flowchart TB
 
 ## 6. 子代理与多 agent
 
-- **内置子代理**：`research`、`browser`、`self`。
+- **内置子代理**：`research`、`browser`、`image-generator`、`self`。
 - **自定义子代理**：`.agents/agents/<name>/agent.md` 或 `~/.gemini/config/agents/<name>/agent.md`（每位专家一个目录，文件名固定 `agent.md`；App 的 Agents 面板与 CLI 同一布局，2026-12-13 真机核对），YAML frontmatter 含 `name`、`description`、`tools`、`model`（`inherit`/`flash`/`pro`）、`commandExecutionPolicy`、`mainAgent`、`subagent`。
 - **生命周期**：running → idle（收到消息可唤醒）→ killed；嵌套上限 10 层；子代理继承父 agent 的权限范围。
 - **`/agents` 面板**：监控与终止子代理、查看其完整推理日志、切换主 agent。
@@ -113,8 +113,7 @@ flowchart TB
 - **已知缺陷**：`tools` 里写了未映射或拼错的工具名会导致子代理挂起。
 - **没有待办工具**：内置工具表里没有 TodoWrite 的对应项（[SDK Tools](https://antigravity.google/docs/sdk/tools/)）。官方 Claude Code 迁移表把 `Bash` 映射为 `run_command` 与 `manage_task`，后者管后台命令与定时器（[Migrate from Claude Code](https://antigravity.google/docs/migration/claude-code/)）。
 
-- **2026-12-29 内置子代理取证**：全集为 `research`、`browser`、`image-generator`、`self`；其中 `image-generator` 的本机证据是 Antigravity App 44.9.1 `language_server.exe` 名字字符串。
-- **无 CLI 注册表读面**：`agy agents` 在 `agy 1.6.5` 下输出为空，且无 `--json`。
+- **2026-12-29 取证**：`agy agents` 在 `agy 1.6.5` 下输出为空，且无 `--json`；无 CLI 注册表读面。
 
 信息源：[Custom subagents](https://antigravity.google/docs/subagents/)、[Agents command](https://antigravity.google/docs/cli/commands/agents/)、[Feature overview](https://antigravity.google/docs/features/)
 
@@ -206,13 +205,13 @@ flowchart TB
 
 - 扫描深度一层；更深的需在 `skills.json` / `rules.json` / `agents.json` / `plugins.json` 清单里登记。
 - CLI 额外读 `~/.gemini/antigravity-cli/skills/` 与 `~/.gemini/skills/`，App 不读。
-- **内置技能**：磁盘不可见。2026-12-29 取证名单为 `agy-customizations`、`antigravity-guide`、`migrate-workflows`、`migrate-agent-settings`、`env-setup`；名单由官方部分枚举与 App 44.9.1 `language_server.exe` 名字字符串合并确认。
-- **内置项编译位置证据**：App 44.9.1 的 `language_server.exe` 含上述技能与子代理名字字符串；内置技能在磁盘上无独立技能目录。
+- **内置技能**：磁盘不可见。2026-12-29 取证名单为 `agy-customizations`、`antigravity-guide`、`migrate-workflows`、`migrate-agent-settings`、`env-setup`；官方文档分别点名相关技能或命令，其中 `env-setup` 见 Remote Agents 文档。
+- **内置项编译位置证据**：App 44.9.1 的 `language_server.exe` 含前四项技能与四个内置子代理名字字符串；`env-setup` 未在该二进制中命中，内置技能在磁盘上无独立技能目录。
 - 同名时优先级：仓库内个人目录 > 工作区 > `~/.gemini/config/` > `~/.agents/skills` > 内置。
 - 规则与技能每轮重读，改动下一条消息生效。
 - 预算：规则合计 20,000 token；技能、子代理、MCP 工具合计另 20,000 token。
 
-信息源：[Customization discovery](https://antigravity.google/docs/customization-discovery/)、[Skills](https://antigravity.google/docs/skills/)、[Rules](https://antigravity.google/docs/rules/)、[Plugins](https://antigravity.google/docs/plugins/)、[Build plugins](https://antigravity.google/docs/build-plugins/)
+信息源：[Customization discovery](https://antigravity.google/docs/customization-discovery/)、[Skills](https://antigravity.google/docs/skills/)、[Rules](https://antigravity.google/docs/rules/)、[Plugins](https://antigravity.google/docs/plugins/)、[Build plugins](https://antigravity.google/docs/build-plugins/)、[Customizations command](https://antigravity.google/docs/commands/agy-customizations/)、[Antigravity guide command](https://antigravity.google/docs/commands/antigravity-guide/)、[Workflows to skills migration](https://antigravity.google/docs/migration/workflows-to-skills/)、[Migrate from Codex](https://antigravity.google/docs/migration/codex/)、[Remote Agents](https://antigravity.google/docs/remote-agents/)
 
 ## 11. Hooks
 
