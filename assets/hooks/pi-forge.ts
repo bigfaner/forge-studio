@@ -238,14 +238,20 @@ function resolveExpertProfilePath(
   return { foundPath: null, probedPaths: candidates };
 }
 
-function filterBuiltinTools(tools: string[]): string[] {
+function buildSubagentTools(tools: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
+  let hasForgeMcp = false;
   for (const tool of tools) {
-    if (PI_BUILTIN_TOOLS.has(tool) && !seen.has(tool)) {
+    if (tool.startsWith("mcp__forge__")) {
+      hasForgeMcp = true;
+    } else if (PI_BUILTIN_TOOLS.has(tool) && !seen.has(tool)) {
       seen.add(tool);
       result.push(tool);
     }
+  }
+  if (hasForgeMcp) {
+    result.push("mcp__forge__*");
   }
   return result;
 }
@@ -476,9 +482,9 @@ export default function registerPiForge(pi: PiExtensionApi): void {
             args.push("--session", resumeSessionId);
           }
 
-          const builtinTools = filterBuiltinTools(expert.tools);
-          if (builtinTools.length > 0) {
-            args.push("--tools", builtinTools.join(","));
+          const subagentTools = buildSubagentTools(expert.tools);
+          if (subagentTools.length > 0) {
+            args.push("--tools", subagentTools.join(","));
           }
 
           const effectiveModel = resolveEffectiveModel(expert.model, ctx?.model);

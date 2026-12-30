@@ -781,7 +781,7 @@ describe("pi-forge extension", () => {
     expect(fakePi.readInvocations()).toHaveLength(1);
   });
 
-  test("forge_subagent filters --tools to Pi builtins and inherits main --model and --thinking when expert omits model", async () => {
+  test("forge_subagent filters --tools to Pi builtins plus mcp__forge__* when configured, and inherits main --model and --thinking", async () => {
     const fakeForge = createFakeForge(tempDir);
     const fakePi = createFakePi(tempDir);
     process.env.PATH = `${fakePi.binDir}${path.delimiter}${savedEnv.PATH ?? ""}`;
@@ -820,13 +820,13 @@ describe("pi-forge extension", () => {
 
     const argv0 = invocations[0].argv;
     expect(argv0).toContain("--tools");
-    expect(argv0[argv0.indexOf("--tools") + 1]).toBe("read,grep,edit");
-    expect(argv0.join(" ")).not.toContain("mcp__");
+    expect(argv0[argv0.indexOf("--tools") + 1]).toBe("read,grep,edit,mcp__forge__*");
     expect(argv0[argv0.indexOf("--model") + 1]).toBe("anthropic/claude-sonnet-4");
     expect(argv0[argv0.indexOf("--thinking") + 1]).toBe("medium");
 
     const argv1 = invocations[1].argv;
     expect(argv1[argv1.indexOf("--tools") + 1]).toBe("bash,ls");
+    expect(argv1[argv1.indexOf("--tools") + 1]).not.toContain("mcp__");
     expect(argv1[argv1.indexOf("--model") + 1]).toBe("openai/gpt-5");
     expect(argv1[argv1.indexOf("--thinking") + 1]).toBe("medium");
   });
