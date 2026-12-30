@@ -21,6 +21,7 @@ pub fn failure_reason(code: &str) -> &'static str {
         "ERR_STUDIO_READ_INPUT_INVALID"
         | "ERR_STUDIO_READ_INVALID_ENUM"
         | "ERR_STUDIO_READ_UNKNOWN_FIELD" => "读取参数无效",
+        "ERR_STUDIO_SERVICE_UNAVAILABLE" => "内核服务未就绪",
         _ => "内部错误",
     }
 }
@@ -118,4 +119,18 @@ pub fn loading_skeleton(id: &str, rows: usize) -> AnyElement {
             Skeleton::new().h(px(14.)).rounded(px(5.)).w(width)
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failure_reason;
+
+    #[test]
+    fn failure_reason_maps_service_unavailable() {
+        assert_ne!(failure_reason("ERR_STUDIO_SERVICE_UNAVAILABLE"), "内部错误");
+        assert_eq!(
+            failure_reason("ERR_STUDIO_SERVICE_UNAVAILABLE"),
+            "内核服务未就绪"
+        );
+    }
 }

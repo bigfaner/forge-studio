@@ -500,6 +500,7 @@ pub struct StudioDecisionFaces {
     task_transition: Option<TaskStatusWrite>,
     bug_resolve: Option<BugResolveWrite>,
     schedule_dispatch: Option<DispatchService>,
+    unavailable_reason: Option<String>,
 }
 
 type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
@@ -979,23 +980,31 @@ fn conn_poisoned() -> WriteFailure {
     }
 }
 
-fn service_missing() -> WriteFailure {
-    WriteFailure {
-        code: "ERR_STUDIO_SERVICE_UNAVAILABLE".to_owned(),
-        detail: "内核服务句柄未就绪（FORGE_HOME 打开失败）".to_owned(),
+fn service_missing_detail(reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(detail) => format!("内核服务句柄未就绪（{detail}）"),
+        None => "内核服务句柄未就绪（FORGE_HOME 打开失败）".to_owned(),
     }
 }
 
 /// 取（或构造）组合根待裁决读写缝；页面经此拿 `DecisionSource` / `DecisionWrite`。
 #[must_use]
 pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
-    if cx.has_global::<StudioDecisionHandle>() {
-        return Arc::clone(&cx.global::<StudioDecisionHandle>().0);
+    if let Some(handle) = cx.try_global::<StudioDecisionHandle>()
+        && handle.0.is_available()
+    {
+        return Arc::clone(&handle.0);
     }
     let root = studio_forge_root(cx);
-    let faces = decision_faces_at(&root, Arc::new(SystemRunner), Arc::new(SystemClock));
-    cx.set_global(StudioDecisionHandle(Arc::new(faces)));
-    Arc::clone(&cx.global::<StudioDecisionHandle>().0)
+    let faces = Arc::new(decision_faces_at(
+        &root,
+        Arc::new(SystemRunner),
+        Arc::new(SystemClock),
+    ));
+    if faces.is_available() {
+        cx.set_global(StudioDecisionHandle(Arc::clone(&faces)));
+    }
+    faces
 }
 
 #[expect(
@@ -1144,6 +1153,7 @@ pub fn decision_faces_at(
                 task_transition: Some(task_transition),
                 bug_resolve: Some(bug_resolve),
                 schedule_dispatch: Some(dispatch),
+                unavailable_reason: None,
             }
         }
         Err(error) => degraded_faces(&error.to_string()),
@@ -1322,6 +1332,7 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
         task_transition: None,
         bug_resolve: None,
         schedule_dispatch: None,
+        unavailable_reason: Some(detail.to_owned()),
     }
 }
 
@@ -1365,13 +1376,31 @@ fn spec_reject_write(
     })
 }
 
+impl StudioDecisionFaces {
+    #[must_use]
+    pub const fn is_available(&self) -> bool {
+        self.unavailable_reason.is_none()
+    }
+
+    fn write_unavailable(&self) -> WriteFailure {
+        WriteFailure {
+            code: "ERR_STUDIO_SERVICE_UNAVAILABLE".to_owned(),
+            detail: service_missing_detail(self.unavailable_reason.as_deref()),
+        }
+    }
+
+    fn load_unavailable(&self) -> LoadFailure {
+        LoadFailure {
+            code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
+            detail: service_missing_detail(self.unavailable_reason.as_deref()),
+        }
+    }
+}
+
 impl OpenBugSource for StudioDecisionFaces {
     fn open_bugs_top(&self, project_key: &str, limit: u64) -> Result<BugTopPage, LoadFailure> {
         let Some(source) = self.bugs.as_ref() else {
-            return Err(LoadFailure {
-                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
-                detail: service_missing().detail,
-            });
+            return Err(self.load_unavailable());
         };
         source.open_bugs_top(project_key, limit)
     }
@@ -1387,7 +1416,7 @@ impl StudioDecisionFaces {
         note: &str,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.transition.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, slug, to, note)
     }
@@ -1401,7 +1430,7 @@ impl StudioDecisionFaces {
         note: &str,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.roadmap_transition.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, slug, to, note)
     }
@@ -1414,7 +1443,7 @@ impl StudioDecisionFaces {
         note: &str,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.milestone_transition.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(milestone_id, to, note)
     }
@@ -1427,7 +1456,7 @@ impl StudioDecisionFaces {
         met: bool,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.roadmap_ac_met.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, roadmap_slug, ac_id, met)
     }
@@ -1439,7 +1468,7 @@ impl StudioDecisionFaces {
         met: bool,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.milestone_ac_met.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(milestone_id, ac_id, met)
     }
@@ -1452,7 +1481,7 @@ impl StudioDecisionFaces {
         note: &str,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.task_transition.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, task_id, to, note)
     }
@@ -1464,7 +1493,7 @@ impl StudioDecisionFaces {
         outcome: BugTransitionOutcome,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.bug_resolve.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, bug_id, outcome)
     }
@@ -1473,10 +1502,7 @@ impl StudioDecisionFaces {
 impl DecisionSource for StudioDecisionFaces {
     fn decisions(&self, project_key: &str) -> Result<Vec<DecisionItem>, LoadFailure> {
         let Some(source) = self.source.as_ref() else {
-            return Err(LoadFailure {
-                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
-                detail: service_missing().detail,
-            });
+            return Err(self.load_unavailable());
         };
         source.decisions(project_key)
     }
@@ -1491,10 +1517,7 @@ impl TimelineSource for StudioDecisionFaces {
         limit: u64,
     ) -> Result<TimelinePage, LoadFailure> {
         let Some(source) = self.timeline.as_ref() else {
-            return Err(LoadFailure {
-                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
-                detail: service_missing().detail,
-            });
+            return Err(self.load_unavailable());
         };
         source.timeline(project_key, filter, offset, limit)
     }
@@ -1506,10 +1529,7 @@ impl TimelineSource for StudioDecisionFaces {
         limit: u64,
     ) -> Result<TimelinePage, LoadFailure> {
         let Some(source) = self.timeline.as_ref() else {
-            return Err(LoadFailure {
-                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
-                detail: service_missing().detail,
-            });
+            return Err(self.load_unavailable());
         };
         source.audit(project_key, offset, limit)
     }
@@ -1518,14 +1538,14 @@ impl TimelineSource for StudioDecisionFaces {
 impl DecisionWrite for StudioDecisionFaces {
     fn accept_spec(&self, project_key: &str, slug: &str) -> Result<(), WriteFailure> {
         let Some(write) = self.accept.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, slug)
     }
 
     fn reject_spec(&self, project_key: &str, slug: &str, note: &str) -> Result<(), WriteFailure> {
         let Some(write) = self.reject.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, slug, note)
     }
@@ -1537,7 +1557,7 @@ impl DecisionWrite for StudioDecisionFaces {
         title: &str,
     ) -> Result<String, WriteFailure> {
         let Some(write) = self.derive_fix.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, task_id, title)
     }
@@ -1549,7 +1569,7 @@ impl DecisionWrite for StudioDecisionFaces {
         note: &str,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.interrupt.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         write(project_key, task_id, note)
     }
@@ -1590,7 +1610,7 @@ impl StudioDecisionFaces {
         op: impl FnOnce(&ScheduleLog<'_>) -> Result<T, DispatchError>,
     ) -> Result<T, WriteFailure> {
         let Some(dispatch) = self.schedule_dispatch.as_ref() else {
-            return Err(service_missing());
+            return Err(self.write_unavailable());
         };
         dispatch
             .with_event_log(|conn, clock| op(&ScheduleLog::new(conn, clock)))
@@ -2121,6 +2141,7 @@ mod tests {
             task_transition: None,
             bug_resolve: None,
             schedule_dispatch: None,
+            unavailable_reason: None,
         };
         let error = faces
             .transition_roadmap_status("proj-a", "no-roadmap", ObjectiveStatus::Completed, "")
@@ -3045,5 +3066,48 @@ mod tests {
         assert_eq!(stopped.open.len(), 0);
         assert_eq!(stopped.history.len(), 1);
         assert_eq!(stopped.history[0].reason.as_deref(), Some("测试停止"));
+    }
+
+    #[test]
+    fn degraded_faces_preserves_open_error_detail() {
+        let degraded = degraded_faces("version ahead: found 3, max 2");
+        let write_err = degraded
+            .create_chain("proj-a", &["spec-a".to_owned()])
+            .expect_err("降级服务应返回 WriteFailure");
+        assert_eq!(write_err.code, "ERR_STUDIO_SERVICE_UNAVAILABLE");
+        assert!(
+            write_err.detail.contains("version ahead: found 3, max 2"),
+            "WriteFailure 应保留真实开库原因，实测：{:?}",
+            write_err.detail
+        );
+        let read_err = degraded
+            .open_bugs_top("proj-a", 10)
+            .expect_err("降级服务应返回 LoadFailure");
+        assert_eq!(read_err.code, "ERR_STUDIO_SERVICE_UNAVAILABLE");
+        assert!(
+            read_err.detail.contains("version ahead: found 3, max 2"),
+            "LoadFailure 应保留真实开库原因，实测：{:?}",
+            read_err.detail
+        );
+    }
+
+    #[gpui_kit::test]
+    fn decision_faces_does_not_cache_degraded_handle(cx: &mut gpui_kit::TestAppContext) {
+        let blocked_file = tempfile::NamedTempFile::new().expect("临时文件");
+        let valid_root = tempfile::tempdir().expect("临时目录");
+        cx.update(|cx| {
+            cx.set_global(StudioForgeRoot(blocked_file.path().to_path_buf()));
+            let first = decision_faces(cx);
+            let err = first
+                .create_chain("proj-a", &["spec-a".to_owned()])
+                .expect_err("无效路径首次开库应降级");
+            assert_eq!(err.code, "ERR_STUDIO_SERVICE_UNAVAILABLE");
+
+            cx.set_global(StudioForgeRoot(valid_root.path().to_path_buf()));
+            let second = decision_faces(cx);
+            second
+                .create_chain("proj-a", &["spec-a".to_owned()])
+                .expect("修复 FORGE_HOME 后重试 decision_faces 不得被永久降级缓存锁死");
+        });
     }
 }
