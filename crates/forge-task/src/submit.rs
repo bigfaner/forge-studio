@@ -870,18 +870,7 @@ pub fn submit_with_hook(
         created_at: &now,
     })?;
 
-    if input.result == SubmitResult::Blocked {
-        crate::fixchain::create_blocked_fix_card(
-            &tx,
-            clock,
-            &crate::fixchain::BlockedFixCardInput {
-                project_key: input.project_key,
-                slug: input.slug,
-                source_local_id: input.local_id,
-                blocked_reason: blocked_reason.unwrap_or_default().trim(),
-            },
-        )?;
-    }
+    maybe_create_blocked_fix_card(&tx, clock, input, blocked_reason)?;
 
     TaskRecordRepo::new(&tx, clock).append(&AuditAppend {
         task_id: &task_id,
@@ -937,6 +926,34 @@ fn apply_settle_hook(settled: SubmitOutcome, hook: Option<&SettleHook>) -> Submi
 }
 
 /// 结算落点的程序面双键校验：边合法且 `submitTask` 动作已登记。
+fn maybe_create_blocked_fix_card(
+    tx: &rusqlite::Transaction<'_>,
+    clock: &dyn Clock,
+    input: &SubmitInput<'_>,
+    blocked_reason: Option<&str>,
+) -> Result<(), TaskError> {
+    if input.result != SubmitResult::Blocked
+        || skips_auto_fix_card(input.blocked.as_ref().and_then(|b| b.kind))
+    {
+        return Ok(());
+    }
+    crate::fixchain::create_blocked_fix_card(
+        tx,
+        clock,
+        &crate::fixchain::BlockedFixCardInput {
+            project_key: input.project_key,
+            slug: input.slug,
+            source_local_id: input.local_id,
+            blocked_reason: blocked_reason.unwrap_or_default().trim(),
+        },
+    )?;
+    Ok(())
+}
+
+fn skips_auto_fix_card(kind: Option<&str>) -> bool {
+    matches!(kind, Some("scope-mismatch" | "env-blocked"))
+}
+
 fn assert_submit_transition(from: TaskStatus, to: TaskStatus) -> Result<(), TaskError> {
     if !machines().program().can_transition(from, to) {
         return Err(TaskError::InvalidTransition {
