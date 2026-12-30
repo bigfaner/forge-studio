@@ -30,10 +30,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
+    ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::Studio;
@@ -1579,55 +1579,155 @@ fn wrap_entry_popover(
         .into_any_element()
 }
 
+struct EntryPresentation {
+    meta: String,
+    reason: Option<String>,
+    full_summary: Option<String>,
+    is_placeholder: bool,
+}
+
+fn command_summary_entry(row: &IntegrationRow) -> bool {
+    !row.summary.is_empty() && matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp)
+}
+
+fn entry_origin_label(row: &IntegrationRow) -> &str {
+    if row.origin == IntegrationOrigin::AppBuiltin {
+        row.source_detail.as_str()
+    } else {
+        row.origin.label()
+    }
+}
+
+fn base_entry_meta(row: &IntegrationRow, has_cmd_summary: bool) -> String {
+    let origin_label = entry_origin_label(row);
+    if has_cmd_summary {
+        format!("{} · {} · {}", row.kind.label(), origin_label, row.summary)
+    } else {
+        format!("{} · {}", row.kind.label(), origin_label)
+    }
+}
+
+fn placeholder_summary_span(row_ix: usize, summary: &str) -> AnyElement {
+    div()
+        .id(SharedString::from(format!(
+            "integration-row-{row_ix}-placeholder"
+        )))
+        .test_support()
+        .min_w_0()
+        .text_ellipsis()
+        .italic()
+        .child(summary.to_owned())
+        .when_some(
+            (summary.contains(FORGE_CLI_PLACEHOLDER)).then(|| CLI_PLACEHOLDER_TIP.to_owned()),
+            |el, tip| el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+        )
+        .into_any_element()
+}
+
+fn builtin_entry_summary(
+    row_ix: usize,
+    row: &IntegrationRow,
+    muted: gpui_kit::Hsla,
+) -> Option<AnyElement> {
+    (row.origin == IntegrationOrigin::AppBuiltin && !row.summary.is_empty()).then(|| {
+        div()
+            .id(SharedString::from(format!(
+                "integration-row-{row_ix}-summary"
+            )))
+            .test_support()
+            .test_text(row.summary.clone())
+            .min_w_0()
+            .text_size(px(10.5))
+            .text_color(muted)
+            .text_ellipsis()
+            .child(row.summary.clone())
+            .into_any_element()
+    })
+}
+
 impl IntegrationDelegate {
-    fn render_entry(&self, row_ix: usize, row: IntegrationRow, cx: &App) -> AnyElement {
+    fn entry_presentation(&self, row: &IntegrationRow) -> EntryPresentation {
+        let has_cmd_summary = command_summary_entry(row);
+        let reason = self
+            .batch_errors
+            .get(&row_key(row))
+            .map(|error| (*error).clone());
+        let meta = reason
+            .as_ref()
+            .map_or(base_entry_meta(row, has_cmd_summary), |error| {
+                format!("失败：{error}")
+            });
+        EntryPresentation {
+            is_placeholder: has_cmd_summary && row.summary.contains(FORGE_CLI_PLACEHOLDER),
+            full_summary: reason
+                .clone()
+                .or_else(|| has_cmd_summary.then(|| row.summary.clone())),
+            reason,
+            meta,
+        }
+    }
+
+    fn entry_meta_line(
+        row_ix: usize,
+        presentation: EntryPresentation,
+        summary_span: Option<AnyElement>,
+        meta_prefix: String,
+        cx: &App,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .id(SharedString::from(format!("integration-row-{row_ix}-meta")))
+            .items_center()
+            .min_w_0()
+            .overflow_hidden()
+            .text_size(px(11.))
+            .text_color(if presentation.reason.is_some() {
+                cx.theme().danger_foreground
+            } else {
+                muted
+            })
+            .when_some(summary_span, |el, span| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .child(meta_prefix.clone()),
+                )
+                .child(span)
+            })
+            .when(!presentation.is_placeholder, |el| {
+                el.child(div().min_w_0().text_ellipsis().child(meta_prefix))
+            })
+            .when_some(
+                presentation
+                    .full_summary
+                    .filter(|_| !presentation.is_placeholder),
+                |el, tip| el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn entry_trigger(
+        row_ix: usize,
+        row: &IntegrationRow,
+        presentation: EntryPresentation,
+        cx: &App,
+    ) -> AnyElement {
         let mono = cx.theme().mono_font_family.clone();
         let muted = cx.theme().muted_foreground;
-        let has_cmd_summary = !row.summary.is_empty()
-            && matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp);
-        let origin_label = if row.origin == IntegrationOrigin::AppBuiltin {
-            row.source_detail.as_str()
-        } else {
-            row.origin.label()
+        let summary_span = presentation
+            .is_placeholder
+            .then(|| placeholder_summary_span(row_ix, &row.summary));
+        let meta_prefix = match (&summary_span, presentation.meta.rfind(&row.summary)) {
+            (Some(_), Some(at)) => presentation.meta[..at].to_owned(),
+            _ => presentation.meta.clone(),
         };
-        let meta = if has_cmd_summary {
-            format!("{} · {} · {}", row.kind.label(), origin_label, row.summary)
-        } else {
-            format!("{} · {}", row.kind.label(), origin_label)
-        };
-        let reason = self.batch_errors.get(&row_key(&row));
-        let meta = reason.map_or(meta, |err| format!("失败：{err}"));
-        let full_summary = reason
-            .cloned()
-            .or_else(|| has_cmd_summary.then(|| row.summary.clone()));
-        let is_placeholder = has_cmd_summary && row.summary.contains(FORGE_CLI_PLACEHOLDER);
-        let placeholder_tip = is_placeholder.then(|| CLI_PLACEHOLDER_TIP.to_owned());
-        let summary_span = is_placeholder.then(|| {
-            div()
-                .id(SharedString::from(format!(
-                    "integration-row-{row_ix}-placeholder"
-                )))
-                .test_support()
-                .min_w_0()
-                .text_ellipsis()
-                .italic()
-                .child(row.summary.clone())
-                .when_some(placeholder_tip, |el, tip| {
-                    el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                })
-                .into_any_element()
-        });
-        let meta_prefix = match (&summary_span, meta.rfind(&row.summary)) {
-            (Some(_), Some(at)) => meta[..at].to_owned(),
-            _ => meta.clone(),
-        };
-        let row_owned = row.clone();
         let mut entry_trigger = v_flex()
             .id(SharedString::from(format!(
                 "integration-row-{row_ix}-entry"
             )))
             .test_support()
-            .test_text(format!("{}|{}", row.name, meta))
+            .test_text(format!("{}|{}", row.name, presentation.meta))
             .w_full()
             .cursor_pointer()
             .gap(px(2.))
@@ -1638,52 +1738,25 @@ impl IntegrationDelegate {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(12.))
                     .text_ellipsis()
-                    .child(row.name),
+                    .child(row.name.clone()),
             )
-            .child(
-                h_flex()
-                    .id(SharedString::from(format!("integration-row-{row_ix}-meta")))
-                    .items_center()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_size(px(11.))
-                    .text_color(if reason.is_some() {
-                        cx.theme().danger_foreground
-                    } else {
-                        muted
-                    })
-                    .when_some(summary_span, |el, span| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .child(meta_prefix.clone()),
-                        )
-                        .child(span)
-                    })
-                    .when(!is_placeholder, |el| {
-                        el.child(div().min_w_0().text_ellipsis().child(meta_prefix))
-                    })
-                    .when_some(full_summary.filter(|_| !is_placeholder), |el, tip| {
-                        el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    }),
-            );
-        if row.origin == IntegrationOrigin::AppBuiltin && !row.summary.is_empty() {
-            entry_trigger = entry_trigger.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "integration-row-{row_ix}-summary"
-                    )))
-                    .test_support()
-                    .test_text(row.summary.clone())
-                    .min_w_0()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .text_ellipsis()
-                    .child(row.summary.clone()),
-            );
+            .child(Self::entry_meta_line(
+                row_ix,
+                presentation,
+                summary_span,
+                meta_prefix,
+                cx,
+            ));
+        if let Some(summary) = builtin_entry_summary(row_ix, row, muted) {
+            entry_trigger = entry_trigger.child(summary);
         }
-        wrap_entry_popover(row_ix, row_owned, entry_trigger)
+        entry_trigger.into_any_element()
+    }
+
+    fn render_entry(&self, row_ix: usize, row: IntegrationRow, cx: &App) -> AnyElement {
+        let presentation = self.entry_presentation(&row);
+        let entry_trigger = Self::entry_trigger(row_ix, &row, presentation, cx);
+        wrap_entry_popover(row_ix, row, entry_trigger)
     }
 
     fn render_shortcut(&self, row_ix: usize, row: &IntegrationRow) -> AnyElement {
@@ -1782,7 +1855,7 @@ impl TableDelegate for IntegrationDelegate {
         row_ix: usize,
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
-    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+    ) -> Stateful<Div> {
         let highlighted = self
             .rows
             .get(row_ix)
