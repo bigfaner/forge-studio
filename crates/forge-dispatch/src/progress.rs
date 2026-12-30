@@ -5,11 +5,7 @@
 //! 各步 fail-soft 折进结构化诊断行。
 
 use forge_infra::ports::Clock;
-use forge_task::checkpoints::{
-    CheckpointMark, MetricsSettlement, compute_container_metrics, list_checkpoints,
-};
-use forge_task::list::{ListSort, ListTasksInput, list_tasks};
-use forge_task::repos::SettlementRepo;
+use forge_task::checkpoints::{CheckpointMark, container_metrics, list_checkpoints};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -160,31 +156,11 @@ pub struct FlywheelPayload {
     pub fix_density: f64,
 }
 
-/// 四项飞轮指标现算（复用内核 `compute_container_metrics`，复核来源行不计）。
 pub fn flywheel_metrics(
     conn: &Connection,
     project_key: &str,
     slug: &str,
 ) -> Result<FlywheelPayload, DispatchError> {
-    let repo = SettlementRepo::new(conn);
-    let mut settlements: Vec<(forge_task::repos::SettlementRow, String)> = Vec::new();
-    for card in list_tasks(
-        conn,
-        &ListTasksInput {
-            project_key,
-            slug: Some(slug),
-            status_filter: &[],
-            search: None,
-            sort: ListSort::Active,
-        },
-    )
-    .map_err(DispatchError::from)?
-    {
-        for row in repo.list_by_task(&card.task_id)? {
-            let task_id = row.task_id.clone();
-            settlements.push((row, task_id));
-        }
-    }
     let review_waves = u64::try_from(
         list_checkpoints(conn, project_key, slug)
             .map_err(DispatchError::from)?
@@ -193,19 +169,8 @@ pub fn flywheel_metrics(
             .count(),
     )
     .unwrap_or(u64::MAX);
-    let rows: Vec<MetricsSettlement<'_>> = settlements
-        .iter()
-        .map(|(row, task_id)| MetricsSettlement {
-            task_id,
-            seq: row.seq,
-            created_at: &row.created_at,
-            result: &row.result,
-            fix_root_id: row.fix_root_id.as_deref(),
-            commit_hash: row.commit_hash.as_deref(),
-            evidence_json: row.evidence_json.as_deref(),
-        })
-        .collect();
-    let metrics = compute_container_metrics(&rows, review_waves);
+    let metrics =
+        container_metrics(conn, project_key, slug, review_waves).map_err(DispatchError::from)?;
     Ok(FlywheelPayload {
         first_pass_rate: metrics.first_pass_rate,
         rework_ratio: metrics.rework_ratio,

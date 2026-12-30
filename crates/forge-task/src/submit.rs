@@ -859,6 +859,7 @@ pub fn submit_with_hook(
         input.evidence_debt.as_ref(),
         decision_notes_of_input(input),
     );
+    let fix_root_id = TaskRepo::new(&tx).fix_root_id_of(&task_id)?;
     let settlements = SettlementRepo::new(&tx);
     let row = settlements.append(&SettlementInsert {
         task_id: &task_id,
@@ -866,7 +867,7 @@ pub fn submit_with_hook(
         ac_results_json: input.ac_results_json,
         commit_hash: input.commit_hash,
         evidence_json: Some(&evidence),
-        fix_root_id: None,
+        fix_root_id: fix_root_id.as_deref(),
         created_at: &now,
     })?;
 

@@ -137,6 +137,7 @@ pub fn review_task_ac(
     let unaligned = unaligned_definition_criteria(&definition, &verdicts);
 
     let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let fix_root_id = TaskRepo::new(&tx).fix_root_id_of(&task_id)?;
     let settlements = SettlementRepo::new(&tx);
     let row = settlements.append(&SettlementInsert {
         task_id: &task_id,
@@ -144,7 +145,7 @@ pub fn review_task_ac(
         ac_results_json: Some(&verdicts_ac_json(&verdicts)),
         commit_hash: None,
         evidence_json: Some(&review_evidence_json(review_result, input, &unmet)),
-        fix_root_id: None,
+        fix_root_id: fix_root_id.as_deref(),
         created_at: &now,
     })?;
 

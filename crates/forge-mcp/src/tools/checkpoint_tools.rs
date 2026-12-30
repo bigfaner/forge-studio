@@ -2,11 +2,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use forge_task::checkpoints::{
-    AppendCheckpointInput, Checkpoint, CheckpointMark, CheckpointSnapshots, MetricsSettlement,
-    compute_container_metrics,
+    AppendCheckpointInput, Checkpoint, CheckpointMark, CheckpointSnapshots, ContainerMetrics,
+    container_metrics,
 };
 use forge_task::list::{ListSort, ListTasksInput, TaskStatsInput};
-use forge_task::repos::SettlementRepo;
 use rmcp::handler::server::router::tool::ToolRoute;
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
@@ -90,31 +89,11 @@ fn base_commit_hash_of(
     Ok(run.stdout.trim().to_owned())
 }
 
-fn metrics_lines_of(
-    rows: &[forge_task::repos::SettlementRow],
-    checkpoints: &[Checkpoint],
-) -> Vec<String> {
-    let settlements: Vec<MetricsSettlement> = rows
-        .iter()
-        .map(|row| MetricsSettlement {
-            task_id: &row.task_id,
-            seq: row.seq,
-            created_at: &row.created_at,
-            result: &row.result,
-            fix_root_id: row.fix_root_id.as_deref(),
-            commit_hash: row.commit_hash.as_deref(),
-            evidence_json: row.evidence_json.as_deref(),
-        })
-        .collect();
-    let review_waves = checkpoints
-        .iter()
-        .filter(|checkpoint| matches!(checkpoint.mark, CheckpointMark::ReviewWaveN))
-        .count();
-    let metrics = compute_container_metrics(&settlements, u64::try_from(review_waves).unwrap_or(0));
-    vec![format!(
+fn metrics_line_of(metrics: ContainerMetrics) -> String {
+    format!(
         "- metrics: firstPassRate={:.2} reworkRatio={:.2} reviewWaves={} fixDensity={:.2}",
         metrics.first_pass_rate, metrics.rework_ratio, metrics.review_waves, metrics.fix_density
-    )]
+    )
 }
 
 async fn handle_record_impl_checkpoint(
@@ -316,27 +295,17 @@ async fn handle_query_impl_checkpoints(
             if slug.is_none() && checkpoints.is_empty() {
                 continue;
             }
-            let mut settlement_rows: Vec<forge_task::repos::SettlementRow> = Vec::new();
-            let repo = SettlementRepo::new(&conn);
-            for card in forge_task::list::list_tasks(
-                &conn,
-                &ListTasksInput {
-                    project_key: &project_key,
-                    slug: Some(container),
-                    status_filter: &[],
-                    search: None,
-                    sort: ListSort::Active,
-                },
-            )
-            .map_err(|err| ForgeMcpError::from_task(&err))?
-            {
-                settlement_rows.extend(
-                    repo.list_by_task(&card.task_id)
-                        .map_err(|err| ForgeMcpError::from_task(&err))?,
-                );
-            }
             if slug.is_some() {
-                metrics_lines = metrics_lines_of(&settlement_rows, &checkpoints);
+                let review_waves = u64::try_from(
+                    checkpoints
+                        .iter()
+                        .filter(|checkpoint| matches!(checkpoint.mark, CheckpointMark::ReviewWaveN))
+                        .count(),
+                )
+                .unwrap_or(0);
+                let metrics = container_metrics(&conn, &project_key, container, review_waves)
+                    .map_err(|err| ForgeMcpError::from_task(&err))?;
+                metrics_lines = vec![metrics_line_of(metrics)];
             }
             for checkpoint in checkpoints {
                 if let Some(marks) = &marks

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::Value;
 
 use crate::errors::TaskError;
@@ -187,6 +187,80 @@ pub struct MetricsSettlement<'a> {
     pub fix_root_id: Option<&'a str>,
     pub commit_hash: Option<&'a str>,
     pub evidence_json: Option<&'a str>,
+}
+
+struct OwnedSettlementRow {
+    task_id: String,
+    seq: i64,
+    created_at: String,
+    result: String,
+    fix_root_id: Option<String>,
+    commit_hash: Option<String>,
+    evidence_json: Option<String>,
+}
+
+const CONTAINER_METRICS_SQL: &str = "
+WITH RECURSIVE chain(task_id, root_id, parent_id, depth) AS (
+    SELECT id, id, fix_of_task_id, 0
+    FROM task_tasks
+    WHERE project_key = ?1 AND slug = ?2
+    UNION ALL
+    SELECT c.task_id, t.id, t.fix_of_task_id, c.depth + 1
+    FROM chain c
+    JOIN task_tasks t ON t.id = c.parent_id
+    WHERE c.parent_id IS NOT NULL AND c.depth < 32
+),
+roots(task_id, derived_fix_root_id) AS (
+    SELECT task_id,
+           CASE WHEN depth > 0 THEN root_id ELSE NULL END
+    FROM chain
+    WHERE parent_id IS NULL OR depth = 32
+)
+SELECT s.task_id,
+       s.seq,
+       s.created_at,
+       s.result,
+       COALESCE(s.fix_root_id, r.derived_fix_root_id) AS fix_root_id,
+       s.commit_hash,
+       s.evidence_json
+FROM task_settlements s
+JOIN roots r ON r.task_id = s.task_id
+ORDER BY s.created_at, s.seq, s.rowid
+";
+
+pub fn container_metrics(
+    conn: &Connection,
+    project_key: &str,
+    slug: &str,
+    review_waves: u64,
+) -> Result<ContainerMetrics, TaskError> {
+    let mut statement = conn.prepare(CONTAINER_METRICS_SQL)?;
+    let rows = statement
+        .query_map(params![project_key, slug], |row| {
+            Ok(OwnedSettlementRow {
+                task_id: row.get(0)?,
+                seq: row.get(1)?,
+                created_at: row.get(2)?,
+                result: row.get(3)?,
+                fix_root_id: row.get(4)?,
+                commit_hash: row.get(5)?,
+                evidence_json: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let settlements: Vec<MetricsSettlement<'_>> = rows
+        .iter()
+        .map(|row| MetricsSettlement {
+            task_id: &row.task_id,
+            seq: row.seq,
+            created_at: &row.created_at,
+            result: &row.result,
+            fix_root_id: row.fix_root_id.as_deref(),
+            commit_hash: row.commit_hash.as_deref(),
+            evidence_json: row.evidence_json.as_deref(),
+        })
+        .collect();
+    Ok(compute_container_metrics(&settlements, review_waves))
 }
 
 /// 四指标按容器现算的纯函数（正本 `metrics.ts@91a4736d`）：全部比率 0–1，分母为零取 0；

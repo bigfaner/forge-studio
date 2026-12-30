@@ -1,6 +1,17 @@
 //! 四指标表驱动测试：期望值按 dsh `metrics.ts@91a4736d` 手工推演固化为常量。
 
-use forge_task::checkpoints::{ContainerMetrics, MetricsSettlement, compute_container_metrics};
+mod support;
+
+use forge_task::add::{AddTaskInput, add_task};
+use forge_task::checkpoints::{
+    ContainerMetrics, MetricsSettlement, compute_container_metrics, container_metrics,
+};
+use forge_task::review::{ReviewCaller, ReviewInput, ReviewVerdictItem, review_task_ac};
+use forge_task::submit::{SubmitInput, SubmitResult, submit};
+use support::{
+    PROJECT_KEY, ac_all_met_json, add_fixture_task, claim_fixture, fixed_clock, open_task_db,
+    settlement_rows, submit_fixture_blocked, submit_fixture_success,
+};
 
 fn row<'a>(
     task_id: &'a str,
@@ -250,4 +261,219 @@ fn review_source_settlement_rows_are_excluded() {
         1.0 / 2.0,
         "evidence_json 缺失时按普通结算行计入"
     );
+}
+
+#[test]
+fn submit_writes_fix_root_id_for_fix_chain_and_none_for_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&dir.path().join("forge.db"));
+    let clock = fixed_clock();
+    let slug = "root-submit";
+
+    let root = add_fixture_task(&conn, &clock, slug, &[]);
+    claim_fixture(&mut conn, &clock, slug, &root.local_id);
+    submit_fixture_blocked(&mut conn, &clock, slug, &root.local_id, "blocked", None);
+
+    let root_rows = settlement_rows(&conn, &root.task_id);
+    assert_eq!(root_rows.len(), 1);
+    assert_eq!(root_rows[0].fix_root_id, None);
+
+    let fix2 = add_task(
+        &conn,
+        &clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug,
+            title: "fix-2",
+            brief: Some("fix-2"),
+            acceptance_criteria_json: Some(r#"["ac-fix-2"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some("fix-1"),
+            block_source: true,
+        },
+    )
+    .expect("add fix2");
+
+    claim_fixture(&mut conn, &clock, slug, &fix2.local_id);
+    let ac_json = ac_all_met_json(&["ac-fix-2"]);
+    submit(
+        &mut conn,
+        &clock,
+        &SubmitInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id: &fix2.local_id,
+            result: SubmitResult::Success,
+            summary: Some("fixed"),
+            blocked: None,
+            ac_results_json: Some(&ac_json),
+            commit_hash: Some("deadbeef"),
+            files: None,
+            file_groups: None,
+            gates: None,
+            evidence: None,
+            evidence_debt: None,
+            checkout_root: None,
+            session_id: None,
+            key_decisions: &[],
+            notes: None,
+        },
+    )
+    .expect("submit fix2");
+
+    let fix2_rows = settlement_rows(&conn, &fix2.task_id);
+    assert_eq!(fix2_rows.len(), 1);
+    assert_eq!(
+        fix2_rows[0].fix_root_id.as_deref(),
+        Some(root.task_id.as_str())
+    );
+}
+
+#[test]
+fn review_writes_fix_root_id_for_fix_chain_and_none_for_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&dir.path().join("forge.db"));
+    let clock = fixed_clock();
+    let slug = "root-review";
+
+    let root = add_task(
+        &conn,
+        &clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug,
+            title: "root",
+            brief: Some("root"),
+            acceptance_criteria_json: Some(r#"["ac-1"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add root");
+    claim_fixture(&mut conn, &clock, slug, &root.local_id);
+    submit_fixture_success(&mut conn, &clock, slug, &root.local_id, &["ac-1"]);
+
+    review_task_ac(
+        &mut conn,
+        &clock,
+        &ReviewInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id: &root.local_id,
+            caller: ReviewCaller::MainAgent,
+            results: &[ReviewVerdictItem {
+                criterion: "ac-1",
+                met: true,
+                evidence: "ok",
+                sources: &[],
+            }],
+            note: None,
+        },
+    )
+    .expect("review root");
+
+    let root_rows = settlement_rows(&conn, &root.task_id);
+    assert_eq!(root_rows.len(), 2);
+    assert_eq!(root_rows[1].fix_root_id, None);
+
+    let fix1 = add_task(
+        &conn,
+        &clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug,
+            title: "fix-1",
+            brief: Some("fix-1"),
+            acceptance_criteria_json: Some(r#"["ac-fix-1"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(&root.local_id),
+            block_source: false,
+        },
+    )
+    .expect("add fix1");
+    claim_fixture(&mut conn, &clock, slug, &fix1.local_id);
+    submit_fixture_success(&mut conn, &clock, slug, &fix1.local_id, &["ac-fix-1"]);
+
+    review_task_ac(
+        &mut conn,
+        &clock,
+        &ReviewInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id: &fix1.local_id,
+            caller: ReviewCaller::MainAgent,
+            results: &[ReviewVerdictItem {
+                criterion: "ac-fix-1",
+                met: true,
+                evidence: "ok",
+                sources: &[],
+            }],
+            note: None,
+        },
+    )
+    .expect("review fix1");
+
+    let fix1_rows = settlement_rows(&conn, &fix1.task_id);
+    assert_eq!(fix1_rows.len(), 2);
+    assert_eq!(
+        fix1_rows[1].fix_root_id.as_deref(),
+        Some(root.task_id.as_str())
+    );
+}
+
+#[test]
+fn container_metrics_falls_back_to_ancestry_when_fix_root_id_is_null() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&dir.path().join("forge.db"));
+    let clock = fixed_clock();
+    let slug = "fallback-metrics";
+
+    let root = add_fixture_task(&conn, &clock, slug, &[]);
+    claim_fixture(&mut conn, &clock, slug, &root.local_id);
+    submit_fixture_blocked(&mut conn, &clock, slug, &root.local_id, "blocked", None);
+
+    let fix1 = add_task(
+        &conn,
+        &clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug,
+            title: "fix-1",
+            brief: Some("fix-1"),
+            acceptance_criteria_json: Some(r#"["ac-fix-1"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(&root.local_id),
+            block_source: true,
+        },
+    )
+    .expect("add fix1");
+
+    conn.execute(
+        "INSERT INTO task_settlements (id, task_id, seq, fix_root_id, result, commit_hash, created_at) \
+         VALUES ('hist-1', ?1, 1, NULL, 'success', 'abc1234', '2026-06-01T09:00:00.000Z')",
+        rusqlite::params![fix1.task_id],
+    )
+    .expect("insert historical null fix_root_id row");
+
+    let metrics = container_metrics(&conn, PROJECT_KEY, slug, 0).expect("container_metrics");
+    assert_eq!(metrics.first_pass_rate, 0.5);
+    assert_eq!(metrics.rework_ratio, 0.5);
+    assert_eq!(metrics.fix_density, 0.5);
 }
