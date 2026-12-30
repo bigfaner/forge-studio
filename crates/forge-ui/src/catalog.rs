@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
@@ -1257,6 +1258,25 @@ impl From<Origin> for IntegrationOrigin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameConflictTarget {
+    pub kind: IntegrationKind,
+    pub origin: IntegrationOrigin,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameConflictSource {
+    label: String,
+    pub target: NameConflictTarget,
+}
+
+impl fmt::Display for NameConflictSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CellState {
     Status(EntryStatus),
     Disabled,
@@ -1266,7 +1286,7 @@ pub enum CellState {
     Absent,
     NoProject,
     AppBuiltin,
-    NameConflict { source: String },
+    NameConflict { source: NameConflictSource },
 }
 
 impl CellState {
@@ -1646,11 +1666,60 @@ fn builtin_placement(item: &BuiltinItem, user_root: &Path) -> ScopeCell {
     }
 }
 
+fn builtin_conflict_cells(
+    item: &BuiltinItem,
+    rows: &[IntegrationRow],
+    app_display: &str,
+) -> Vec<IntegrationPlacement> {
+    let kind = match item.kind {
+        BuiltinKind::Skill => IntegrationKind::Skill,
+        BuiltinKind::Subagent => IntegrationKind::Expert,
+    };
+    [PlacementScope::User, PlacementScope::Project]
+        .into_iter()
+        .filter_map(|scope| {
+            let target = rows.iter().find(|row| {
+                row.kind == kind
+                    && row.name == item.name
+                    && row.origin != IntegrationOrigin::AppBuiltin
+                    && row
+                        .cell(scope)
+                        .is_some_and(|cell| placement_has_existing_file(&cell.state))
+            })?;
+            let cell = target.cell(scope)?;
+            Some(IntegrationPlacement {
+                scope,
+                cell: ScopeCell {
+                    state: CellState::NameConflict {
+                        source: NameConflictSource {
+                            label: target.origin.source_label(app_display),
+                            target: NameConflictTarget {
+                                kind: target.kind,
+                                origin: target.origin,
+                                name: target.name.clone(),
+                            },
+                        },
+                    },
+                    path: cell.path.clone(),
+                    rel_path: cell.rel_path.clone(),
+                },
+            })
+        })
+        .collect()
+}
+
+fn placement_has_existing_file(state: &CellState) -> bool {
+    matches!(
+        state,
+        CellState::Status(EntryStatus::Installed) | CellState::External
+    )
+}
+
 fn builtin_row(
     item: &BuiltinItem,
     app_display: &str,
     user_root: &Path,
-    conflicts: &[ScopeCell],
+    conflicts: &[IntegrationPlacement],
 ) -> IntegrationRow {
     let kind = match item.kind {
         BuiltinKind::Skill => IntegrationKind::Skill,
@@ -1660,19 +1729,7 @@ fn builtin_row(
         scope: PlacementScope::Builtin,
         cell: builtin_placement(item, user_root),
     }];
-    placements.extend(
-        conflicts
-            .iter()
-            .enumerate()
-            .map(|(ix, cell)| IntegrationPlacement {
-                scope: if ix == 0 {
-                    PlacementScope::User
-                } else {
-                    PlacementScope::Project
-                },
-                cell: cell.clone(),
-            }),
-    );
+    placements.extend(conflicts.iter().cloned());
     IntegrationRow {
         kind,
         origin: IntegrationOrigin::AppBuiltin,
@@ -1699,7 +1756,15 @@ fn collect_builtin_rows(
     let mut builtins = probe
         .items
         .iter()
-        .map(|item| builtin_row(item, definition.identity.display_name, user_root, &[]))
+        .map(|item| {
+            let conflicts = builtin_conflict_cells(item, rows, definition.identity.display_name);
+            builtin_row(
+                item,
+                definition.identity.display_name,
+                user_root,
+                &conflicts,
+            )
+        })
         .collect::<Vec<_>>();
     builtins.sort_by(|left, right| {
         left.kind
@@ -3853,7 +3918,7 @@ mod merge_tests {
 #[cfg(test)]
 mod integration_scan_tests {
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use forge_agents::{AGENTS, Agent};
     use tempfile::tempdir;
@@ -3912,7 +3977,7 @@ mod integration_scan_tests {
             home.path(),
             "my-custom",
             &std::collections::BTreeMap::from([(
-                std::path::PathBuf::from("SKILL.md"),
+                PathBuf::from("SKILL.md"),
                 b"---\nname: my-custom\ndescription: custom\n---\nbody\n".to_vec(),
             )]),
         )
@@ -4069,7 +4134,10 @@ mod integration_scan_tests {
     }
     use forge_agents::{BuiltinItem, BuiltinKind, BuiltinOrigin};
 
-    use super::{IntegrationPlacement, IntegrationRow, PlacementScope, ScopeCell};
+    use super::{
+        IntegrationPlacement, IntegrationRow, NameConflictSource, NameConflictTarget,
+        PlacementScope, ScopeCell,
+    };
 
     fn builtin_item(name: &str, kind: BuiltinKind, path: Option<&Path>) -> BuiltinItem {
         BuiltinItem {
@@ -4184,23 +4252,279 @@ mod integration_scan_tests {
         assert_eq!(row.write_scope_cell(forge_agents::Scope::Project), None);
     }
 
+    fn seed_builtin_conflict_fixture(
+        user_root: &Path,
+        project_root: &Path,
+    ) -> (PathBuf, PathBuf, PathBuf) {
+        let def = Agent::Codex.definition();
+        let system_skill = user_root
+            .join(".codex")
+            .join("skills")
+            .join(".system")
+            .join("conflict-skill");
+        fs::create_dir_all(&system_skill).expect("system skill dir");
+        fs::write(
+            system_skill.join("SKILL.md"),
+            "---\ndescription: system\n---\n",
+        )
+        .expect("system skill");
+
+        let project_system_skill = user_root
+            .join(".codex")
+            .join("skills")
+            .join(".system")
+            .join("project-conflict-skill");
+        fs::create_dir_all(&project_system_skill).expect("project system skill dir");
+        fs::write(
+            project_system_skill.join("SKILL.md"),
+            "---\ndescription: system\n---\n",
+        )
+        .expect("project system skill");
+
+        let user_skill = def
+            .install
+            .user
+            .skill_dir
+            .resolve(user_root)
+            .join("conflict-skill");
+        fs::create_dir_all(&user_skill).expect("user skill dir");
+        fs::write(
+            user_skill.join("SKILL.md"),
+            "---\nname: conflict-skill\n---\n",
+        )
+        .expect("user external skill");
+
+        let project_skill = def
+            .install
+            .project
+            .skill_dir
+            .resolve(project_root)
+            .join("project-conflict-skill");
+        fs::create_dir_all(&project_skill).expect("project skill dir");
+        fs::write(
+            project_skill.join("SKILL.md"),
+            "---\nname: project-conflict-skill\n---\n",
+        )
+        .expect("project external skill");
+
+        let user_agents = forge_agents::agents_dir(def, forge_agents::Scope::User, user_root);
+        let expert_path = forge_agents::expert_file(def, &user_agents, "worker");
+        fs::create_dir_all(expert_path.parent().expect("expert parent")).expect("expert dir");
+        fs::write(&expert_path, "---\nname: worker\n---\n").expect("external expert");
+        (user_skill, project_skill, expert_path)
+    }
+
+    #[test]
+    fn builtin_rows_conflict_only_with_existing_same_kind_rows() {
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        let proj_root = tempdir().expect("project");
+        let codex_ix = AGENTS
+            .iter()
+            .position(|agent| *agent == Agent::Codex)
+            .expect("codex");
+        let (user_skill, project_skill, expert_path) =
+            seed_builtin_conflict_fixture(user_root.path(), proj_root.path());
+
+        let snap = scan_integration_rows(
+            codex_ix,
+            home.path(),
+            user_root.path(),
+            Some(proj_root.path()),
+            None,
+        );
+
+        let skill_row = snap
+            .rows
+            .iter()
+            .find(|row| {
+                row.origin == IntegrationOrigin::AppBuiltin
+                    && row.kind == IntegrationKind::Skill
+                    && row.name == "conflict-skill"
+            })
+            .expect("system skill row");
+        let user_cell = skill_row
+            .cell(PlacementScope::User)
+            .expect("user conflict cell");
+        let CellState::NameConflict { source } = &user_cell.state else {
+            panic!("user placement must report a name conflict");
+        };
+        assert_eq!(source.to_string(), "外部");
+        assert_eq!(source.target.kind, IntegrationKind::Skill);
+        assert_eq!(source.target.origin, IntegrationOrigin::External);
+        assert_eq!(source.target.name, "conflict-skill");
+        assert_eq!(user_cell.path, Some(user_skill));
+
+        let project_skill_row = snap
+            .rows
+            .iter()
+            .find(|row| {
+                row.origin == IntegrationOrigin::AppBuiltin
+                    && row.kind == IntegrationKind::Skill
+                    && row.name == "project-conflict-skill"
+            })
+            .expect("project system skill row");
+        let project_cell = project_skill_row
+            .cell(PlacementScope::Project)
+            .expect("project skill row must have a conflict placement");
+        let CellState::NameConflict { source } = &project_cell.state else {
+            panic!("project placement must report a name conflict");
+        };
+        assert_eq!(source.to_string(), "外部");
+        assert_eq!(source.target.kind, IntegrationKind::Skill);
+        assert_eq!(source.target.origin, IntegrationOrigin::External);
+        assert_eq!(source.target.name, "project-conflict-skill");
+        assert_eq!(project_cell.path, Some(project_skill));
+
+        let worker_row = snap
+            .rows
+            .iter()
+            .find(|row| {
+                row.origin == IntegrationOrigin::AppBuiltin
+                    && row.kind == IntegrationKind::Subagent
+                    && row.name == "worker"
+            })
+            .expect("static subagent row");
+        let expert_cell = worker_row
+            .cell(PlacementScope::User)
+            .expect("expert conflict cell");
+        let CellState::NameConflict { source } = &expert_cell.state else {
+            panic!("expert placement must report a name conflict");
+        };
+        assert_eq!(source.to_string(), "外部");
+        assert_eq!(source.target.kind, IntegrationKind::Expert);
+        assert_eq!(source.target.origin, IntegrationOrigin::External);
+        assert_eq!(source.target.name, "worker");
+        assert_eq!(expert_cell.path, Some(expert_path));
+    }
+
+    #[test]
+    fn builtin_rows_ignore_missing_managed_targets() {
+        let user_root = tempdir().expect("user root");
+        let system_skill = user_root
+            .path()
+            .join(".codex")
+            .join("skills")
+            .join(".system")
+            .join("demo");
+        fs::create_dir_all(&system_skill).expect("system skill dir");
+        fs::write(
+            system_skill.join("SKILL.md"),
+            "---\ndescription: system\n---\n",
+        )
+        .expect("system skill");
+        let mut rows = vec![write_row(
+            IntegrationOrigin::Builtin,
+            ScopeCell {
+                state: CellState::Status(forge_agents::EntryStatus::Missing),
+                path: Some(user_root.path().join("missing").join("SKILL.md")),
+                rel_path: Some("missing/SKILL.md".to_owned()),
+            },
+            ScopeCell::absent(),
+        )];
+        super::collect_builtin_rows(Agent::Codex.definition(), user_root.path(), &mut rows);
+
+        let row = rows
+            .iter()
+            .find(|row| {
+                row.origin == IntegrationOrigin::AppBuiltin
+                    && row.kind == IntegrationKind::Skill
+                    && row.name == "demo"
+            })
+            .expect("system skill row");
+        assert_eq!(row.placements.len(), 1);
+        assert_eq!(
+            row.cell(PlacementScope::User),
+            None,
+            "a missing managed row must not add a conflict placement"
+        );
+    }
+
+    #[test]
+    fn builtin_conflict_targets_carry_managed_identity() {
+        let user_root = tempdir().expect("user root");
+        let system_skill = user_root
+            .path()
+            .join(".codex")
+            .join("skills")
+            .join(".system")
+            .join("demo");
+        fs::create_dir_all(&system_skill).expect("system skill dir");
+        fs::write(
+            system_skill.join("SKILL.md"),
+            "---\ndescription: system\n---\n",
+        )
+        .expect("system skill");
+        let managed_path = user_root.path().join("managed").join("SKILL.md");
+        fs::create_dir_all(managed_path.parent().expect("managed parent")).expect("managed dir");
+        fs::write(&managed_path, "---\ndescription: managed\n---\n").expect("managed skill");
+        let mut rows = vec![write_row(
+            IntegrationOrigin::Builtin,
+            ScopeCell {
+                state: CellState::Status(forge_agents::EntryStatus::Installed),
+                path: Some(managed_path.clone()),
+                rel_path: Some("managed/SKILL.md".to_owned()),
+            },
+            ScopeCell::absent(),
+        )];
+        super::collect_builtin_rows(Agent::Codex.definition(), user_root.path(), &mut rows);
+
+        let row = rows
+            .iter()
+            .find(|row| {
+                row.origin == IntegrationOrigin::AppBuiltin
+                    && row.kind == IntegrationKind::Skill
+                    && row.name == "demo"
+            })
+            .expect("system skill row");
+        let cell = row.cell(PlacementScope::User).expect("user conflict cell");
+        let CellState::NameConflict { source } = &cell.state else {
+            panic!("installed managed row must report a name conflict");
+        };
+        assert_eq!(source.to_string(), "Forge 内置");
+        assert_eq!(source.target.kind, IntegrationKind::Skill);
+        assert_eq!(source.target.origin, IntegrationOrigin::Builtin);
+        assert_eq!(source.target.name, "demo");
+        assert_eq!(cell.path, Some(managed_path));
+    }
+
     #[test]
     fn builtin_placement_puts_conflict_cells_immediately_after() {
         let user_root = tempdir().expect("user root");
         let conflicts = vec![
-            ScopeCell {
-                state: CellState::NameConflict {
-                    source: "外部专家".to_owned(),
+            IntegrationPlacement {
+                scope: PlacementScope::User,
+                cell: ScopeCell {
+                    state: CellState::NameConflict {
+                        source: NameConflictSource {
+                            label: "外部专家".to_owned(),
+                            target: NameConflictTarget {
+                                kind: IntegrationKind::Expert,
+                                origin: IntegrationOrigin::External,
+                                name: "worker".to_owned(),
+                            },
+                        },
+                    },
+                    path: None,
+                    rel_path: None,
                 },
-                path: None,
-                rel_path: None,
             },
-            ScopeCell {
-                state: CellState::NameConflict {
-                    source: "外部专家".to_owned(),
+            IntegrationPlacement {
+                scope: PlacementScope::Project,
+                cell: ScopeCell {
+                    state: CellState::NameConflict {
+                        source: NameConflictSource {
+                            label: "外部专家".to_owned(),
+                            target: NameConflictTarget {
+                                kind: IntegrationKind::Expert,
+                                origin: IntegrationOrigin::External,
+                                name: "worker".to_owned(),
+                            },
+                        },
+                    },
+                    path: None,
+                    rel_path: None,
                 },
-                path: None,
-                rel_path: None,
             },
         ];
         let row = super::builtin_row(
