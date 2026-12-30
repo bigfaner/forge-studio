@@ -97,6 +97,8 @@ impl EvidenceFaceArg {
 pub enum BlockKindArg {
     NewProblem,
     SameFamilyRecurrence,
+    ScopeMismatch,
+    EnvBlocked,
 }
 
 impl BlockKindArg {
@@ -105,6 +107,8 @@ impl BlockKindArg {
         match self {
             Self::NewProblem => "new-problem",
             Self::SameFamilyRecurrence => "same-family-recurrence",
+            Self::ScopeMismatch => "scope-mismatch",
+            Self::EnvBlocked => "env-blocked",
         }
     }
 }
@@ -266,7 +270,7 @@ fn preflight_skeleton(
 
 fn preflight_blocked_skeleton(slug: &str, local_id: &str) -> String {
     format!(
-        "submit_task({{ slug:\"{slug}\", local_id:\"{local_id}\", result:\"blocked\",\n  blocked:{{ reason:\"<受阻事项>\", kind:\"new-problem|same-family-recurrence\" }},\n  commit_hash:\"<已完成部分的提交 hash，如无可省>\" }})"
+        "submit_task({{ slug:\"{slug}\", local_id:\"{local_id}\", result:\"blocked\",\n  blocked:{{ reason:\"<受阻事项>\", kind:\"new-problem|same-family-recurrence|scope-mismatch|env-blocked\" }},\n  commit_hash:\"<已完成部分的提交 hash，如无可省>\" }})"
     )
 }
 
@@ -317,7 +321,7 @@ async fn handle_submit_task(
                 })?;
                 let kind = blocked.kind.ok_or_else(|| {
                     ForgeMcpError::args_invalid(
-                        "blocked.kind 必填——根因归类（new-problem / same-family-recurrence）",
+                        "blocked.kind 必填——根因归类（new-problem / same-family-recurrence / scope-mismatch / env-blocked）",
                     )
                 })?;
                 Ok((
@@ -388,6 +392,9 @@ async fn handle_submit_task(
         .transpose()?;
     let receipt_is_success = matches!(result, SubmitResult::Success);
     let receipt_has_debt = debt_owned.is_some();
+    let blocked_skips_fix = blocked_owned
+        .as_ref()
+        .is_some_and(|(_, kind, _)| matches!(kind.as_str(), "scope-mismatch" | "env-blocked"));
     let summary = non_empty(args.summary.clone());
     let commit_hash = non_empty(args.commit_hash.clone());
     let key_decisions_owned = args.key_decisions.clone().unwrap_or_default();
@@ -611,6 +618,10 @@ async fn handle_submit_task(
         ],
         (true, false) => vec![
             "向主 agent 汇报简洁摘要并立即结束回合——不要继续领卡、不要自行建卡、不要重复结算".to_owned(),
+        ],
+        (false, _) if blocked_skips_fix => vec![
+            "受阻结算已落账（未派生 fix- 卡）；后续处置由主 agent 经 claim_task 复核决定".to_owned(),
+            "向主 agent 汇报受阻原因（kind 与 reason）与处置建议，然后立即结束回合".to_owned(),
         ],
         (false, _) => vec![
             "受阻结算已落账，内核已同事务创建修复卡（见 list_tasks 的 fix- 卡）；后续处置与修复卡重派归主 agent 与处置层决定".to_owned(),

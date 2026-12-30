@@ -197,3 +197,166 @@ async fn submit_triage_runs_the_blocked_settlement_to_escalation_chain() {
         .expect("rows");
     assert_eq!(kinds, vec!["escalation.opened"], "{kinds:?}");
 }
+
+async fn seed_scope_mismatch_candidate(session: &support::TestSession, args: &Value, slug: &str) {
+    call_tool(
+        session,
+        "add_tasks",
+        json!({
+            "slug": slug,
+            "tasks": [{
+                "local_id": "1.1",
+                "title": "扩域测试任务",
+                "expert": "rust-dev",
+                "tiers": ["internal-api"],
+                "scope": { "modified": ["src/a.rs"] },
+                "acceptance_criteria": ["判据一"],
+            }],
+            "project_path": session.project_root.to_string_lossy(),
+        }),
+    )
+    .await
+    .expect("add_tasks 应成功");
+
+    claim_slug(session, slug).await;
+    call_tool(
+        session,
+        "submit_task",
+        merged(
+            json!({
+                "slug": slug,
+                "local_id": "1.1",
+                "result": "blocked",
+                "blocked": { "reason": "漏列 src/b.rs", "kind": "scope-mismatch" },
+            }),
+            args,
+        ),
+    )
+    .await
+    .expect("submit_task scope-mismatch 应成功");
+
+    let tasks_list = call_tool(
+        session,
+        "list_tasks",
+        json!({
+            "slug": slug,
+            "project_path": session.project_root.to_string_lossy(),
+        }),
+    )
+    .await
+    .expect("list_tasks 应成功");
+    assert!(
+        !tasks_list.contains("fix-"),
+        "scope-mismatch 不应派生 fix- 卡：{tasks_list}"
+    );
+}
+
+#[tokio::test]
+async fn scope_mismatch_and_expand_scope_restore_source_task_and_reject_invalid_delta() {
+    let session = session();
+    let args = session_args(&session);
+    let slug = "triage-expand-spec";
+    seed_scope_mismatch_candidate(&session, &args, slug).await;
+
+    let triage_prompt = claim_slug(&session, slug).await;
+    assert!(
+        triage_prompt.contains("不要派发子代理"),
+        "scope-mismatch 应由主 Agent 直接复核：{triage_prompt}"
+    );
+
+    let bad_path = call_tool(
+        &session,
+        "submit_triage",
+        merged(
+            json!({
+                "slug": slug,
+                "local_id": "1.1",
+                "decision": {
+                    "action": "expand-scope",
+                    "scope_add": { "modified": ["../escape.rs"] },
+                },
+                "report": "非法路径测试",
+            }),
+            &args,
+        ),
+    )
+    .await
+    .expect_err("越界路径应拒收");
+    assert_eq!(bad_path.code, "ERR_TRIAGE_REPORT_INVALID", "{bad_path}");
+
+    claim_slug(&session, slug).await;
+    let conflict_path = call_tool(
+        &session,
+        "submit_triage",
+        merged(
+            json!({
+                "slug": slug,
+                "local_id": "1.1",
+                "decision": {
+                    "action": "expand-scope",
+                    "scope_add": { "created": ["src/a.rs"] },
+                },
+                "report": "跨数组冲突测试",
+            }),
+            &args,
+        ),
+    )
+    .await
+    .expect_err("跨数组冲突应拒收");
+    assert_eq!(conflict_path.code, "ERR_SCOPE_INVALID", "{conflict_path}");
+
+    claim_slug(&session, slug).await;
+    let applied = call_tool(
+        &session,
+        "submit_triage",
+        merged(
+            json!({
+                "slug": slug,
+                "local_id": "1.1",
+                "decision": {
+                    "action": "expand-scope",
+                    "scope_add": { "modified": ["src/b.rs"] },
+                },
+                "report": "归类：scope-mismatch，扩充 scope 后恢复执行",
+            }),
+            &args,
+        ),
+    )
+    .await
+    .expect("submit_triage expand-scope 应成功");
+    assert!(
+        applied.contains("✓ 处置已执行：triage-expand-spec/1.1（expand-scope）"),
+        "{applied}"
+    );
+    assert!(applied.contains("- 新增范围路径：1 条"), "{applied}");
+    assert!(
+        applied.contains("- 源任务状态：已恢复为 pending，未派生修复卡"),
+        "{applied}"
+    );
+
+    let queried = call_tool(
+        &session,
+        "query_task",
+        json!({
+            "slug": slug,
+            "local_id": "1.1",
+            "include_brief": true,
+            "project_path": session.project_root.to_string_lossy(),
+        }),
+    )
+    .await
+    .expect("query_task 应成功");
+    assert!(queried.contains("pending"), "{queried}");
+    assert!(queried.contains("src/a.rs"), "{queried}");
+    assert!(queried.contains("src/b.rs"), "{queried}");
+}
+
+async fn claim_slug(session: &support::TestSession, slug: &str) -> String {
+    call_tool(
+        session,
+        "claim_task",
+        merged(json!({ "slug": slug }), &session_args(session)),
+    )
+    .await
+    .expect("claim_task 应成功")
+}
