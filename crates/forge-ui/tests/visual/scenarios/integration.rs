@@ -23,9 +23,9 @@ use super::skills::{BADGE_PROJ_KEY, badge_fixture_steps};
 use super::support::{
     agent_card_ix, click, click_sidebar, click_toast, expect_dialog, expect_no_report_line,
     expect_toast_count, expect_toasts_disjoint, expect_viewport, hover_toast_stack,
-    integration_state, page_of, page_text, reload_studio, scenario, scenarios_on,
-    select_project_steps, select_row, select_row_visible, settle_dialog_stable, settle_toasts,
-    settle_toasts_placed, text_under, visible_toasts,
+    integration_ready, integration_state, page_of, page_text, pick_agent, reload_studio, scenario,
+    scenarios_on, select_project_steps, settle_dialog_stable, settle_toasts, settle_toasts_placed,
+    text_under, visible_toasts,
 };
 
 use crate::harness::{Anchor, Scenario, Step, id, settle_stable, settle_when};
@@ -113,31 +113,7 @@ fn visible(window: &Window, name: &'static str) -> bool {
 }
 
 fn ready() -> Step {
-    settle_when("集成表扫描完成", |studio, window, cx| {
-        !integration_state(studio, cx).busy
-            && visible(window, "integration-row-0-entry")
-            && !visible(window, "integration-table-loading")
-    })
-}
-
-fn pick_agent(name: &'static str) -> Vec<Step> {
-    let ix = catalog::agent_picker_options()
-        .iter()
-        .position(|opt| opt.display_name == name)
-        .unwrap_or_else(|| panic!("Agent 选择器应含 {name}"));
-    vec![
-        ready(),
-        click("打开 Agent 选择器", id("integration-agent-picker")),
-        settle_when("目标 Agent 可见", move |_, window, _| {
-            select_row_visible(window, 0, ix)
-        }),
-        click("选择 Agent", Anchor::By(select_row(0, ix))),
-        settle_when("Agent 选中收敛", move |studio, window, cx| {
-            integration_state(studio, cx).selected_agent.as_deref() == Some(name)
-                && !select_row_visible(window, 0, ix)
-        }),
-        ready(),
-    ]
+    integration_ready()
 }
 
 fn row_text(window: &Window, row: usize) -> Option<String> {

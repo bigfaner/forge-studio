@@ -25,6 +25,7 @@ scenario_modules!(
     experts,
     diagrams,
     integration,
+    integration_builtin,
     sidebar,
     mcp,
     hooks,

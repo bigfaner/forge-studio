@@ -15,7 +15,7 @@ use forge_ui::integration_page::{IntegrationPage, RunAction};
 use forge_ui::mcp_page::McpPage;
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::SkillsPage;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
 use gpui_kit::{
     App, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent,
@@ -91,6 +91,53 @@ pub(super) fn integration_state<'a>(
         .downcast::<IntegrationPage>()
         .unwrap_or_else(|_| panic!("集成页视图类型不符"));
     view.read(cx).state()
+}
+
+pub(super) fn integration_ready() -> Step {
+    settle_when("集成表扫描完成", |studio, window, cx| {
+        !integration_state(studio, cx).busy
+            && window
+                .try_find(ElementId::from("integration-table-loading"))
+                .is_none()
+            && (integration_entry_visible(window)
+                || window
+                    .try_find(ElementId::from("integration-table-empty"))
+                    .is_some_and(|element| element.visible()))
+    })
+}
+
+fn integration_entry_visible(window: &Window) -> bool {
+    window.elements().iter().any(|element| {
+        element.visible()
+            && element.path().last().is_some_and(|id| match id {
+                ElementId::Name(name) => {
+                    let name = name.as_ref();
+                    name.starts_with("integration-row-") && name.ends_with("-entry")
+                }
+                _ => false,
+            })
+    })
+}
+
+/// 集成页 Agent 选择器：真实打开弹层并点击目标行，选中收敛后再等扫描完成。
+pub(super) fn pick_agent(name: &'static str) -> Vec<Step> {
+    let ix = catalog::agent_picker_options()
+        .iter()
+        .position(|opt| opt.display_name == name)
+        .unwrap_or_else(|| panic!("Agent 选择器应含 {name}"));
+    vec![
+        integration_ready(),
+        click("打开 Agent 选择器", id("integration-agent-picker")),
+        settle_when("目标 Agent 可见", move |_, window, _| {
+            select_row_visible(window, 0, ix)
+        }),
+        click("选择 Agent", Anchor::By(select_row(0, ix))),
+        settle_when("Agent 选中收敛", move |studio, window, cx| {
+            integration_state(studio, cx).selected_agent.as_deref() == Some(name)
+                && !select_row_visible(window, 0, ix)
+        }),
+        integration_ready(),
+    ]
 }
 
 pub(super) fn expert_catalog_source(name: &str) -> &'static str {

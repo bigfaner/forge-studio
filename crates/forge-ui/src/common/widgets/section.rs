@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    TestSupportExt as _, Window, base::TestTextExt as _, div, px,
 };
 
 use super::clipboard::copy_button;
@@ -103,19 +103,24 @@ pub fn head_count(cx: &App, id: impl Into<ElementId>, text: impl Into<SharedStri
 #[must_use]
 pub fn segmented(
     id: &'static str,
-    options: &[&'static str],
+    options: &[&str],
     selected: usize,
     on_click: impl Fn(&usize, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     TabBar::new(id)
         .segmented()
         .small()
-        .children(
-            options
-                .iter()
-                .enumerate()
-                .map(|(index, label)| Tab::new().label(*label).selected(index == selected)),
-        )
+        .children(options.iter().enumerate().map(|(index, label)| {
+            Tab::new().label(*label).selected(index == selected).child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .left(px(0.))
+                    .test_text(*label),
+            )
+        }))
         .on_click(on_click)
 }
 

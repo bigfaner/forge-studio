@@ -2288,6 +2288,9 @@ impl IntegrationPage {
         self.all_rows.clear();
         self.highlighted_entry = None;
         self.custom_error = None;
+        if self.builtin_filter_display().is_none() {
+            self.status_filter = StatusFilter::All;
+        }
         self.apply_filters(cx);
         self.spawn_rescan(cx);
         cx.notify();
@@ -2298,6 +2301,16 @@ impl IntegrationPage {
         AGENTS
             .iter()
             .position(|agent| agent.definition().identity.display_name == name)
+    }
+
+    fn selected_agent(&self) -> Option<&Agent> {
+        self.selected_agent_ix().and_then(|ix| AGENTS.get(ix))
+    }
+
+    fn builtin_filter_display(&self) -> Option<String> {
+        self.selected_agent()
+            .filter(|agent| !agent.definition().builtin.is_empty())
+            .map(|agent| agent.definition().identity.display_name.to_owned())
     }
 
     fn render_table(&self, cx: &Context<Self>) -> AnyElement {
@@ -3669,6 +3682,8 @@ impl IntegrationPage {
         let theme = cx.theme().clone();
         let forge_found = self.forge_found();
         let filter_ix = self.status_filter.index();
+        let filter_labels = StatusFilter::labels(self.builtin_filter_display().as_deref());
+        let filter_refs: Vec<&str> = filter_labels.iter().map(String::as_str).collect();
         h_flex()
             .flex_shrink_0()
             .flex_wrap()
@@ -3705,7 +3720,7 @@ impl IntegrationPage {
                     .test_support()
                     .child(widgets::segmented(
                         "integration-filter",
-                        &StatusFilter::LABELS,
+                        &filter_refs,
                         filter_ix,
                         cx.listener(|page, ix: &usize, _, cx| {
                             page.select_filter(*ix, cx);

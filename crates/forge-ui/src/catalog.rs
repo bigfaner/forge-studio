@@ -1516,7 +1516,20 @@ pub enum StatusFilter {
 }
 
 impl StatusFilter {
-    pub const LABELS: [&'static str; 4] = ["全部", "待处理", "已安装", "应用内置"];
+    pub const BASE_LABELS: [&'static str; 3] = ["全部", "待处理", "已安装"];
+
+    /// 第四筛片仅存在于有内置来源的应用，`app_display` 缺席即隐藏。
+    #[must_use]
+    pub fn labels(app_display: Option<&str>) -> Vec<String> {
+        let mut labels: Vec<_> = Self::BASE_LABELS
+            .iter()
+            .map(|label| (*label).to_owned())
+            .collect();
+        if let Some(display) = app_display {
+            labels.push(crate::common::labels::app_builtin_label(display));
+        }
+        labels
+    }
 
     #[must_use]
     pub fn index(self) -> usize {
@@ -4563,6 +4576,23 @@ mod integration_scan_tests {
         assert_eq!(
             filter_integration_rows(&[row], StatusFilter::All, "编译内置").len(),
             1
+        );
+    }
+
+    #[test]
+    fn status_filter_labels_hide_app_builtin_without_builtin_source() {
+        assert_eq!(
+            StatusFilter::labels(None),
+            vec!["全部".to_owned(), "待处理".to_owned(), "已安装".to_owned()]
+        );
+        assert_eq!(
+            StatusFilter::labels(Some("Codex")),
+            vec![
+                "全部".to_owned(),
+                "待处理".to_owned(),
+                "已安装".to_owned(),
+                "Codex内置".to_owned()
+            ]
         );
     }
 
