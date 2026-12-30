@@ -19,9 +19,10 @@ pub mod views;
 
 pub use assets::{AGY_BUILTIN_TABLE, CODEX_BUILTIN_TABLE, EXPERTS, SKILLS, TENETS};
 pub use bundled::{
-    BuiltinEntry, BuiltinField, BuiltinFieldIssue, BuiltinGroup, BuiltinSourceDefinition,
-    BuiltinTable, BuiltinTableError, BuiltinVerification, PluginLayoutDefinition,
-    parse_builtin_table,
+    BuiltinEntry, BuiltinField, BuiltinFieldIssue, BuiltinGroup, BuiltinItem, BuiltinKind,
+    BuiltinOrigin, BuiltinProbe, BuiltinProbeError, BuiltinSourceDefinition, BuiltinTable,
+    BuiltinTableError, BuiltinVerification, PluginLayoutDefinition, parse_builtin_table,
+    probe_builtin,
 };
 pub use capabilities::import::{
     ByteSource, CapabilitiesRoot, ForgeDirsRoot, HttpFetcher, ImportError, ImportOutcome,

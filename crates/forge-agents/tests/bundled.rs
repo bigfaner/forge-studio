@@ -1,7 +1,10 @@
+use std::path::Path;
+
 use forge_agents::{
     AGY_BUILTIN_TABLE, Agent, AgentDefinition, BuiltinEntry, BuiltinField, BuiltinFieldIssue,
-    BuiltinGroup, BuiltinSourceDefinition, BuiltinTable, BuiltinTableError, CODEX_BUILTIN_TABLE,
-    PluginLayoutDefinition, parse_builtin_table,
+    BuiltinGroup, BuiltinItem, BuiltinKind, BuiltinOrigin, BuiltinProbe, BuiltinProbeError,
+    BuiltinSourceDefinition, BuiltinTable, BuiltinTableError, CODEX_BUILTIN_TABLE,
+    PluginLayoutDefinition, parse_builtin_table, probe_builtin,
 };
 
 fn names(entries: &[BuiltinEntry]) -> Vec<&str> {
@@ -263,4 +266,247 @@ fn duplicate_group_names_are_rejected() {
             name: "default".to_string(),
         },
     );
+}
+
+#[cfg(test)]
+fn copy_dir(source: &Path, target: &Path) {
+    std::fs::create_dir_all(target).expect("create fixture target");
+    for entry in std::fs::read_dir(source).expect("read fixture source") {
+        let entry = entry.expect("fixture entry");
+        let target = target.join(entry.file_name());
+        if entry.file_type().expect("fixture type").is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy fixture file");
+        }
+    }
+}
+
+#[cfg(test)]
+fn error_kind(error: &BuiltinProbeError) -> &'static str {
+    match error {
+        BuiltinProbeError::StaticTable(_) => "static-table",
+        BuiltinProbeError::DirectoryUnreadable { .. } => "directory-unreadable",
+        BuiltinProbeError::ManifestMissing { .. } => "manifest-missing",
+        BuiltinProbeError::ManifestCorrupt { .. } => "manifest-corrupt",
+        BuiltinProbeError::VersionNotSemVer { .. } => "version-not-semver",
+        BuiltinProbeError::ConfigCorrupt { .. } => "config-corrupt",
+    }
+}
+
+#[cfg(test)]
+fn named<'a>(probe: &'a BuiltinProbe, name: &str) -> &'a BuiltinItem {
+    probe
+        .items
+        .iter()
+        .find(|entry| entry.name == name)
+        .unwrap_or_else(|| panic!("missing builtin item {name}"))
+}
+
+#[cfg(test)]
+fn plugin_items<'a>(probe: &'a BuiltinProbe, plugin: &str) -> Vec<&'a BuiltinItem> {
+    probe
+        .items
+        .iter()
+        .filter(|entry| entry.plugin.as_deref() == Some(plugin))
+        .collect()
+}
+
+#[test]
+fn empty_builtin_definition_probes_to_nothing() {
+    let probe = probe_builtin(Agent::ClaudeCode.definition(), Path::new("missing-root"));
+    assert_eq!(probe.items, Vec::<BuiltinItem>::new());
+    assert_eq!(probe.errors, Vec::<BuiltinProbeError>::new());
+}
+
+#[test]
+fn codex_system_skills_are_discovered_from_frontmatter() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/plugins/codex-cache");
+    let root = tempfile::tempdir().expect("temp root");
+    copy_dir(&fixture, root.path());
+
+    let probe = probe_builtin(Agent::Codex.definition(), root.path());
+    let alpha = named(&probe, "system-alpha");
+    assert_eq!(alpha.kind, BuiltinKind::Skill);
+    assert_eq!(alpha.origin, BuiltinOrigin::System);
+    assert_eq!(alpha.summary, "Alpha system");
+    assert_eq!(alpha.description, "Alpha system. Details continue。More");
+    assert_eq!(alpha.plugin, None);
+    assert_eq!(alpha.version, None);
+    assert!(!alpha.disabled);
+    assert!(
+        alpha
+            .path
+            .as_ref()
+            .is_some_and(|path| path.ends_with("SKILL.md"))
+    );
+
+    let beta = named(&probe, "system-beta");
+    assert_eq!(beta.summary, "中文第一句");
+    assert_eq!(beta.description, "中文第一句。中文第二句");
+}
+
+#[test]
+fn codex_plugins_select_highest_semver_and_report_broken_plugins() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/plugins/codex-cache");
+    let root = tempfile::tempdir().expect("temp root");
+    copy_dir(&fixture, root.path());
+
+    let probe = probe_builtin(Agent::Codex.definition(), root.path());
+    let valid = plugin_items(&probe, "valid");
+    assert_eq!(valid.len(), 1);
+    let valid = valid[0];
+    assert_eq!(valid.name, "custom-skill");
+    assert_eq!(valid.version.as_deref(), Some("1.10.0"));
+    assert_eq!(valid.summary, "First sentence");
+    assert!(
+        valid
+            .path
+            .as_ref()
+            .is_some_and(|path| path.ends_with(Path::new("custom-skill").join("SKILL.md")))
+    );
+
+    assert_eq!(
+        names(
+            &plugin_items(&probe, "array")
+                .into_iter()
+                .map(|entry| BuiltinEntry {
+                    name: entry.name.clone(),
+                    description: entry.description.clone(),
+                    note: None,
+                })
+                .collect::<Vec<_>>()
+        ),
+        vec!["array-one", "array-two"]
+    );
+    assert_eq!(plugin_items(&probe, "dedupe").len(), 1);
+    assert_eq!(
+        plugin_items(&probe, "plain")[0].summary,
+        "Plain description without sentence"
+    );
+
+    let disabled = plugin_items(&probe, "disabled");
+    assert_eq!(disabled.len(), 1);
+    assert!(disabled[0].disabled);
+    assert_eq!(disabled[0].version.as_deref(), Some("2.0.0"));
+    assert_eq!(
+        plugin_items(&probe, "non-semver"),
+        Vec::<&BuiltinItem>::new()
+    );
+
+    let mut kinds: Vec<_> = probe.errors.iter().map(error_kind).collect();
+    kinds.sort_unstable();
+    assert_eq!(
+        kinds,
+        vec!["manifest-corrupt", "manifest-missing", "version-not-semver"]
+    );
+}
+
+#[test]
+fn agy_plugins_scan_default_and_custom_directories_with_agents() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/plugins/agy-config");
+    let root = tempfile::tempdir().expect("temp root");
+    copy_dir(&fixture, root.path());
+
+    let probe = probe_builtin(Agent::Antigravity.definition(), root.path());
+    let valid = plugin_items(&probe, "valid");
+    assert_eq!(
+        names(
+            &valid
+                .iter()
+                .filter(|entry| entry.kind == BuiltinKind::Skill)
+                .map(|entry| BuiltinEntry {
+                    name: entry.name.clone(),
+                    description: entry.description.clone(),
+                    note: None,
+                })
+                .collect::<Vec<_>>()
+        ),
+        vec!["custom-plugin", "default-plugin"]
+    );
+
+    let flat = named(&probe, "flat");
+    assert_eq!(flat.kind, BuiltinKind::Subagent);
+    assert_eq!(flat.plugin.as_deref(), Some("valid"));
+    assert!(
+        flat.path
+            .as_ref()
+            .is_some_and(|path| path.ends_with(Path::new("agents").join("flat.md")))
+    );
+
+    let nested = named(&probe, "nested");
+    assert!(
+        nested
+            .path
+            .as_ref()
+            .is_some_and(|path| path.ends_with(Path::new("agents").join("nested").join("agent.md")))
+    );
+    assert!(probe.items.iter().all(|entry| entry.name != "nested-file"));
+    assert!(
+        probe
+            .items
+            .iter()
+            .all(|entry| entry.name != "missing-agent")
+    );
+
+    let disabled = plugin_items(&probe, "disabled");
+    assert_eq!(disabled.len(), 1);
+    assert!(disabled[0].disabled);
+    assert_eq!(disabled[0].version, None);
+
+    let mut kinds: Vec<_> = probe.errors.iter().map(error_kind).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, vec!["manifest-corrupt", "manifest-missing"]);
+}
+
+#[test]
+fn missing_plugin_roots_return_no_plugin_items_or_errors() {
+    let root = tempfile::tempdir().expect("temp root");
+    let codex = probe_builtin(Agent::Codex.definition(), root.path());
+    assert_eq!(plugin_items(&codex, "anything"), Vec::<&BuiltinItem>::new());
+    assert_eq!(codex.errors, Vec::<BuiltinProbeError>::new());
+
+    let agy = probe_builtin(Agent::Antigravity.definition(), root.path());
+    assert_eq!(plugin_items(&agy, "anything"), Vec::<&BuiltinItem>::new());
+    assert_eq!(agy.errors, Vec::<BuiltinProbeError>::new());
+}
+
+#[test]
+fn static_table_parse_failure_is_a_typed_probe_error() {
+    let root = tempfile::tempdir().expect("temp root");
+    let mut agent = *Agent::Codex.definition();
+    agent.builtin.static_table = Some("[verified\n");
+    let probe = probe_builtin(&agent, root.path());
+    assert_eq!(probe.items, Vec::<BuiltinItem>::new());
+    assert_eq!(probe.errors.len(), 1);
+    assert!(matches!(
+        &probe.errors[0],
+        BuiltinProbeError::StaticTable(BuiltinTableError::Toml(_))
+    ));
+}
+
+#[test]
+#[ignore = "真机 ~/.codex 只读比对，FORGE_REAL_CODEX_USER_ROOT 手工指定"]
+fn gated_real_codex_user_root_probe_is_read_only() {
+    let Some(root) = std::env::var_os("FORGE_REAL_CODEX_USER_ROOT") else {
+        return;
+    };
+    let probe = probe_builtin(Agent::Codex.definition(), Path::new(&root));
+    let system: Vec<_> = probe
+        .items
+        .iter()
+        .filter(|entry| entry.origin == BuiltinOrigin::System)
+        .collect();
+    assert_ne!(system, Vec::<&BuiltinItem>::new());
+    for entry in &system {
+        assert_eq!(entry.kind, BuiltinKind::Skill);
+        assert_ne!(entry.summary, "");
+        assert_ne!(entry.description, "");
+        assert!(
+            entry
+                .path
+                .as_ref()
+                .is_some_and(|path| path.starts_with(Path::new(&root)))
+        );
+    }
 }

@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use thiserror::Error;
@@ -261,4 +263,622 @@ fn validate_source_url(actual: &str) -> Result<(), BuiltinTableError> {
         return Err(invalid());
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BuiltinKind {
+    Skill,
+    Subagent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BuiltinOrigin {
+    System,
+    Compiled,
+    Plugin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinItem {
+    pub kind: BuiltinKind,
+    pub origin: BuiltinOrigin,
+    pub name: String,
+    pub summary: String,
+    pub description: String,
+    pub path: Option<PathBuf>,
+    pub plugin: Option<String>,
+    pub version: Option<String>,
+    pub disabled: bool,
+}
+
+impl BuiltinItem {
+    #[must_use]
+    pub fn source_detail(&self) -> String {
+        match self.origin {
+            BuiltinOrigin::System => "系统".to_owned(),
+            BuiltinOrigin::Compiled => "编译内置".to_owned(),
+            BuiltinOrigin::Plugin => {
+                format!("插件 · {}", self.plugin.as_deref().unwrap_or_default())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuiltinProbe {
+    pub items: Vec<BuiltinItem>,
+    pub errors: Vec<BuiltinProbeError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum BuiltinProbeError {
+    #[error("builtin static table is invalid: {0}")]
+    StaticTable(#[from] BuiltinTableError),
+    #[error("builtin directory is unreadable: {path}")]
+    DirectoryUnreadable { path: PathBuf },
+    #[error("builtin manifest is missing: {path}")]
+    ManifestMissing { path: PathBuf },
+    #[error("builtin manifest is corrupt: {path}")]
+    ManifestCorrupt { path: PathBuf },
+    #[error("builtin plugin version is not SemVer: {path}")]
+    VersionNotSemVer { path: PathBuf },
+    #[error("builtin plugin config is corrupt: {path}")]
+    ConfigCorrupt { path: PathBuf },
+}
+
+#[must_use]
+pub fn probe_builtin(agent: &AgentDefinition, user_root: &Path) -> BuiltinProbe {
+    let mut probe = BuiltinProbe::default();
+    add_static_entries(agent, &mut probe);
+    scan_system_skills(agent, user_root, &mut probe);
+    if let Some(plugins) = agent.builtin.plugins {
+        if plugins.marketplace_versioned {
+            scan_codex_plugins(agent, user_root, plugins, &mut probe);
+        } else {
+            scan_flat_plugins(user_root, plugins, &mut probe);
+        }
+    }
+    probe.items.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.origin.cmp(&right.origin))
+            .then_with(|| left.plugin.cmp(&right.plugin))
+            .then_with(|| left.version.cmp(&right.version))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    probe
+}
+
+fn add_static_entries(agent: &AgentDefinition, probe: &mut BuiltinProbe) {
+    let Some(text) = agent.builtin.static_table else {
+        return;
+    };
+    let table = match parse_builtin_table(agent, text) {
+        Ok(table) => table,
+        Err(error) => {
+            probe.errors.push(BuiltinProbeError::StaticTable(error));
+            return;
+        }
+    };
+    for (kind, entries) in [
+        (BuiltinKind::Skill, table.skills),
+        (BuiltinKind::Subagent, table.subagents),
+    ] {
+        for entry in entries {
+            probe.items.push(BuiltinItem {
+                kind,
+                origin: BuiltinOrigin::Compiled,
+                name: entry.name,
+                summary: first_sentence(&entry.description).to_owned(),
+                description: entry.description,
+                path: None,
+                plugin: None,
+                version: None,
+                disabled: false,
+            });
+        }
+    }
+}
+
+fn scan_system_skills(agent: &AgentDefinition, user_root: &Path, probe: &mut BuiltinProbe) {
+    let Some(relative) = agent.builtin.system_skills_dir else {
+        return;
+    };
+    let root = join_relative(user_root, relative);
+    let Some(children) = read_child_dirs(&root, probe) else {
+        return;
+    };
+    for (name, path) in children {
+        let manifest = path.join("SKILL.md");
+        if !manifest.is_file() {
+            continue;
+        }
+        let description = read_description(&manifest);
+        probe.items.push(BuiltinItem {
+            kind: BuiltinKind::Skill,
+            origin: BuiltinOrigin::System,
+            summary: first_sentence(&description).to_owned(),
+            description,
+            name,
+            path: Some(manifest),
+            plugin: None,
+            version: None,
+            disabled: false,
+        });
+    }
+}
+
+fn scan_codex_plugins(
+    agent: &AgentDefinition,
+    user_root: &Path,
+    layout: PluginLayoutDefinition,
+    probe: &mut BuiltinProbe,
+) {
+    let root = join_relative(user_root, layout.root);
+    let Some(marketplaces) = read_child_dirs(&root, probe) else {
+        return;
+    };
+    for (marketplace, marketplace_path) in marketplaces {
+        let Some(plugins) = read_child_dirs(&marketplace_path, probe) else {
+            continue;
+        };
+        for (plugin, plugin_path) in plugins {
+            let Some((version, version_path)) = highest_semver(&plugin_path, probe) else {
+                continue;
+            };
+            let manifest_path =
+                version_path.join(layout.manifest.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let Ok(manifest) = read_manifest(&manifest_path, probe) else {
+                continue;
+            };
+            let skill_dirs = manifest_skill_dirs(manifest.get("skills"), &[]);
+            let Ok(skill_dirs) = skill_dirs else {
+                probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+                    path: manifest_path.clone(),
+                });
+                continue;
+            };
+            let enabled = codex_enabled(agent, user_root, &plugin, &marketplace, probe);
+            add_plugin_skills(
+                probe,
+                &version_path,
+                &skill_dirs,
+                &plugin,
+                Some(version.as_str()),
+                !enabled,
+            );
+        }
+    }
+}
+
+fn scan_flat_plugins(user_root: &Path, layout: PluginLayoutDefinition, probe: &mut BuiltinProbe) {
+    let root = join_relative(user_root, layout.root);
+    let Some(plugins) = read_child_dirs(&root, probe) else {
+        return;
+    };
+    for (plugin, plugin_path) in plugins {
+        let manifest_path =
+            plugin_path.join(layout.manifest.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Ok(manifest) = read_manifest(&manifest_path, probe) else {
+            continue;
+        };
+        let Ok(skill_dirs) = manifest_skill_dirs(manifest.get("skills"), layout.skills) else {
+            probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+                path: manifest_path.clone(),
+            });
+            continue;
+        };
+        let Ok(agent_names) = manifest_agents(manifest.get("agents")) else {
+            probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+                path: manifest_path.clone(),
+            });
+            continue;
+        };
+        let disabled = manifest
+            .get("disabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        add_plugin_skills(probe, &plugin_path, &skill_dirs, &plugin, None, disabled);
+        add_plugin_agents(
+            probe,
+            &plugin_path,
+            layout.agents,
+            &agent_names,
+            &plugin,
+            disabled,
+        );
+    }
+}
+
+fn read_child_dirs(root: &Path, probe: &mut BuiltinProbe) -> Option<Vec<(String, PathBuf)>> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => {
+            probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
+                path: root.to_path_buf(),
+            });
+            return None;
+        }
+    };
+
+    let mut children = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
+                path: root.to_path_buf(),
+            });
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            probe
+                .errors
+                .push(BuiltinProbeError::DirectoryUnreadable { path: entry.path() });
+            continue;
+        };
+        if file_type.is_dir() {
+            children.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            ));
+        }
+    }
+    children.sort_by(|left, right| left.0.cmp(&right.0));
+    Some(children)
+}
+
+fn highest_semver(plugin_path: &Path, probe: &mut BuiltinProbe) -> Option<(String, PathBuf)> {
+    let versions = read_child_dirs(plugin_path, probe)?;
+    let mut selected: Option<(SemVer, PathBuf, String)> = None;
+    for (name, path) in versions {
+        let Some(version) = parse_semver(&name) else {
+            probe
+                .errors
+                .push(BuiltinProbeError::VersionNotSemVer { path });
+            continue;
+        };
+        let newer = selected
+            .as_ref()
+            .is_none_or(|(current, _, _)| version > *current);
+        if newer {
+            selected = Some((version, path, name));
+        }
+    }
+    selected.map(|(_, path, version)| (version, path))
+}
+
+fn read_manifest(path: &Path, probe: &mut BuiltinProbe) -> Result<serde_json::Value, ()> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            probe.errors.push(BuiltinProbeError::ManifestMissing {
+                path: path.to_path_buf(),
+            });
+            return Err(());
+        }
+        Err(_) => {
+            probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
+                path: path.to_path_buf(),
+            });
+            return Err(());
+        }
+    };
+    if !metadata.is_file() {
+        probe.errors.push(BuiltinProbeError::ManifestMissing {
+            path: path.to_path_buf(),
+        });
+        return Err(());
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
+            path: path.to_path_buf(),
+        });
+        return Err(());
+    };
+    serde_json::from_str(&text).map_err(|_| {
+        probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+            path: path.to_path_buf(),
+        });
+    })
+}
+
+fn manifest_skill_dirs(
+    value: Option<&serde_json::Value>,
+    defaults: &[&str],
+) -> Result<Vec<PathBuf>, ()> {
+    let mut raw_values = defaults
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<Vec<_>>();
+    match value {
+        None => {}
+        Some(serde_json::Value::String(value)) => raw_values.push(value.clone()),
+        Some(serde_json::Value::Array(values)) => {
+            for value in values {
+                let Some(value) = value.as_str() else {
+                    return Err(());
+                };
+                raw_values.push(value.to_owned());
+            }
+        }
+        Some(_) => return Err(()),
+    }
+    let mut directories = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in raw_values {
+        let Some(components) = relative_components(&raw) else {
+            return Err(());
+        };
+        if seen.insert(components.join("/")) {
+            directories.push(components.into_iter().collect::<PathBuf>());
+        }
+    }
+    Ok(directories)
+}
+
+fn manifest_agents(value: Option<&serde_json::Value>) -> Result<Vec<String>, ()> {
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    let Some(value) = value else {
+        return Ok(names);
+    };
+    let serde_json::Value::Array(values) = value else {
+        return Err(());
+    };
+    for value in values {
+        let Some(name) = value.as_str() else {
+            return Err(());
+        };
+        if !valid_entry_name(name) {
+            return Err(());
+        }
+        if seen.insert(name.to_owned()) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn valid_entry_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
+fn relative_components(raw: &str) -> Option<Vec<String>> {
+    if raw.is_empty() || raw.starts_with('/') || raw.starts_with('\\') || raw.contains(':') {
+        return None;
+    }
+    let mut components = Vec::new();
+    for component in raw.split(['/', '\\']) {
+        match component {
+            "" | "." => {}
+            ".." => return None,
+            _ => components.push(component.to_owned()),
+        }
+    }
+    if components.is_empty() {
+        None
+    } else {
+        Some(components)
+    }
+}
+
+fn add_plugin_skills(
+    probe: &mut BuiltinProbe,
+    plugin_path: &Path,
+    directories: &[PathBuf],
+    plugin: &str,
+    version: Option<&str>,
+    disabled: bool,
+) {
+    for directory in directories {
+        let root = plugin_path.join(directory);
+        let Some(children) = read_child_dirs(&root, probe) else {
+            continue;
+        };
+        for (name, path) in children {
+            let manifest = path.join("SKILL.md");
+            if !manifest.is_file() {
+                continue;
+            }
+            let description = read_description(&manifest);
+            probe.items.push(BuiltinItem {
+                kind: BuiltinKind::Skill,
+                origin: BuiltinOrigin::Plugin,
+                summary: first_sentence(&description).to_owned(),
+                description,
+                name,
+                path: Some(manifest),
+                plugin: Some(plugin.to_owned()),
+                version: version.map(str::to_owned),
+                disabled,
+            });
+        }
+    }
+}
+
+fn add_plugin_agents(
+    probe: &mut BuiltinProbe,
+    plugin_path: &Path,
+    agents_dir: &str,
+    names: &[String],
+    plugin: &str,
+    disabled: bool,
+) {
+    let agents_root = plugin_path.join(agents_dir.replace('/', std::path::MAIN_SEPARATOR_STR));
+    for name in names {
+        let nested = agents_root.join(name).join("agent.md");
+        let flat = agents_root.join(format!("{name}.md"));
+        let path = if nested.is_file() {
+            nested
+        } else if flat.is_file() {
+            flat
+        } else {
+            continue;
+        };
+        let description = read_description(&path);
+        probe.items.push(BuiltinItem {
+            kind: BuiltinKind::Subagent,
+            origin: BuiltinOrigin::Plugin,
+            summary: first_sentence(&description).to_owned(),
+            description,
+            name: name.clone(),
+            path: Some(path),
+            plugin: Some(plugin.to_owned()),
+            version: None,
+            disabled,
+        });
+    }
+}
+
+fn codex_enabled(
+    agent: &AgentDefinition,
+    user_root: &Path,
+    plugin: &str,
+    marketplace: &str,
+    probe: &mut BuiltinProbe,
+) -> bool {
+    let Some(config_path) = agent
+        .install
+        .user
+        .mcp_file
+        .map(|path| path.resolve(user_root))
+    else {
+        return true;
+    };
+    let text = match fs::read_to_string(&config_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => {
+            probe
+                .errors
+                .push(BuiltinProbeError::DirectoryUnreadable { path: config_path });
+            return true;
+        }
+    };
+    let Ok(document) = text.parse::<DocumentMut>() else {
+        probe
+            .errors
+            .push(BuiltinProbeError::ConfigCorrupt { path: config_path });
+        return true;
+    };
+    let Some(plugins) = document.as_table().get("plugins") else {
+        return true;
+    };
+    let Some(plugins) = plugins.as_table() else {
+        probe
+            .errors
+            .push(BuiltinProbeError::ConfigCorrupt { path: config_path });
+        return true;
+    };
+    let Some(entry) = plugins.get(&format!("{plugin}@{marketplace}")) else {
+        return true;
+    };
+    if let Some(enabled) = entry.get("enabled").and_then(toml_edit::Item::as_bool) {
+        enabled
+    } else {
+        probe
+            .errors
+            .push(BuiltinProbeError::ConfigCorrupt { path: config_path });
+        true
+    }
+}
+
+fn read_description(path: &Path) -> String {
+    fs::read_to_string(path).map_or_default(|text| {
+        let Some(rest) = text.strip_prefix("---\n") else {
+            return String::new();
+        };
+        let Some(frontmatter) = rest
+            .split_once("\n---\n")
+            .map(|(frontmatter, _)| frontmatter)
+        else {
+            return String::new();
+        };
+        frontmatter
+            .lines()
+            .find_map(|line| {
+                line.split_once(':')
+                    .filter(|(key, _)| key.trim() == "description")
+            })
+            .map_or_else(String::new, |(_, value)| value.trim().to_owned())
+    })
+}
+
+fn first_sentence(description: &str) -> &str {
+    let end = description
+        .find(['.', '。', '\n'])
+        .unwrap_or(description.len());
+    &description[..end]
+}
+
+fn join_relative(root: &Path, relative: &str) -> PathBuf {
+    root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    stable: bool,
+    prerelease: Option<Vec<PrereleaseIdentifier>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PrereleaseIdentifier {
+    Alphanumeric(String),
+    Numeric(u64),
+}
+
+fn parse_semver(value: &str) -> Option<SemVer> {
+    let (value, build) = value.split_once('+').unwrap_or((value, ""));
+    if build.is_empty() && value.contains('+') {
+        return None;
+    }
+    let (core, prerelease) = value.split_once('-').unwrap_or((value, ""));
+    if prerelease.is_empty() && value.contains('-') {
+        return None;
+    }
+    let mut numbers = core.split('.');
+    let major = numeric_component(numbers.next()?)?;
+    let minor = numeric_component(numbers.next()?)?;
+    let patch = numeric_component(numbers.next()?)?;
+    if numbers.next().is_some() {
+        return None;
+    }
+    let prerelease = if prerelease.is_empty() {
+        None
+    } else {
+        Some(
+            prerelease
+                .split('.')
+                .map(prerelease_identifier)
+                .collect::<Option<_>>()?,
+        )
+    };
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        stable: prerelease.is_none(),
+        prerelease,
+    })
+}
+
+fn numeric_component(value: &str) -> Option<u64> {
+    if value.is_empty() || (value.len() > 1 && value.starts_with('0')) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn prerelease_identifier(value: &str) -> Option<PrereleaseIdentifier> {
+    if value.is_empty() || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    if value.chars().all(|c| c.is_ascii_digit()) {
+        return Some(PrereleaseIdentifier::Numeric(numeric_component(value)?));
+    }
+    Some(PrereleaseIdentifier::Alphanumeric(value.to_owned()))
 }
