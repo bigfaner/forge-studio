@@ -50,11 +50,42 @@ impl PlaceErrorCode {
     }
 }
 
+#[must_use]
+pub fn ast_grep_path(forge_home: &Path) -> PathBuf {
+    forge_home
+        .join("bin")
+        .join(format!("ast-grep{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[must_use]
+pub fn ast_grep_bundled_source(studio_exe: &Path) -> PathBuf {
+    let sibling = studio_exe
+        .parent()
+        .unwrap_or(studio_exe)
+        .join(format!("ast-grep{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(target_os = "linux")]
+    if !sibling.exists() {
+        return PathBuf::from("/usr/lib/forge-studio/ast-grep");
+    }
+    sibling
+}
+
 pub fn place_forge_cli(source: &Path, forge_home: &Path) -> Result<Option<Placement>, PlaceError> {
+    place_binary(source, &forge_cli_path(forge_home), forge_home)
+}
+
+pub fn place_ast_grep(source: &Path, forge_home: &Path) -> Result<Option<Placement>, PlaceError> {
+    place_binary(source, &ast_grep_path(forge_home), forge_home)
+}
+
+fn place_binary(
+    source: &Path,
+    target: &Path,
+    forge_home: &Path,
+) -> Result<Option<Placement>, PlaceError> {
     if !source.exists() {
         return Ok(None);
     }
-    let target = forge_cli_path(forge_home);
     let bin_dir = target.parent().unwrap_or(forge_home);
     fs::create_dir_all(bin_dir).map_err(|err| PlaceError {
         code: PlaceErrorCode::RootNotWritable,
@@ -67,27 +98,27 @@ pub fn place_forge_cli(source: &Path, forge_home: &Path) -> Result<Option<Placem
         source: err,
     })?;
     if !target.exists() {
-        replace_with(source, &target)?;
+        replace_with(source, target)?;
         return Ok(Some(Placement {
             state: PlacementState::Placed,
-            path: target,
+            path: target.to_path_buf(),
         }));
     }
-    let target_digest = digest_of(&target).map_err(|err| PlaceError {
+    let target_digest = digest_of(target).map_err(|err| PlaceError {
         code: PlaceErrorCode::Digest,
-        path: target.clone(),
+        path: target.to_path_buf(),
         source: err,
     })?;
     if source_digest == target_digest {
         return Ok(Some(Placement {
             state: PlacementState::UpToDate,
-            path: target,
+            path: target.to_path_buf(),
         }));
     }
-    replace_with(source, &target)?;
+    replace_with(source, target)?;
     Ok(Some(Placement {
         state: PlacementState::Refreshed,
-        path: target,
+        path: target.to_path_buf(),
     }))
 }
 
@@ -105,7 +136,8 @@ fn digest_of(path: &Path) -> Result<[u8; 32], io::Error> {
 }
 
 fn replace_with(source: &Path, target: &Path) -> Result<(), PlaceError> {
-    let tmp = target.with_file_name(format!(".forge-{}.tmp", std::process::id()));
+    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("bin");
+    let tmp = target.with_file_name(format!(".{file_name}-{}.tmp", std::process::id()));
     if let Err(err) = fs::copy(source, &tmp).and_then(|_| fs::rename(&tmp, target)) {
         let _ = fs::remove_file(&tmp);
         return Err(PlaceError {

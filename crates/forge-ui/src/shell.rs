@@ -59,7 +59,9 @@ use crate::studio_read::{
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color};
 use command_palette::{PaletteSession, PaletteTarget};
 use forge_dispatch::studio_read::ReadError;
-use forge_infra::forge_home::{PlaceError, forge_cli_sibling, place_forge_cli};
+use forge_infra::forge_home::{
+    PlaceError, ast_grep_bundled_source, forge_cli_sibling, place_ast_grep, place_forge_cli,
+};
 use forge_infra::ports::SystemClock;
 
 pub mod command_palette;
@@ -735,7 +737,7 @@ impl Studio {
             Arc::new(|reader, key| load_tree_rail(reader, key, stderr_diag_sink())),
             cx,
         );
-        studio.spawn_forge_cli_placement(cx);
+        studio.spawn_bundled_bin_placement(cx);
         studio
     }
 
@@ -812,16 +814,20 @@ impl Studio {
         studio
     }
 
-    /// Studio 启动后在后台把与可执行文件同目录的 `forge` 落位到 forge 根；
+    /// Studio 启动后在后台把随包的 `forge` 与 `ast-grep` 顺序落位到 forge 根；
     /// 首屏不等待该 Task，任何落位结果都不改变界面状态，失败只进诊断。
-    fn spawn_forge_cli_placement(&self, cx: &mut Context<Self>) {
+    fn spawn_bundled_bin_placement(&self, cx: &mut Context<Self>) {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        let source = forge_cli_sibling(exe.parent().unwrap_or(&exe));
+        let forge_source = forge_cli_sibling(exe.parent().unwrap_or(&exe));
+        let ast_grep_source = ast_grep_bundled_source(&exe);
         let forge_home = self.forge_root.clone();
         cx.background_spawn(async move {
-            if let Err(error) = place_forge_cli(&source, &forge_home) {
+            if let Err(error) = place_forge_cli(&forge_source, &forge_home) {
+                report_placement_failure(stderr_diag_sink(), &error);
+            }
+            if let Err(error) = place_ast_grep(&ast_grep_source, &forge_home) {
                 report_placement_failure(stderr_diag_sink(), &error);
             }
         })

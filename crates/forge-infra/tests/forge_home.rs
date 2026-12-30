@@ -16,10 +16,10 @@ use forge_infra::forge_home::settings::{self, FILE_NAME, StudioSettings};
 use forge_infra::forge_home::zshrc::{self, MARKER, ZshrcError};
 use forge_infra::forge_home::{
     ForgeCliLevel, ForgeDbCandidate, FoundLevel, PlaceErrorCode, PlacementState,
-    clear_global_pointer, detect_forge_db_candidates, discover_forge_home, forge_cli_path,
-    forge_cli_sibling, forge_db_path, global_pointer_path, locate_forge_cli, pathext_candidates,
-    place_forge_cli, preview_forge_home_root, read_global_pointer, user_default_root,
-    validate_explicit, write_global_pointer,
+    ast_grep_bundled_source, ast_grep_path, clear_global_pointer, detect_forge_db_candidates,
+    discover_forge_home, forge_cli_path, forge_cli_sibling, forge_db_path, global_pointer_path,
+    locate_forge_cli, pathext_candidates, place_ast_grep, place_forge_cli, preview_forge_home_root,
+    read_global_pointer, user_default_root, validate_explicit, write_global_pointer,
 };
 use forge_infra::ports::EnvProbe;
 use serde_json::json;
@@ -1243,6 +1243,120 @@ fn place_reports_replace_and_keeps_target_when_swap_fails() -> Result<(), Box<dy
         "替换失败后不留 .forge-*.tmp"
     );
     assert!(!forge_home.join("db").exists(), "落位失败不得建 db/");
+    Ok(())
+}
+
+fn ast_grep_file_name() -> String {
+    format!("ast-grep{}", std::env::consts::EXE_SUFFIX)
+}
+
+#[test]
+fn ast_grep_path_and_bundled_source_resolve_expected_locations() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = tmp.path().join("forge-root");
+    assert_eq!(
+        ast_grep_path(&forge_home),
+        forge_home.join("bin").join(ast_grep_file_name())
+    );
+
+    let studio_dir = tmp.path().join("studio");
+    fs::create_dir_all(&studio_dir)?;
+    let studio_exe = studio_dir.join(format!("forge-studio{}", std::env::consts::EXE_SUFFIX));
+    let sibling = studio_dir.join(ast_grep_file_name());
+
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(ast_grep_bundled_source(&studio_exe), sibling);
+
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(
+            ast_grep_bundled_source(&studio_exe),
+            PathBuf::from("/usr/lib/forge-studio/ast-grep")
+        );
+        fs::write(&sibling, b"ast-grep-local")?;
+        assert_eq!(ast_grep_bundled_source(&studio_exe), sibling);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn place_ast_grep_covers_four_states_and_missing_source() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = tmp.path().join("forge-root");
+    fs::create_dir_all(&forge_home)?;
+    let studio_dir = tmp.path().join("studio");
+    fs::create_dir_all(&studio_dir)?;
+    let source = studio_dir.join(ast_grep_file_name());
+
+    assert_eq!(place_ast_grep(&source, &forge_home)?, None);
+    assert!(
+        !forge_home.join("bin").exists(),
+        "source 缺席时不得建 bin 目录"
+    );
+
+    fs::write(&source, b"ast-grep-v1")?;
+    let target = ast_grep_path(&forge_home);
+    let placed = place_ast_grep(&source, &forge_home)?.expect("source 存在时应落位");
+    assert_eq!(placed.state, PlacementState::Placed);
+    assert_eq!(placed.path, target);
+    assert_eq!(fs::read(&target)?, b"ast-grep-v1");
+
+    let up_to_date = place_ast_grep(&source, &forge_home)?.expect("同摘要应返回 UpToDate");
+    assert_eq!(up_to_date.state, PlacementState::UpToDate);
+    assert_eq!(up_to_date.path, target);
+
+    fs::write(&source, b"ast-grep-v2")?;
+    let refreshed = place_ast_grep(&source, &forge_home)?.expect("摘要变更应刷新");
+    assert_eq!(refreshed.state, PlacementState::Refreshed);
+    assert_eq!(refreshed.path, target);
+    assert_eq!(fs::read(&target)?, b"ast-grep-v2");
+    assert_eq!(
+        dir_entries(&forge_home.join("bin"))?,
+        vec![ast_grep_file_name()],
+        "落位后不留临时文件"
+    );
+    Ok(())
+}
+
+#[test]
+fn place_forge_cli_and_ast_grep_concurrent_and_sequential_have_no_collision()
+-> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let forge_home = placement_forge_home(tmp.path())?;
+    let studio_dir = tmp.path().join("studio");
+    fs::create_dir_all(&studio_dir)?;
+    let forge_source = studio_dir.join(forge_file_name());
+    let ast_grep_source = studio_dir.join(ast_grep_file_name());
+    fs::write(&forge_source, b"forge-v1")?;
+    fs::write(&ast_grep_source, b"ast-grep-v1")?;
+
+    let (forge_res, ast_res) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| place_forge_cli(&forge_source, &forge_home));
+        let h2 = s.spawn(|| place_ast_grep(&ast_grep_source, &forge_home));
+        (h1.join(), h2.join())
+    });
+    let forge_placement = forge_res
+        .expect("forge 线程不应 panic")?
+        .expect("forge 应落位");
+    let ast_placement = ast_res
+        .expect("ast-grep 线程不应 panic")?
+        .expect("ast-grep 应落位");
+    assert_eq!(forge_placement.state, PlacementState::Placed);
+    assert_eq!(ast_placement.state, PlacementState::Placed);
+
+    fs::write(&forge_source, b"forge-v2")?;
+    fs::write(&ast_grep_source, b"ast-grep-v2")?;
+    let forge_refreshed = place_forge_cli(&forge_source, &forge_home)?.expect("forge 应刷新");
+    let ast_refreshed = place_ast_grep(&ast_grep_source, &forge_home)?.expect("ast-grep 应刷新");
+    assert_eq!(forge_refreshed.state, PlacementState::Refreshed);
+    assert_eq!(ast_refreshed.state, PlacementState::Refreshed);
+
+    assert_eq!(fs::read(forge_cli_path(&forge_home))?, b"forge-v2");
+    assert_eq!(fs::read(ast_grep_path(&forge_home))?, b"ast-grep-v2");
+    let mut expected = vec![ast_grep_file_name(), forge_file_name()];
+    expected.sort();
+    assert_eq!(dir_entries(&forge_home.join("bin"))?, expected);
     Ok(())
 }
 
