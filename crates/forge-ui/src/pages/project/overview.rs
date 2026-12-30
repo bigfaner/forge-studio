@@ -3101,7 +3101,7 @@ fn schedule_history_section(
                 .history
                 .iter()
                 .enumerate()
-                .map(|(ix, item)| schedule_history_row(cx, ix, item, ix + 1 == total)),
+                .map(|(ix, item)| schedule_history_row(cx, page, ix, item, ix + 1 == total)),
         ));
 
     Some(
@@ -3119,23 +3119,14 @@ fn schedule_history_section(
     )
 }
 
-fn schedule_history_row(
+fn schedule_history_slug_pills(
     cx: &App,
+    page: &WeakEntity<OverviewPage>,
     ix: usize,
     item: &ClosedScheduleSummary,
-    last: bool,
-) -> AnyElement {
+) -> Vec<AnyElement> {
     let theme = cx.theme();
-    let close_label = StatusLabel::from(item.close_kind);
-    let done_text = format!("{}/{} 已完成", item.done.len(), item.slugs.len());
-    let stopped_text = time_label(&item.stopped_at);
     let done_set: HashSet<&str> = item.done.iter().map(String::as_str).collect();
-    let visible_reason = item
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|reason| !reason.is_empty() && *reason != CHAIN_COMPLETED_REASON);
-
     let mut slug_items = Vec::new();
     for (slug_ix, slug) in item.slugs.iter().enumerate() {
         if slug_ix > 0 {
@@ -3152,18 +3143,54 @@ fn schedule_history_row(
         } else {
             slug.clone()
         };
+        let variant = if is_done {
+            PillVariant::Green
+        } else {
+            PillVariant::Gray
+        };
+        let click_page = page.clone();
+        let event = OverviewEvent::OpenSpec {
+            slug: slug.clone(),
+            view: SpecView::AcLink,
+        };
         slug_items.push(
             div()
-                .text_color(if is_done {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
+                .id(SharedString::from(format!(
+                    "ov-schedule-history-slug-{ix}-{slug_ix}"
+                )))
+                .test_support()
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.8))
                 .test_text(text.clone())
-                .child(text)
+                .child(pill(cx, variant, text))
+                .on_click(move |_, window, cx: &mut App| {
+                    click_page
+                        .update(cx, |page, cx| page.handle_event(&event, window, cx))
+                        .ok();
+                })
                 .into_any_element(),
         );
     }
+    slug_items
+}
+
+fn schedule_history_row(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    ix: usize,
+    item: &ClosedScheduleSummary,
+    last: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let close_label = StatusLabel::from(item.close_kind);
+    let done_text = format!("{}/{} 已完成", item.done.len(), item.slugs.len());
+    let stopped_text = time_label(&item.stopped_at);
+    let visible_reason = item
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty() && *reason != CHAIN_COMPLETED_REASON);
+    let slug_items = schedule_history_slug_pills(cx, page, ix, item);
 
     v_flex()
         .id(SharedString::from(format!("ov-schedule-history-row-{ix}")))
@@ -3561,14 +3588,7 @@ fn schedule_node_row(
                 .min_w_0()
                 .items_center()
                 .gap(px(6.))
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .when(node.done, |d| d.text_color(theme.muted_foreground))
-                        .child(node.slug.clone()),
-                )
+                .child(pill(cx, PillVariant::Gray, node.slug.clone()))
                 .child(
                     div()
                         .min_w_0()
@@ -7123,6 +7143,11 @@ mod tests {
                 "点击折叠触发行后应更新展开状态"
             );
             assert_history_entries_rendered(window);
+            let _ = window
+                .try_find(ElementId::from(SharedString::from(
+                    "ov-schedule-history-slug-0-0",
+                )))
+                .expect("历史队列 spec slug pill 应渲染");
 
             let mut with_open_and_history = sample_parallel_schedule_view();
             with_open_and_history.history = sample_schedule_history();
