@@ -635,6 +635,12 @@ impl RoadmapXrayPage {
     }
 
     /// 透视读面装配：`roadmap_xray` 一次调用（经 xray_data 装配边与亲缘）。
+    #[must_use]
+    pub fn current_roadmap(&self) -> &str {
+        &self.state.active_roadmap
+    }
+
+    /// 透视读面装配：`roadmap_xray` 一次调用（经 xray_data 装配边与亲缘）。
     pub fn reload_graph(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);

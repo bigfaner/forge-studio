@@ -157,6 +157,11 @@ pub struct SpecDetailPage {
 }
 
 impl SpecDetailPage {
+    #[must_use]
+    pub fn current_slug(&self) -> Option<&str> {
+        self.slug.as_deref()
+    }
+
     /// 当前装载的 Bug 详情标识（走查断言弹窗目标）。
     #[must_use]
     pub fn bug_detail_id(&self) -> Option<&str> {

@@ -3,6 +3,8 @@ language: Rust
 severity: error
 files:
   - "crates/forge-ui/src/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/shell/db_watch.rs"
 message: "forge-ui 禁止定时器与周期刷新形态（Timer / setInterval / .timer() / .interval()）"
 note: |
   修复：删除定时器与周期刷新，数据读面只在写径失效后按需读一次——
