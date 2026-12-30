@@ -649,8 +649,31 @@ fn doc_file_label(rel: &Path) -> SharedString {
 }
 
 #[must_use]
+pub fn format_file_size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * KB;
+    const GB: u64 = 1024 * MB;
+    let (unit, label) = if bytes >= GB {
+        (GB, "GB")
+    } else if bytes >= MB {
+        (MB, "MB")
+    } else if bytes >= KB {
+        (KB, "KB")
+    } else {
+        return format!("{bytes} B");
+    };
+    let whole = bytes / unit;
+    let tenths = ((bytes % unit) * 10) / unit;
+    if tenths == 0 {
+        format!("{whole} {label}")
+    } else {
+        format!("{whole}.{tenths} {label}")
+    }
+}
+
+#[must_use]
 pub fn doc_size_label(path: &Path) -> String {
-    std::fs::metadata(path).map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()))
+    std::fs::metadata(path).map_or_else(|_| "—".to_owned(), |meta| format_file_size(meta.len()))
 }
 
 #[must_use]
@@ -673,8 +696,7 @@ pub fn read_doc_file(
         || rel_path.to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let size = std::fs::metadata(&path)
-        .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
+    let size = doc_size_label(&path);
     let updated = doc_updated_label(&path);
     Ok((name, path, markdown, size, updated))
 }
@@ -3109,5 +3131,18 @@ mod tests {
                 .create_chain("proj-a", &["spec-a".to_owned()])
                 .expect("修复 FORGE_HOME 后重试 decision_faces 不得被永久降级缓存锁死");
         });
+    }
+
+    #[test]
+    fn format_file_size_scales_from_b_to_gb() {
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(1024), "1 KB");
+        assert_eq!(format_file_size(1536), "1.5 KB");
+        assert_eq!(format_file_size(419_713), "409.8 KB");
+        assert_eq!(format_file_size(1024 * 1024), "1 MB");
+        assert_eq!(format_file_size(5 * 1024 * 1024 + 512 * 1024), "5.5 MB");
+        assert_eq!(format_file_size(1024 * 1024 * 1024), "1 GB");
+        assert_eq!(format_file_size(2 * 1024 * 1024 * 1024 * 1024), "2048 GB");
     }
 }
