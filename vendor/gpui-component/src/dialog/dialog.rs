@@ -749,14 +749,17 @@ impl RenderOnce for Dialog {
         let movable = is_enabled(cx);
         // 拖动中由 move_edge 钳制 min_width；未拖动（无条目）保持 builder 宽度，
         // 不抬高既有对话框的默认形态（上游默认 448 < 480）。
-        let requested_width = entry_of(cx, self.id)
-            .and_then(|entry| entry.width)
-            .unwrap_or(self.props.width);
-        let max_width = self
-            .props
-            .max_width
-            .unwrap_or(self.props.width)
-            .min((view_size.width - margin * 2.).max(px(0.)));
+        let dragged_width = entry_of(cx, self.id).and_then(|entry| entry.width);
+        let viewport_max_width = (view_size.width - margin * 2.).max(px(0.));
+        let requested_width = dragged_width.unwrap_or(self.props.width);
+        let max_width = if dragged_width.is_some() {
+            viewport_max_width
+        } else {
+            self.props
+                .max_width
+                .unwrap_or(viewport_max_width)
+                .min(viewport_max_width)
+        };
         let width = requested_width.min(max_width);
         let x = (view_size.width - width) / 2. + surface_offset.x;
         let max_height = (view_size.height - margin * 2. - layer_offset).max(px(0.));
@@ -1037,7 +1040,7 @@ impl RenderOnce for Dialog {
                                                     dialog_id,
                                                     event.event.position,
                                                     min_width(cx),
-                                                    max_width,
+                                                    viewport_max_width,
                                                 )
                                                 .is_some()
                                                 {
@@ -1063,7 +1066,11 @@ impl RenderOnce for Dialog {
                                             },
                                         )
                                         .w(width)
-                                        .when_some(self.props.max_width, |this, w| this.max_w(w))
+                                        .when(dragged_width.is_none(), |this| {
+                                            this.when_some(self.props.max_width, |this, w| {
+                                                this.max_w(w)
+                                            })
+                                        })
                                         .when_some(surface_height, |this, h| {
                                             this.h(h.min(max_height))
                                         })

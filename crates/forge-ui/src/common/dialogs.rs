@@ -4703,4 +4703,60 @@ index 1111111..2222222 100644
         })
         .expect("校验损坏图片回落");
     }
+
+    #[gpui_kit::test]
+    fn shell_dialog_edge_drag_widens_without_max_w(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, point};
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.open_dialog(cx, |dialog, _, cx| {
+                crate::common::widgets::dialog::shell_dialog(
+                    dialog.w(px(800.)).title("Resizable").child("body"),
+                    cx,
+                )
+            });
+        })
+        .expect("打开可拖动弹窗");
+
+        let mut vcx = VisualTestContext::from_window(*window, cx);
+        let (before, right_edge) = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            (
+                window.find(ElementId::from("surface")).bounds(),
+                window
+                    .find(ElementId::from("dialog-edge-trailing"))
+                    .bounds()
+                    .center(),
+            )
+        });
+        assert_eq!(before.size.width, px(800.));
+
+        vcx.simulate_mouse_move(right_edge, None, Modifiers::none());
+        vcx.simulate_mouse_down(right_edge, MouseButton::Left, Modifiers::none());
+        for step in 1..=4 {
+            let pos = point(right_edge.x + px(150. * (step as f32 / 4.)), right_edge.y);
+            vcx.simulate_mouse_move(pos, Some(MouseButton::Left), Modifiers::none());
+        }
+        vcx.simulate_mouse_up(
+            point(right_edge.x + px(150.), right_edge.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+
+        let after = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(ElementId::from("surface")).bounds()
+        });
+        assert!(
+            (after.size.width - px(950.)).abs() < px(2.),
+            "未设 max_w 的弹窗向右拖动右边框应能加宽到 950px：before={before:?}, after={after:?}"
+        );
+        assert!(
+            (after.left() - before.left()).abs() < px(2.),
+            "向右拖动右边框时左边框应保持不动：before={before:?}, after={after:?}"
+        );
+    }
 }
