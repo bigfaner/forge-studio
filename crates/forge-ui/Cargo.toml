@@ -35,6 +35,7 @@ forge-project.workspace = true
 forge-spec.workspace = true
 forge-task.workspace = true
 gpui-kit.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 merman = { version = "0.14.0", default-features = false, features = ["all-diagrams", "svg", "native-compact", "parity-svg", "layout-shoal", "system-fonts"] }
 merman-export = { version = "0.14.0", default-features = false, features = ["system-fonts"] }
 
@@ -44,7 +45,6 @@ forge-project.workspace = true
 forge-spec.workspace = true
 forge-task.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
