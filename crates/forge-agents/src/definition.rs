@@ -157,6 +157,10 @@ impl HookEntry {
 pub enum HooksShape {
     HooksKey,
     TopLevelKey(&'static str),
+    ManagedScript {
+        marker: &'static str,
+        template: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

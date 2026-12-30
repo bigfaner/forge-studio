@@ -159,6 +159,7 @@ fn assert_hooks_installed(agent: Agent, file: &Path, exe: &Path) {
     match def.hook.install.shape {
         HooksShape::HooksKey => assert_eq!(top_keys, vec!["hooks"]),
         HooksShape::TopLevelKey(key) => assert_eq!(top_keys, vec![key]),
+        HooksShape::ManagedScript { .. } => return,
     }
     let mut actual = Vec::new();
     collect_commands(&root, &mut actual);

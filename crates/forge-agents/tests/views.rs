@@ -53,8 +53,8 @@ fn expert_canonical(tools: &str) -> String {
 
 fn event_container<'a>(root: &'a Value, definition: &AgentDefinition) -> &'a Value {
     match definition.hook.install.shape {
-        HooksShape::HooksKey => &root["hooks"],
         HooksShape::TopLevelKey(key) => &root[key],
+        HooksShape::HooksKey | HooksShape::ManagedScript { .. } => &root["hooks"],
     }
 }
 

@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use forge_agents::{Agent, HookEntry, HooksShape, Scope, entry_preview, installed_entries};
+use forge_agents::{
+    Agent, HookEntry, HooksShape, Outcome, Scope, entry_preview, install, installed_entries,
+    uninstall, validate,
+};
 
 mod common;
 use common::drive;
@@ -38,8 +41,8 @@ fn parse_json(file: &Path) -> Value {
 
 fn event_container(root: &Value, agent: Agent) -> &Value {
     match agent.definition().hook.install.shape {
-        HooksShape::HooksKey => &root["hooks"],
         HooksShape::TopLevelKey(key) => &root[key],
+        HooksShape::HooksKey | HooksShape::ManagedScript { .. } => &root["hooks"],
     }
 }
 
@@ -153,8 +156,8 @@ fn invalid_files_report_filename_prefixed_invalid_data_without_writing() {
         fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
 
         let container = match definition.hook.install.shape {
-            HooksShape::HooksKey => "hooks".to_owned(),
             HooksShape::TopLevelKey(key) => key.to_owned(),
+            HooksShape::HooksKey | HooksShape::ManagedScript { .. } => "hooks".to_owned(),
         };
         let cases: Vec<(&str, String, &str)> = vec![
             ("broken", "{broken".to_owned(), "line 1"),
@@ -182,4 +185,52 @@ fn invalid_files_report_filename_prefixed_invalid_data_without_writing() {
             );
         }
     }
+}
+
+#[test]
+fn managed_script_read_preview_and_fail_closed_contract() {
+    let dir = TempDir::new().expect("临时目录");
+    let exe = dir.path().join("bin").join("forge");
+    let file = dir.path().join("extensions").join("forge.ts");
+
+    let mut definition = *Agent::ClaudeCode.definition();
+    definition.hook.install.shape = HooksShape::ManagedScript {
+        marker: "forge-studio:managed-hook",
+        template: "/* forge-studio:managed-hook:begin\n{\"exe\":\"\",\"hooks\":{\"pre-tool-use\":false,\"worker-start\":false,\"worker-stop\":false,\"stop\":false}}\nforge-studio:managed-hook:end */\nconsole.log('ok');\n",
+    };
+
+    validate(&definition, &file).expect("缺失文件应放行");
+    assert_eq!(
+        installed_entries(&definition, &file).expect("缺失文件应为空"),
+        Vec::new()
+    );
+    assert_eq!(
+        install(&definition, &file, &exe).expect("安装应成功"),
+        Outcome::Written
+    );
+    assert_eq!(
+        installed_entries(&definition, &file).expect("安装后应全部命中"),
+        HookEntry::ALL.to_vec()
+    );
+
+    let preview: Value = serde_json::from_str(&entry_preview(&definition, HookEntry::Stop, &exe))
+        .expect("预览应为合法 JSON");
+    assert_eq!(
+        preview,
+        serde_json::json!({
+            "exe": exe.display().to_string(),
+            "hooks": { "stop": true }
+        })
+    );
+
+    assert_eq!(
+        uninstall(&definition, &file).expect("卸载应成功"),
+        Outcome::Removed
+    );
+    assert!(!file.exists(), "卸载后托管脚本文件应被删除");
+
+    fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
+    fs::write(&file, "console.log('custom');\n").expect("写入无标记文件");
+    let err = install(&definition, &file, &exe).expect_err("应拒绝覆写无标记文件");
+    expect_invalid(&err, &file, "缺少托管标记");
 }
