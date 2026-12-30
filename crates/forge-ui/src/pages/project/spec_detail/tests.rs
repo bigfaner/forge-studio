@@ -63,6 +63,7 @@ fn card() -> SpecDetailCard {
                 ],
             }],
         }],
+        standalone_evidence: Vec::new(),
         tasks: vec![task("t1", "sd-a"), task("t2", "sd-b")],
         bugs: Vec::new(),
         history: Vec::new(),

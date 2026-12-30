@@ -102,12 +102,15 @@ pub(super) fn evidence_body(
         return view_body(cx, SpecView::Evidence);
     };
     prewarm_evidence_commits(page, card, cx);
-    let blocks: Vec<AnyElement> = card
+    let mut blocks: Vec<AnyElement> = card
         .goals
         .iter()
         .enumerate()
         .map(|(goal_index, goal)| goal_block(cx, page, goal_index, goal, card))
         .collect();
+    if !card.standalone_evidence.is_empty() {
+        blocks.push(standalone_evidence_block(cx, page, card));
+    }
     if blocks.is_empty() {
         let event_page = page.clone();
         return widgets::empty_next(
@@ -154,6 +157,7 @@ fn prewarm_evidence_commits(
         .iter()
         .flat_map(|goal| goal.acs.iter())
         .flat_map(|ac| ac.tasks.iter())
+        .chain(card.standalone_evidence.iter())
         .filter_map(|reference| reference.commit.clone())
         .collect::<Vec<_>>();
     if hashes.is_empty() {
@@ -174,6 +178,83 @@ fn prewarm_evidence_commits(
         });
     })
     .detach();
+}
+
+fn standalone_evidence_block(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    card: &SpecDetailCard,
+) -> AnyElement {
+    let rows = card
+        .standalone_evidence
+        .iter()
+        .enumerate()
+        .filter_map(|(index, reference)| {
+            let task = card
+                .tasks
+                .iter()
+                .find(|task| task.id == reference.task_id)?;
+            let mut item = v_flex()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "sd-ev-standalone-item-{index}"
+                ))))
+                .test_support()
+                .w_full()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .pl(px(16.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("{} · {}", task.local_id, task.title)),
+                )
+                .child(evidence_row(
+                    cx,
+                    page,
+                    (usize::MAX, index),
+                    index,
+                    reference,
+                    task,
+                ));
+            if let Some(rationale) = reference
+                .evidence
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                item = item.child(ac_rationale_row(cx, usize::MAX, index, rationale));
+            }
+            Some(item.into_any_element())
+        })
+        .collect::<Vec<_>>();
+    v_flex()
+        .id("sd-ev-standalone")
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .id("sd-ev-standalone-head")
+                .test_support()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("独立取证与欠账清偿"),
+                )
+                .child(named_pill(
+                    "sd-ev-standalone-count".to_owned(),
+                    cx,
+                    PillVariant::Green,
+                    format!("{} 项", card.standalone_evidence.len()),
+                )),
+        )
+        .children(rows)
+        .into_any_element()
 }
 
 /// Goal 分块（ui-usage §3.2 `.goal-blk`）。
@@ -621,6 +702,46 @@ fn build_evidence_doc_files(
     goal_index: usize,
     ac_index: usize,
 ) -> (Vec<DocFile>, Option<String>) {
+    if goal_index == usize::MAX {
+        let Some(reference) = card.standalone_evidence.get(ac_index) else {
+            return (Vec::new(), None);
+        };
+        let label = card
+            .tasks
+            .iter()
+            .find(|task| task.id == reference.task_id)
+            .map_or_else(
+                || reference.task_id.clone(),
+                |task| format!("{} · {}", task.local_id, task.title),
+            );
+        let related = vec![SharedString::from(format!("独立取证 {label}"))];
+        let ordered = ordered_artifacts(&reference.artifacts);
+        let split = split_at_source(&ordered);
+        let files = ordered[..split]
+            .iter()
+            .map(|artifact| {
+                if is_video_artifact(artifact) {
+                    load_video_doc_file(root, artifact, &related)
+                } else if is_image_artifact(artifact) {
+                    crate::studio_read::load_image_doc_file(root, artifact, &related)
+                } else {
+                    crate::studio_read::load_doc_file(
+                        root,
+                        artifact,
+                        doc_kind_label(artifact),
+                        &related,
+                    )
+                }
+            })
+            .collect();
+        let rationale = reference
+            .evidence
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        return (files, rationale);
+    }
     let Some(ac) = card
         .goals
         .get(goal_index)
@@ -736,6 +857,7 @@ mod tests {
                     },
                 ],
             }],
+            standalone_evidence: Vec::new(),
             tasks: vec![TaskCard {
                 id: "t1".to_owned(),
                 slug: "demo-spec".to_owned(),
@@ -854,6 +976,77 @@ mod tests {
                     .is_none(),
                 "空依据 AC 不得渲染占位"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn standalone_evidence_block_renders_and_builds_doc_files(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Context, Render, VisualTestContext};
+
+        struct Host(SpecDetailCard);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let page = cx.entity().downgrade();
+                let _ = page;
+                v_flex().w_full().child(standalone_evidence_block(
+                    cx,
+                    &WeakEntity::new_invalid(),
+                    &self.0,
+                ))
+            }
+        }
+
+        let mut card = sample_card();
+        card.tasks.push(TaskCard {
+            id: "t-walk".to_owned(),
+            slug: "demo-spec".to_owned(),
+            local_id: "4.4".to_owned(),
+            title: "真机走查取证".to_owned(),
+            status: "completed".to_owned(),
+            expert: Some("ui-craftsman".to_owned()),
+            deps: Vec::new(),
+            waiting_on_me: Vec::new(),
+        });
+        card.standalone_evidence.push(AcTaskRef {
+            task_id: "t-walk".to_owned(),
+            commit: None,
+            gate: Some("compile:1 fmt:1 lint:1 test:1".to_owned()),
+            artifacts: vec![
+                "evidence/shot.png".to_owned(),
+                "evidence/run.log".to_owned(),
+            ],
+            debt: None,
+            evidence: Some("walkthrough 2/2 PASS".to_owned()),
+            settlement_seq: 1,
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ev_dir = dir.path().join("evidence");
+        std::fs::create_dir_all(&ev_dir).expect("mkdir");
+        std::fs::write(ev_dir.join("run.log"), b"ok").expect("write log");
+        let (files, rationale) = build_evidence_doc_files(dir.path(), &card, usize::MAX, 0);
+        assert_eq!(rationale.as_deref(), Some("walkthrough 2/2 PASS"));
+        assert_eq!(files.len(), 2);
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+        let window = cx.add_window(|_, _| Host(card));
+        let mut vcx = VisualTestContext::from_window(*window, cx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("sd-ev-standalone"))
+                .expect("应渲染独立取证与欠账清偿区块");
+            let _ = window
+                .try_find(ElementId::from("sd-ev-standalone-item-0"))
+                .expect("应渲染独立取证任务项");
+            let _ = window
+                .try_find(ElementId::from("sd-ev-chip-18446744073709551615-0-0-0"))
+                .expect("应渲染独立证据产物 chip");
         });
     }
 }

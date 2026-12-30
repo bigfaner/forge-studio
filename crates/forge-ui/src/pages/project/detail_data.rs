@@ -486,6 +486,7 @@ mod tests {
                 title: "G1".to_owned(),
                 acs: acs.to_vec(),
             }],
+            standalone_evidence: Vec::new(),
             tasks: tasks.to_vec(),
             bugs: Vec::new(),
             history: Vec::new(),

@@ -567,6 +567,7 @@ pub struct SpecDetailCard {
     pub head: SpecDetailHead,
     pub kpi: SpecKpi,
     pub goals: Vec<GoalNode>,
+    pub standalone_evidence: Vec<AcTaskRef>,
     pub tasks: Vec<TaskCard>,
     pub bugs: Vec<BugCard>,
     pub history: Vec<HistoryRow>,

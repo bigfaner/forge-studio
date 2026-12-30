@@ -3257,3 +3257,62 @@ fn project_schedule_explain_query_plan_uses_v3_and_scope_indexes() {
         "unexpected full scan in worktree plan: {wt_joined}"
     );
 }
+
+#[test]
+fn spec_detail_card_projects_standalone_evidence_for_unmatched_evidence_tasks() {
+    let fx = fixture();
+    let at = clock_at("2026-06-01T08:00:00.000Z");
+    let shot_dir = fx.dir.path().join("walkthrough");
+    std::fs::create_dir_all(&shot_dir).expect("mkdir");
+    let shot = shot_dir.join("shot.png");
+    std::fs::write(&shot, b"png").expect("write png");
+
+    let added = add_task_at(
+        &fx.shared,
+        &at,
+        "spec-linked-a",
+        "独立真机走查",
+        Some("独立真机走查并输出截图证据"),
+    );
+    {
+        let mut guard = lock(&fx.shared);
+        let pass = |_: &rusqlite::Connection| Ok(true);
+        forge_task::claim::claim(
+            &mut guard,
+            &at,
+            &forge_task::claim::ClaimInput {
+                project_key: KEY,
+                slug: "spec-linked-a",
+                session_id: SESSION,
+                local_id: Some(&added.local_id),
+                predicate: Some(&pass),
+            },
+        )
+        .expect("claim standalone task");
+    }
+    let shot_str = shot.to_string_lossy().into_owned();
+    settle(
+        &fx.shared,
+        &at,
+        "spec-linked-a",
+        &added.local_id,
+        true,
+        &[&shot_str],
+        Some(fx.dir.path()),
+    );
+
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    assert_eq!(card.standalone_evidence.len(), 1);
+    assert_eq!(card.standalone_evidence[0].task_id, added.task_id);
+    assert!(
+        card.standalone_evidence[0]
+            .artifacts
+            .iter()
+            .any(|path| path.ends_with("shot.png"))
+    );
+}

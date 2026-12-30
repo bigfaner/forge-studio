@@ -24,6 +24,13 @@ pub fn spec_detail_card(conn: &Connection, slug: &str) -> Result<SpecDetailCard,
     .unwrap_or_default();
     let edges = load_edges(conn, &head.project_key, &head.slug)?;
     let (goal_nodes, ac_met, ac_total) = build_goal_nodes(&goals, &tasks);
+    let matched_ids: std::collections::HashSet<String> = goal_nodes
+        .iter()
+        .flat_map(|goal| goal.acs.iter())
+        .flat_map(|ac| ac.tasks.iter())
+        .map(|reference| reference.task_id.clone())
+        .collect();
+    let standalone_evidence = ac_projection::standalone_evidence_projection(&tasks, &matched_ids);
     let kpi = kpi_of(&tasks, ac_met, ac_total);
 
     Ok(SpecDetailCard {
@@ -37,6 +44,7 @@ pub fn spec_detail_card(conn: &Connection, slug: &str) -> Result<SpecDetailCard,
         },
         kpi,
         goals: goal_nodes,
+        standalone_evidence,
         tasks: task_cards(&tasks, &edges, &head.slug),
         bugs: bug_cards(
             conn,
