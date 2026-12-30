@@ -3,10 +3,12 @@
 //! 后续区块卡只发不增。读面装配全部经 `overview_data`，本文件不直接调内核。
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use forge_dispatch::schedule::CHAIN_COMPLETED_REASON;
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
@@ -15,6 +17,7 @@ use gpui_kit::component::Size;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::combobox::{Combobox, ComboboxState};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
@@ -51,10 +54,10 @@ use crate::common::dialogs::{
     doc_failure_parts, doc_path_of, doc_sequence_dialog, transition_dialog,
 };
 use crate::common::labels::{
-    UNKNOWN_STATUS, schedule_node_state_label, short_id, spec_status_label,
+    StatusLabel, UNKNOWN_STATUS, schedule_node_state_label, short_id, spec_status_label, time_label,
 };
 use crate::common::pager::window as pager_window;
-use crate::common::pager::{PagerState, list_cap, pager_bar};
+use crate::common::pager::{PagerState, list_cap, pager_bar, scroll_cap};
 use crate::common::widgets::{self as widgets};
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
@@ -62,9 +65,9 @@ use crate::common::widgets::{
 use crate::common::wire::{TREE_RAIL_WIDTH, TreeRailState};
 use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
-    self, BugTopRow, DecisionItem, DecisionSource, KernelOverview, KpiCounts, LoadFailure,
-    OpenScheduleView, OverviewReadSource, ProjectScheduleView, ScheduleNodeView, ScheduleWrite,
-    SharedScheduleWrite, TimelineRow, WorkerDetailView,
+    self, BugTopRow, ClosedScheduleSummary, DecisionItem, DecisionSource, KernelOverview,
+    KpiCounts, LoadFailure, OpenScheduleView, OverviewReadSource, ProjectScheduleView,
+    ScheduleNodeView, ScheduleWrite, SharedScheduleWrite, TimelineRow, WorkerDetailView,
 };
 use crate::studio_read::{doc_size_label, doc_updated_label, read_doc_file};
 
@@ -637,7 +640,6 @@ pub struct OverviewPage {
     schedule_write: Option<SharedScheduleWrite>,
     schedule: ProjectScheduleView,
     schedule_failure: Option<LoadFailure>,
-    #[expect(dead_code, reason = "3.4 历史折叠交互复用")]
     schedule_history_expanded: bool,
     schedule_inflight: bool,
     /// KPI 读面缓存；None 渲染 Skeleton。
@@ -2618,7 +2620,7 @@ fn schedule_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage
         );
     }
     if state.schedule.open.is_empty() {
-        return schedule_empty_card(cx, state.schedule_inflight);
+        return schedule_empty_card(cx, page, state);
     }
 
     let head = h_flex()
@@ -2662,10 +2664,19 @@ fn schedule_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage
         )
         .into_any_element();
 
-    card(cx, "ov-schedule-card", head, false, [chains])
+    let mut body = vec![chains];
+    if let Some(history) = schedule_history_section(cx, page, state) {
+        body.push(history);
+    }
+
+    card(cx, "ov-schedule-card", head, false, body)
 }
 
-fn schedule_empty_card(cx: &App, inflight: bool) -> AnyElement {
+fn schedule_empty_card(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+) -> AnyElement {
     let theme = cx.theme();
     v_flex()
         .id("ov-schedule-card")
@@ -2711,9 +2722,191 @@ fn schedule_empty_card(cx: &App, inflight: bool) -> AnyElement {
                         .xsmall()
                         .outline()
                         .label("创建队列")
-                        .disabled(inflight),
+                        .disabled(state.schedule_inflight),
                 ),
         )
+        .when_some(
+            schedule_history_section(cx, page, state),
+            gpui_kit::ParentElement::child,
+        )
+        .into_any_element()
+}
+
+fn schedule_history_section(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+) -> Option<AnyElement> {
+    if state.schedule.history.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let expanded = state.schedule_history_expanded;
+    let count = state.schedule.history.len();
+    let chevron = if expanded {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    let label = format!("历史队列 ({count})");
+    let toggle_page = page.clone();
+    let toggle_row = h_flex()
+        .id("ov-schedule-history-toggle")
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(6.))
+        .py(px(7.))
+        .px(px(14.))
+        .text_size(px(11.5))
+        .text_color(theme.muted_foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(head_surface()))
+        .test_text(label.clone())
+        .child(Icon::new(chevron).size_3())
+        .child(label)
+        .on_click(move |_, _, cx: &mut App| {
+            toggle_page
+                .update(cx, |page, cx| {
+                    page.schedule_history_expanded = !page.schedule_history_expanded;
+                    cx.notify();
+                })
+                .ok();
+        });
+
+    let total = state.schedule.history.len();
+    let list = div()
+        .w_full()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(scroll_cap(
+            "ov-schedule-history-list",
+            px(280.),
+            state
+                .schedule
+                .history
+                .iter()
+                .enumerate()
+                .map(|(ix, item)| schedule_history_row(cx, ix, item, ix + 1 == total)),
+        ));
+
+    Some(
+        div()
+            .w_full()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                Collapsible::new()
+                    .open(expanded)
+                    .child(toggle_row)
+                    .content(list),
+            )
+            .into_any_element(),
+    )
+}
+
+fn schedule_history_row(
+    cx: &App,
+    ix: usize,
+    item: &ClosedScheduleSummary,
+    last: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let close_label = StatusLabel::from(item.close_kind);
+    let done_text = format!("{}/{} 已完成", item.done.len(), item.slugs.len());
+    let stopped_text = time_label(&item.stopped_at);
+    let done_set: HashSet<&str> = item.done.iter().map(String::as_str).collect();
+    let visible_reason = item
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty() && *reason != CHAIN_COMPLETED_REASON);
+
+    let mut slug_items = Vec::new();
+    for (slug_ix, slug) in item.slugs.iter().enumerate() {
+        if slug_ix > 0 {
+            slug_items.push(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child("→")
+                    .into_any_element(),
+            );
+        }
+        let is_done = done_set.contains(slug.as_str());
+        let text = if is_done {
+            format!("✓ {slug}")
+        } else {
+            slug.clone()
+        };
+        slug_items.push(
+            div()
+                .text_color(if is_done {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .test_text(text.clone())
+                .child(text)
+                .into_any_element(),
+        );
+    }
+
+    v_flex()
+        .id(SharedString::from(format!("ov-schedule-history-row-{ix}")))
+        .test_support()
+        .w_full()
+        .gap(px(4.))
+        .py(px(8.))
+        .px(px(14.))
+        .when(!last, |row| row.border_b_1().border_color(theme.border))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(pill(cx, close_label.variant, close_label.label))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.5))
+                                .text_color(theme.muted_foreground)
+                                .test_text(done_text.clone())
+                                .child(done_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(11.5))
+                        .text_color(theme.muted_foreground)
+                        .test_text(stopped_text.clone())
+                        .child(stopped_text),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .children(slug_items),
+        )
+        .when_some(visible_reason, |row, reason| {
+            let reason_text = format!("原因：{reason}");
+            row.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .test_text(reason_text.clone())
+                    .child(reason_text),
+            )
+        })
         .into_any_element()
 }
 
@@ -5218,5 +5411,229 @@ mod tests {
                 .expect("重试成功后应恢复为空态");
         })
         .expect("重试恢复断言失败");
+    }
+
+    #[gpui_kit::test]
+    fn schedule_card_copy_button_writes_structured_markdown_to_clipboard(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let sample = sample_parallel_schedule_view();
+        let expected_alpha = crate::pages::project::overview_data::format_schedule_copy_text(
+            "proj",
+            None,
+            &sample.open[0],
+        );
+        let expected_beta = crate::pages::project::overview_data::format_schedule_copy_text(
+            "proj",
+            None,
+            &sample.open[1],
+        );
+        let read_source = Arc::new(FakeScheduleReadSource {
+            schedule: Arc::new(Mutex::new(Ok(sample))),
+        });
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = test_overview_page_with_read_source(read_source, cx);
+                page.reload_schedule(cx);
+                page
+            });
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                ElementId::from(SharedString::from("ov-schedule-copy-chain-alpha-111111")),
+                cx,
+            );
+        })
+        .expect("点击队列 alpha 复制按钮失败");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(expected_alpha)
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(
+                ElementId::from(SharedString::from("ov-schedule-copy-chain-beta-222222")),
+                cx,
+            );
+        })
+        .expect("点击队列 beta 复制按钮失败");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(expected_beta)
+        );
+    }
+
+    fn sample_schedule_history() -> Vec<forge_dispatch::studio_read::ClosedScheduleSummary> {
+        vec![
+            forge_dispatch::studio_read::ClosedScheduleSummary {
+                chain_id: "hist-stopped-111111".to_owned(),
+                slugs: vec!["spec-x".to_owned(), "spec-y".to_owned()],
+                done: vec!["spec-x".to_owned()],
+                created_at: "2026-12-29T08:00:00Z".to_owned(),
+                stopped_at: "2026-12-29T10:30:00Z".to_owned(),
+                reason: Some("调整优先级".to_owned()),
+                close_kind: forge_dispatch::studio_read::ScheduleCloseKind::ManualStopped,
+            },
+            forge_dispatch::studio_read::ClosedScheduleSummary {
+                chain_id: "hist-done-222222".to_owned(),
+                slugs: vec!["spec-a".to_owned(), "spec-b".to_owned()],
+                done: vec!["spec-a".to_owned(), "spec-b".to_owned()],
+                created_at: "2026-12-28T09:00:00Z".to_owned(),
+                stopped_at: "2026-12-28T12:00:00Z".to_owned(),
+                reason: Some(forge_dispatch::schedule::CHAIN_COMPLETED_REASON.to_owned()),
+                close_kind: forge_dispatch::studio_read::ScheduleCloseKind::AutoCompleted,
+            },
+        ]
+    }
+
+    fn assert_history_entries_rendered(window: &mut gpui_kit::Window) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-history-list",
+            )))
+            .expect("点击展开后应渲染历史列表");
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-history-row-0",
+            )))
+            .expect("首条历史记录应在场");
+        let _ = window
+            .try_find(ElementId::from(SharedString::from(
+                "ov-schedule-history-row-1",
+            )))
+            .expect("第二条历史记录应在场");
+
+        let expanded_texts: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .map(|t| t.text().to_owned())
+            .collect();
+        assert!(expanded_texts.iter().any(|text| text == "1/2 已完成"));
+        assert!(expanded_texts.iter().any(|text| text == "✓ spec-x"));
+        assert!(expanded_texts.iter().any(|text| text == "spec-y"));
+        assert!(expanded_texts.iter().any(|text| text == "原因：调整优先级"));
+        assert!(expanded_texts.iter().any(|text| text == "2/2 已完成"));
+        assert!(expanded_texts.iter().any(|text| text == "✓ spec-a"));
+        assert!(expanded_texts.iter().any(|text| text == "✓ spec-b"));
+        assert!(
+            !expanded_texts
+                .iter()
+                .any(|text| text.contains(forge_dispatch::schedule::CHAIN_COMPLETED_REASON)),
+            "内部自动完成常量不应暴露给用户"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn schedule_card_history_collapsible_toggles_and_renders_entries_in_open_and_empty_states(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{ElementId, SharedString};
+
+        let schedule_slot = Arc::new(Mutex::new(Ok(ProjectScheduleView {
+            open: Vec::new(),
+            history: sample_schedule_history(),
+        })));
+        let read_source = Arc::new(FakeScheduleReadSource {
+            schedule: Arc::clone(&schedule_slot),
+        });
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = test_overview_page_with_read_source(read_source, cx);
+                page.reload_schedule(cx);
+                page
+            });
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let page = entity.expect("页面实体应在开窗时构造");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-schedule-empty")))
+                .expect("无活跃队列时应渲染紧凑空态");
+            let _ = window
+                .try_find(ElementId::from(SharedString::from(
+                    "ov-schedule-history-toggle",
+                )))
+                .expect("紧凑空态存在历史队列时应渲染折叠触发行");
+            let collapsed_texts: Vec<String> = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .map(|t| t.text().to_owned())
+                .collect();
+            assert!(
+                collapsed_texts.iter().any(|text| text == "历史队列 (2)"),
+                "应渲染历史队列计数标题"
+            );
+            assert!(
+                window
+                    .try_find(ElementId::from(SharedString::from(
+                        "ov-schedule-history-list",
+                    )))
+                    .is_none(),
+                "历史队列折叠区应默认收起"
+            );
+            window.click(
+                ElementId::from(SharedString::from("ov-schedule-history-toggle")),
+                cx,
+            );
+        })
+        .expect("紧凑空态历史折叠区默认态断言失败");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                page.read_with(cx, |p, _| p.schedule_history_expanded),
+                "点击折叠触发行后应更新展开状态"
+            );
+            assert_history_entries_rendered(window);
+
+            let mut with_open_and_history = sample_parallel_schedule_view();
+            with_open_and_history.history = sample_schedule_history();
+            *schedule_slot.lock().expect("schedule 锁") = Ok(with_open_and_history);
+            page.update(cx, OverviewPage::reload_schedule);
+        })
+        .expect("历史展开内容断言失败");
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from(SharedString::from("ov-schedule-count")))
+                .expect("生效态应渲染活跃队列计数");
+            let _ = window
+                .try_find(ElementId::from(SharedString::from(
+                    "ov-schedule-history-toggle",
+                )))
+                .expect("生效态底部同样应挂接历史折叠区");
+            let _ = window
+                .try_find(ElementId::from(SharedString::from(
+                    "ov-schedule-history-list",
+                )))
+                .expect("已展开状态下切换至生效态仍应展示历史列表");
+        })
+        .expect("生效态挂接历史折叠区断言失败");
     }
 }
