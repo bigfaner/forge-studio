@@ -119,15 +119,45 @@ fn wait_forge_cli_ready(settings: &Entity<SettingsPage>, cx: &mut TestAppContext
 
 fn write_executable(path: &Path) {
     std::fs::create_dir_all(path.parent().expect("父目录")).expect("建目录");
-    std::fs::write(
-        path,
-        "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo '0.5.0'; exit 0; fi\nexit 1\n",
-    )
-    .expect("写可执行文件");
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     {
+        std::fs::write(
+            path,
+            "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then echo '0.5.0'; exit 0; fi\nexit 1\n",
+        )
+        .expect("写可执行文件");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("加执行位");
+    }
+
+    #[cfg(windows)]
+    {
+        let source = path.with_extension("fixture.rs");
+        std::fs::write(
+            &source,
+            "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"version\") {\n        println!(\"0.5.0\");\n    }\n}\n",
+        )
+        .expect("写 CLI 夹具源码");
+        let rustc = std::path::PathBuf::from(env!("CARGO"))
+            .with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        let output = std::process::Command::new(rustc)
+            .args([
+                "--crate-name",
+                "forge_cli_fixture",
+                "--edition",
+                "2021",
+                "-o",
+            ])
+            .arg(path)
+            .arg(&source)
+            .output()
+            .expect("编译 CLI 夹具");
+        assert!(
+            output.status.success(),
+            "CLI 夹具编译失败：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::remove_file(&source).expect("清理 CLI 夹具源码");
     }
 }
 
