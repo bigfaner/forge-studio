@@ -1,8 +1,7 @@
 //! `schedule` 流：项目级编排链的载荷契约、事件折叠、编排门判定与短事务写入。
 //!
-//! 链按项目存在（slug 恒 NULL，`entity_id` = chain_id），同一时刻至多一条开链：
-//! 新建替换既有开链，链状态全部由只追加事件折叠得出，折叠语义对照
-//! dsh-forge@91a4736d `host/schedule/projection.ts` 与 `chain.ts` 的门判定。
+//! 链按项目存在（slug 恒 NULL，`entity_id` = chain_id），支持同项目多条并行开链，
+//! 链状态全部由只追加事件折叠得出。
 
 use forge_infra::ports::Clock;
 use rusqlite::Connection;
