@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -150,6 +151,24 @@ pub trait Canonicalize: Send + Sync {
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
+}
+
+/// 用户级 PATH 的持久化存储（Windows：`HKCU\Environment\Path`）。
+/// 读写都是未展开的原始值：`%VAR%` 条目与注册表值类型原样保留。
+pub trait UserPathStore: Send + Sync + fmt::Debug {
+    /// `None` 表示值不存在，视作空 PATH。
+    fn read_raw(&self) -> Result<Option<String>, UserPathError>;
+    fn write_raw(&self, raw: &str) -> Result<(), UserPathError>;
+}
+
+#[derive(Debug, Error)]
+pub enum UserPathError {
+    #[error("打开注册表键失败：{0}")]
+    Open(#[source] io::Error),
+    #[error("读取用户 PATH 失败：{0}")]
+    Read(#[source] io::Error),
+    #[error("写入用户 PATH 失败：{0}")]
+    Write(#[source] io::Error),
 }
 
 #[derive(Debug, Default, Clone, Copy)]

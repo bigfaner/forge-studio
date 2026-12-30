@@ -1,6 +1,7 @@
 mod cli_locate;
 mod placement;
 pub mod settings;
+pub mod user_path;
 pub mod zshrc;
 
 use std::collections::HashSet;
