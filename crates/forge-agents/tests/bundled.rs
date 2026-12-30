@@ -49,7 +49,7 @@ fn embedded_codex_table_has_verified_source_and_subagents() {
     assert_eq!(parsed.verified.date, "2026-12-29");
     assert_eq!(
         parsed.verified.source,
-        "https://learn.chatgpt.com/docs/agent-configuration/subagents"
+        "https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills"
     );
     assert_eq!(parsed.skills, Vec::new());
     assert_eq!(
@@ -72,7 +72,7 @@ fn embedded_agy_table_has_verified_source_skills_and_subagents() {
     assert_eq!(agent.identity.cli_name, "agy");
     let parsed: BuiltinTable = parse_builtin_table(agent, AGY_BUILTIN_TABLE).unwrap();
     assert_eq!(parsed.app, "agy");
-    assert_eq!(parsed.verified.version, "1.6.5");
+    assert_eq!(parsed.verified.version, "agy 1.6.5 / App 44.9.1");
     assert_eq!(parsed.verified.date, "2026-12-29");
     assert_eq!(
         parsed.verified.source,
@@ -162,7 +162,7 @@ fn malformed_table_without_required_fields_is_rejected() {
         codex,
         &removed(
             CODEX_BUILTIN_TABLE,
-            "source = \"https://learn.chatgpt.com/docs/agent-configuration/subagents\"\n",
+            "source = \"https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills\"\n",
         ),
         field(BuiltinField::Source, BuiltinFieldIssue::Missing),
     );
@@ -200,7 +200,7 @@ fn invalid_source_values_are_rejected() {
         codex,
         &malformed(
             CODEX_BUILTIN_TABLE,
-            "source = \"https://learn.chatgpt.com/docs/agent-configuration/subagents\"",
+            "source = \"https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills\"",
             "source = \"\"",
         ),
         field(BuiltinField::Source, BuiltinFieldIssue::Empty),
@@ -209,7 +209,7 @@ fn invalid_source_values_are_rejected() {
         codex,
         &malformed(
             CODEX_BUILTIN_TABLE,
-            "source = \"https://learn.chatgpt.com/docs/agent-configuration/subagents\"",
+            "source = \"https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills\"",
             "source = \"not-a-url\"",
         ),
         BuiltinTableError::SourceUrl("not-a-url".to_string()),
