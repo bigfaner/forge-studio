@@ -14,7 +14,7 @@ flowchart TD
     StopHook["Stop hook 自动送回执"] --> Receipt
 
     Receipt -->|"回执：领到（claimed）"| Dispatch["派回执指定的专家子代理（找不到该子代理时改派子代理 forge-worker）"]
-    Receipt -->|"回执：要求处置（triage_required）"| Triage["派子代理 triage-analyst 分析阻塞 → 调 {{tool:submit_triage}}，不自行建卡"]
+    Receipt -->|"回执：要求处置（triage_required）"| Triage["按 blocked.kind 分流：scope-mismatch / env-blocked 由主 Agent 直接复核并调 {{tool:submit_triage}}，其余派 triage-analyst"]
     Receipt -->|"回执：处置进行中（triage_in_progress）"| TriageWait["未派发/需重派则派子代理 triage-analyst，否则等待"]
     Receipt -->|"回执：达到并发上限（concurrency_limit_reached）"| Wait["等待在途 worker；若已结束未结算，征得用户同意后 {{tool:transition_task}} 转为状态 interrupted 再 {{tool:claim_task}}"]
     Receipt -->|"回执：被编排门拒（schedule_blocked）"| Order["如实转达编排链顺序，不绕过"]
@@ -35,10 +35,14 @@ flowchart TD
 ```mermaid
 flowchart TD
     Blocked["任务以状态 blocked 结算"] --> TriageReq["回执：要求处置（triage_required）"]
-    TriageReq --> Analyst["主 Agent 派子代理 triage-analyst（占位 kind=triage）"]
-    Analyst --> Submit["主 Agent 调 {{tool:submit_triage}} 提交报告与决策（不自行建卡）"]
+    TriageReq --> Kind{"blocked.kind？"}
+    Kind -->|"scope-mismatch / env-blocked"| Direct["主 Agent 直接复核并决策（不派 triage-analyst）"]
+    Kind -->|"其余阻塞（new-problem / same-family-recurrence 等）"| Analyst["主 Agent 派子代理 triage-analyst（占位 kind=triage）"]
+    Direct --> Submit["主 Agent 调 {{tool:submit_triage}} 提交报告与决策（不自行建卡）"]
+    Analyst --> Submit
     Submit --> Kernel{"程序校验（≤3 次上限、修复链深度）并执行"}
     Kernel -->|"add-fix"| AddFix["程序派生前置修复卡并阻塞原卡"]
+    Kernel -->|"expand-scope"| ExpandScope["程序合并 scope_add 并恢复原卡为 pending（不派生 fix-* 卡）"]
     Kernel -->|"split-remainder"| Split["程序拆分剩余工作为后续任务"]
     Kernel -->|"wait-external"| WaitExt["程序登记等待外部容器"]
     Kernel -->|"escalate / 达到 3 次上限"| Escalate["转入回执：待裁决（awaiting_human），暂停等待人工"]
@@ -51,8 +55,10 @@ flowchart TD
 两类派发及结构化占位（`prompt` 必须原样照抄，禁止另写简报）：
 - **任务执行**（回执 `claimed`，正常领到任务卡后派专家子代理完成开发、测试、文档等）：
   `forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>`
-- **阻塞分析**（回执 `triage_required`，任务以状态 `blocked` 结算后派子代理 `triage-analyst` 分析根因并给出派生修复卡、拆分剩余、等待外部或升级人工等分流决策）：
-  `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`
+- **阻塞分析**（回执 `triage_required`）：
+  - `scope-mismatch`（范围漏列）与 `env-blocked`（环境/外部依赖阻塞）由主 Agent 直接复核并调用 `{{tool:submit_triage}}` 提交决策，**不派** `triage-analyst`；
+  - 其余复杂阻塞（如 `new-problem` / `same-family-recurrence` 等）派子代理 `triage-analyst` 分析根因并给出处置决策，占位原样照抄：
+    `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`
 
 子代理选择规则：
 - 子代理类型必须写回执给的子代理名：找不到指定专家子代理时改派子代理 `forge-worker`，阻塞分析固定派子代理 `triage-analyst`。
