@@ -10,7 +10,9 @@ use forge_task::add::AddTaskResult;
 use forge_task::errors::TaskError;
 use forge_task::machines::{TaskAction, TaskStatus};
 use forge_task::transition::{TransitionInput, transition_programmatic, transition_via_tool};
-use forge_task::update::{UpdateTaskInput, update_task};
+use forge_task::update::{
+    ExpandScopeInput, ScopeDelta, UpdateTaskInput, expand_scope_and_restore_in_tx, update_task,
+};
 use support::{FixedClock, add_fixture_task, fixed_clock, open_task_db, status_of};
 
 const PROJECT_KEY: &str = "test-project";
@@ -693,4 +695,236 @@ fn update_tiers_outside_spec_tiers_rejects_before_tx_with_zero_write() {
     assert_eq!(field_of(&conn, second, "brief"), brief_before);
     assert_eq!(prereq_local_ids(&conn, second), Vec::<String>::new());
     assert_eq!(record_count(&conn, second), records_before);
+}
+
+#[test]
+fn update_scope_rejects_parent_traversal_with_zero_write() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let card = add_fixture_task(&conn, &clock, "scope-dotdot", &[]);
+    let records_before = record_count(&conn, &card.local_id);
+
+    for bad_scope in [
+        r#"{"modified":["../outside.rs"]}"#,
+        r#"{"created":["crates/a/../b.rs"]}"#,
+        r#"{"removed":["crates/a/.."]}"#,
+        r#"{"modified":["   "]}"#,
+    ] {
+        let mut input = base("scope-dotdot", &card.local_id);
+        input.scope_json = Some(bad_scope);
+        let error = update_task(&conn, &clock, &input).expect_err("traversal scope must reject");
+        assert_eq!(error.code(), "ERR_SCOPE_INVALID");
+        assert_eq!(field_of(&conn, &card.local_id, "scope_json"), None);
+        assert_eq!(record_count(&conn, &card.local_id), records_before);
+    }
+}
+
+#[test]
+fn expand_scope_and_restore_in_tx_merges_idempotently_restores_pending_and_writes_audit() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let slug = "expand-ok";
+    let card = add_fixture_task(&conn, &clock, slug, &[]);
+
+    let mut init = base(slug, &card.local_id);
+    init.scope_json = Some(r#"{"created":["src/new.rs"],"modified":["src/lib.rs"]}"#);
+    update_task(&conn, &clock, &init).expect("set initial scope");
+    reach(&conn, &clock, &card.local_id, TaskStatus::Blocked);
+    let records_before = record_count(&conn, &card.local_id);
+
+    let scope_add = ScopeDelta {
+        created: vec!["src/new.rs".to_owned(), "src/extra.rs".to_owned()],
+        modified: vec![
+            "src/lib.rs".to_owned(),
+            "Cargo.toml".to_owned(),
+            "Cargo.toml".to_owned(),
+        ],
+        removed: vec!["src/old.rs".to_owned()],
+    };
+    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
+        .expect("begin tx");
+    let outcome = expand_scope_and_restore_in_tx(
+        &tx,
+        &clock,
+        &ExpandScopeInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id: &card.local_id,
+            scope_add: &scope_add,
+            reason: "补齐 Cargo.toml 与额外文件",
+            session_id: Some("sess-expand"),
+        },
+    )
+    .expect("expand scope must succeed");
+    tx.commit().expect("commit tx");
+
+    assert_eq!(outcome.task_id, card.task_id);
+    assert_eq!(outcome.local_id, card.local_id);
+    assert_eq!(outcome.added_count, 3);
+    assert_eq!(status_of(&conn, &card.task_id), "pending");
+
+    let merged: ScopeDelta =
+        serde_json::from_str(&outcome.merged_scope_json).expect("valid merged scope json");
+    assert_eq!(
+        merged,
+        ScopeDelta {
+            created: vec!["src/new.rs".to_owned(), "src/extra.rs".to_owned()],
+            modified: vec!["src/lib.rs".to_owned(), "Cargo.toml".to_owned()],
+            removed: vec!["src/old.rs".to_owned()],
+        }
+    );
+    assert_eq!(
+        field_of(&conn, &card.local_id, "scope_json").as_deref(),
+        Some(outcome.merged_scope_json.as_str())
+    );
+
+    let task_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_tasks WHERE project_key = ?1 AND slug = ?2",
+            rusqlite::params![PROJECT_KEY, slug],
+            |row| row.get(0),
+        )
+        .expect("task count");
+    assert_eq!(task_count, 1, "expand-scope must not derive fix-* cards");
+
+    assert_eq!(record_count(&conn, &card.local_id), records_before + 1);
+    let (verb, from_status, to_status, actor, note, session_id): (
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT verb, from_status, to_status, actor, note, session_id
+             FROM task_records WHERE task_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            rusqlite::params![card.task_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .expect("audit record");
+    assert_eq!(verb, "expand-scope");
+    assert_eq!(from_status.as_deref(), Some("blocked"));
+    assert_eq!(to_status.as_deref(), Some("pending"));
+    assert_eq!(actor, "core");
+    assert_eq!(note.as_deref(), Some("补齐 Cargo.toml 与额外文件"));
+    assert_eq!(session_id.as_deref(), Some("sess-expand"));
+}
+
+#[test]
+fn expand_scope_and_restore_in_tx_rejects_non_blocked_and_invalid_deltas_with_zero_write() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let slug = "expand-guard";
+    let pending_card = add_fixture_task(&conn, &clock, slug, &[]);
+    let blocked_card = add_fixture_task(&conn, &clock, slug, &[]);
+
+    let mut init = base(slug, &blocked_card.local_id);
+    init.scope_json = Some(r#"{"modified":["src/lib.rs"]}"#);
+    update_task(&conn, &clock, &init).expect("set initial scope");
+    reach(&conn, &clock, &blocked_card.local_id, TaskStatus::Blocked);
+
+    let non_empty = ScopeDelta {
+        modified: vec!["Cargo.toml".to_owned()],
+        ..ScopeDelta::default()
+    };
+    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
+        .expect("begin tx");
+    let err = expand_scope_and_restore_in_tx(
+        &tx,
+        &clock,
+        &ExpandScopeInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id: &pending_card.local_id,
+            scope_add: &non_empty,
+            reason: "not blocked",
+            session_id: None,
+        },
+    )
+    .expect_err("pending task must be rejected");
+    assert!(matches!(err, TaskError::TaskLocked { .. }));
+    tx.rollback().expect("rollback");
+    assert_eq!(status_of(&conn, &pending_card.task_id), "pending");
+
+    let blocked_records_before = record_count(&conn, &blocked_card.local_id);
+    let invalid_cases = [
+        ScopeDelta::default(),
+        ScopeDelta {
+            modified: vec!["  ".to_owned()],
+            ..ScopeDelta::default()
+        },
+        ScopeDelta {
+            created: vec!["/abs/path.rs".to_owned()],
+            ..ScopeDelta::default()
+        },
+        ScopeDelta {
+            created: vec![r"C:\abs\path.rs".to_owned()],
+            ..ScopeDelta::default()
+        },
+        ScopeDelta {
+            modified: vec!["../escape.rs".to_owned()],
+            ..ScopeDelta::default()
+        },
+        ScopeDelta {
+            modified: vec!["src/../escape.rs".to_owned()],
+            ..ScopeDelta::default()
+        },
+        ScopeDelta {
+            modified: vec![r"src\..\escape.rs".to_owned()],
+            ..ScopeDelta::default()
+        },
+        ScopeDelta {
+            created: vec!["dup.rs".to_owned()],
+            modified: vec!["dup.rs".to_owned()],
+            ..ScopeDelta::default()
+        },
+        ScopeDelta {
+            created: vec!["src/lib.rs".to_owned()],
+            ..ScopeDelta::default()
+        },
+    ];
+
+    for bad in &invalid_cases {
+        let tx =
+            rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)
+                .expect("begin tx");
+        let err = expand_scope_and_restore_in_tx(
+            &tx,
+            &clock,
+            &ExpandScopeInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: &blocked_card.local_id,
+                scope_add: bad,
+                reason: "invalid delta",
+                session_id: None,
+            },
+        )
+        .expect_err("invalid scope_add must reject");
+        assert_eq!(err.code(), "ERR_SCOPE_INVALID");
+        tx.rollback().expect("rollback");
+    }
+
+    assert_eq!(status_of(&conn, &blocked_card.task_id), "blocked");
+    assert_eq!(
+        field_of(&conn, &blocked_card.local_id, "scope_json").as_deref(),
+        Some(r#"{"modified":["src/lib.rs"]}"#)
+    );
+    assert_eq!(
+        record_count(&conn, &blocked_card.local_id),
+        blocked_records_before
+    );
 }
