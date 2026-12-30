@@ -9,8 +9,9 @@ use forge_agents::install::{
     uninstall_expert, uninstall_hook_entry, uninstall_mcp, uninstall_skill,
 };
 use forge_agents::{
-    AGENTS, Agent, AgentDefinition, CapabilityKind, CommandRunner, DuplicatePolicy, EXPERTS,
-    EntryStatus, HookEntry, SKILLS, Scope, capabilities,
+    AGENTS, Agent, AgentDefinition, BuiltinKind, BuiltinProbeError, CapabilityKind, CommandRunner,
+    DuplicatePolicy, EXPERTS, EntryStatus, HookEntry, SKILLS, Scope, capabilities,
+    parse_builtin_table, probe_builtin,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
@@ -40,7 +41,7 @@ use crate::catalog::{
     self, CellState, IntegrationKind, IntegrationOrigin, IntegrationRow, PlacementScope, ScopeCell,
     StatusFilter,
 };
-use crate::common::labels::FORGE_CLI_PLACEHOLDER;
+use crate::common::labels::{FORGE_CLI_PLACEHOLDER, app_builtin_label};
 use crate::common::widgets;
 use crate::pages::{NavEvent, NavTarget, PageId, PageSeed, SelectionKind};
 use crate::studio_read::studio_forge_root;
@@ -355,6 +356,135 @@ fn row_key(row: &IntegrationRow) -> RowKey {
 
 fn is_row_batch_selectable(row: &IntegrationRow) -> bool {
     row.is_batch_selectable()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BuiltinPanel {
+    header: Option<String>,
+    warning: Option<String>,
+    plugin_versions: BTreeMap<RowKey, String>,
+}
+
+fn builtin_panel(definition: &AgentDefinition, user_root: &Path) -> Option<BuiltinPanel> {
+    if definition.builtin.is_empty() {
+        return None;
+    }
+    let probe = probe_builtin(definition, user_root);
+    let header = definition
+        .builtin
+        .static_table
+        .and_then(|text| parse_builtin_table(definition, text).ok())
+        .map(|table| {
+            format!(
+                "{} · 取证 {} · {}",
+                app_builtin_label(definition.identity.display_name),
+                table.verified.version,
+                table.verified.date
+            )
+        });
+    let mut failures = BTreeMap::<String, Vec<String>>::new();
+    for error in &probe.errors {
+        failures
+            .entry(builtin_error_source(error, definition, user_root))
+            .or_default()
+            .push(builtin_error_message(error).to_owned());
+    }
+    let warning = (!failures.is_empty()).then(|| {
+        failures
+            .into_iter()
+            .map(|(source, messages)| format!("{source}：{}", messages.join("；")))
+            .collect::<Vec<_>>()
+            .join("；")
+    });
+    let plugin_versions = probe
+        .items
+        .iter()
+        .filter_map(|item| {
+            Some((
+                RowKey {
+                    kind: match item.kind {
+                        BuiltinKind::Skill => IntegrationKind::Skill,
+                        BuiltinKind::Subagent => IntegrationKind::Subagent,
+                    },
+                    origin: IntegrationOrigin::AppBuiltin,
+                    name: item.name.clone(),
+                },
+                item.version.clone()?,
+            ))
+        })
+        .filter(|(_, version)| !version.is_empty())
+        .collect();
+    Some(BuiltinPanel {
+        header,
+        warning,
+        plugin_versions,
+    })
+}
+
+fn builtin_error_source(
+    error: &BuiltinProbeError,
+    definition: &AgentDefinition,
+    user_root: &Path,
+) -> String {
+    let Some(path) = builtin_error_path(error) else {
+        return "插件".to_owned();
+    };
+    builtin_path_error_source(path, definition, user_root)
+}
+
+fn builtin_error_path(error: &BuiltinProbeError) -> Option<&Path> {
+    match error {
+        BuiltinProbeError::StaticTable(_) => None,
+        BuiltinProbeError::DirectoryUnreadable { path }
+        | BuiltinProbeError::ManifestMissing { path }
+        | BuiltinProbeError::ManifestCorrupt { path }
+        | BuiltinProbeError::VersionNotSemVer { path }
+        | BuiltinProbeError::ConfigCorrupt { path } => Some(path),
+    }
+}
+
+fn builtin_path_error_source(
+    path: &Path,
+    definition: &AgentDefinition,
+    user_root: &Path,
+) -> String {
+    if let Some(relative) = definition.builtin.system_skills_dir
+        && path.starts_with(join_definition_path(user_root, relative))
+    {
+        return "系统".to_owned();
+    }
+    let Some(layout) = definition.builtin.plugins else {
+        return "插件".to_owned();
+    };
+    let plugin_root = join_definition_path(user_root, layout.root);
+    let Ok(relative) = path.strip_prefix(plugin_root) else {
+        return "插件".to_owned();
+    };
+    let components: Vec<_> = relative
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .filter(|component| !component.is_empty())
+        .collect();
+    components
+        .get(usize::from(layout.marketplace_versioned))
+        .map_or_else(|| "插件".to_owned(), |plugin| format!("插件 · {plugin}"))
+}
+
+fn join_definition_path(root: &Path, relative: &str) -> PathBuf {
+    Path::new(relative)
+        .components()
+        .fold(root.to_path_buf(), |path, component| path.join(component))
+}
+
+fn builtin_error_message(error: &BuiltinProbeError) -> &'static str {
+    match error {
+        BuiltinProbeError::StaticTable(_) => "静态表解析失败",
+        BuiltinProbeError::DirectoryUnreadable { .. } => "目录读取失败",
+        BuiltinProbeError::ManifestMissing { .. } => "清单缺失",
+        BuiltinProbeError::ManifestCorrupt { .. } => "清单损坏",
+        BuiltinProbeError::VersionNotSemVer { .. } => "版本目录不是 SemVer",
+        BuiltinProbeError::ConfigCorrupt { .. } => "插件配置损坏",
+    }
 }
 
 fn middle_ellipsis(text: &str, width: Pixels) -> String {
@@ -870,6 +1000,7 @@ fn agent_root_hint(definition: &AgentDefinition) -> String {
 
 struct IntegrationDelegate {
     rows: Vec<IntegrationRow>,
+    builtin_panel: Option<BuiltinPanel>,
     selected_keys: BTreeSet<RowKey>,
     batch_errors: BTreeMap<RowKey, String>,
     user_root_hint: String,
@@ -878,6 +1009,109 @@ struct IntegrationDelegate {
     entry_width: Pixels,
     storage_width: Pixels,
     page: WeakEntity<IntegrationPage>,
+}
+
+#[derive(Clone, Copy)]
+enum IntegrationLine<'a> {
+    Header(&'a str),
+    Warning(&'a str),
+    Row(usize),
+    Empty,
+}
+
+impl IntegrationDelegate {
+    fn builtin_layout(&self) -> (usize, usize) {
+        let Some(panel) = self.builtin_panel.as_ref() else {
+            return (self.rows.len(), 0);
+        };
+        let warning = usize::from(panel.warning.is_some());
+        (self.builtin_insertion_index(), 1 + warning)
+    }
+
+    fn builtin_insertion_index(&self) -> usize {
+        self.rows
+            .iter()
+            .position(|row| {
+                row.origin == IntegrationOrigin::AppBuiltin
+                    || (row.origin == IntegrationOrigin::External
+                        && matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp))
+            })
+            .unwrap_or(self.rows.len())
+    }
+
+    fn builtin_line_at(&self, row_ix: usize) -> IntegrationLine<'_> {
+        let (insertion, extras) = self.builtin_layout();
+        let Some(panel) = self.builtin_panel.as_ref() else {
+            return IntegrationLine::Row(row_ix);
+        };
+        if row_ix == insertion {
+            let Some(header) = panel.header.as_deref() else {
+                return IntegrationLine::Empty;
+            };
+            return IntegrationLine::Header(header);
+        }
+        if panel.warning.is_some() && row_ix == insertion + 1 {
+            let Some(message) = panel.warning.as_deref() else {
+                return IntegrationLine::Empty;
+            };
+            return IntegrationLine::Warning(message);
+        }
+        let data_ix = if row_ix < insertion {
+            row_ix
+        } else {
+            row_ix - extras
+        };
+        IntegrationLine::Row(data_ix)
+    }
+
+    fn table_index_for_data(&self, data_ix: usize) -> usize {
+        let (insertion, extras) = self.builtin_layout();
+        if data_ix < insertion {
+            data_ix
+        } else {
+            data_ix + extras
+        }
+    }
+
+    fn render_builtin_line(line: IntegrationLine<'_>, col_ix: usize, cx: &App) -> AnyElement {
+        if col_ix != 2 {
+            return div().into_any_element();
+        }
+        match line {
+            IntegrationLine::Header(text) => {
+                let theme = cx.theme();
+                div()
+                    .id("integration-builtin-group-header")
+                    .test_support()
+                    .test_text(text.to_owned())
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(text.to_owned()),
+                    )
+                    .into_any_element()
+            }
+            IntegrationLine::Warning(message) => div()
+                .id("integration-builtin-warning")
+                .test_support()
+                .test_text(message.to_owned())
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .child(widgets::warning_alert(
+                    "integration-builtin-warning-alert",
+                    message.to_owned(),
+                ))
+                .into_any_element(),
+            IntegrationLine::Row(_) | IntegrationLine::Empty => div().into_any_element(),
+        }
+    }
 }
 
 const FIXED_CHECK_WIDTH: f32 = 40.;
@@ -989,6 +1223,7 @@ struct PlacementLine<'a> {
     label: String,
     root_hint: &'a str,
     path_width: Pixels,
+    plugin_version: Option<String>,
     page: &'a WeakEntity<IntegrationPage>,
 }
 
@@ -1008,20 +1243,13 @@ impl PlacementLine<'_> {
                 .write_scope()
                 .map(|write_scope| (op, action_label, write_scope))
         });
-        let show_path = !matches!(
-            cell.state,
-            CellState::Status(EntryStatus::Missing)
-                | CellState::NoProject
-                | CellState::Absent
-                | CellState::Unsupported
-                | CellState::Disabled
-        );
-        let path = show_path
-            .then(|| cell.rel_path.clone().zip(cell.path.clone()))
-            .flatten();
+        let path = Self::path_pair(cell);
+        let path_placeholder = (matches!(cell.state, CellState::AppBuiltin) && cell.path.is_none())
+            .then(|| "编译内置".to_owned());
         let display_rel = path
             .as_ref()
-            .map(|(rel, _)| middle_ellipsis(rel, self.path_width));
+            .map(|(rel, _)| middle_ellipsis(rel, self.path_width))
+            .or(path_placeholder);
 
         let mut parts = vec![self.label.clone()];
         if !self.root_hint.is_empty() {
@@ -1042,6 +1270,11 @@ impl PlacementLine<'_> {
             .items_center()
             .gap(px(6.))
             .min_w_0()
+            .when_some(self.plugin_version.clone(), |line, version| {
+                line.tooltip(move |window, cx| {
+                    Tooltip::new(format!("插件版本 {version}")).build(window, cx)
+                })
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -1077,50 +1310,80 @@ impl PlacementLine<'_> {
                     }),
             );
         }
-        if let (Some(display), Some((rel, full_path))) = (display_rel, path) {
-            line = line.child(self.path_element(
-                &display,
-                &rel,
-                &full_path,
-                theme.mono_font_family.clone(),
+        if let Some(display) = &display_rel {
+            line = line.child(Self::path_cell(
+                &self.id,
+                display,
+                path.as_ref(),
+                &theme.mono_font_family,
                 muted,
             ));
         }
         line.into_any_element()
     }
 
-    fn path_element(
-        &self,
+    fn path_pair(cell: &ScopeCell) -> Option<(String, PathBuf)> {
+        let show_path = !matches!(
+            cell.state,
+            CellState::Status(EntryStatus::Missing)
+                | CellState::NoProject
+                | CellState::Absent
+                | CellState::Unsupported
+                | CellState::Disabled
+        );
+        show_path
+            .then(|| cell.rel_path.clone().zip(cell.path.clone()))
+            .flatten()
+    }
+
+    fn path_cell(
+        id: &str,
         display: &str,
-        rel: &str,
-        full_path: &Path,
-        mono: SharedString,
+        path: Option<&(String, PathBuf)>,
+        mono: &SharedString,
         muted: gpui_kit::Hsla,
     ) -> AnyElement {
+        let Some((rel, full_path)) = path else {
+            return div()
+                .id(SharedString::from(format!("{id}-path")))
+                .test_support()
+                .test_text(display.to_owned())
+                .min_w_0()
+                .flex_shrink_1()
+                .overflow_hidden()
+                .font_family(mono.clone())
+                .text_size(px(10.5))
+                .text_color(muted)
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(display.to_owned())
+                .into_any_element();
+        };
         let tip_path = full_path.display().to_string();
-        let copy_path = rel.to_owned();
-        let path_id = SharedString::from(format!("{}-path", self.id));
+        let copy_path = rel.clone();
         div()
-            .id(path_id)
+            .id(SharedString::from(format!("{id}-path")))
             .test_support()
             .test_text(display.to_owned())
             .min_w_0()
             .flex_shrink_1()
             .overflow_hidden()
             .cursor_pointer()
-            .font_family(mono)
+            .font_family(mono.clone())
             .text_size(px(10.5))
             .text_color(muted)
             .whitespace_nowrap()
             .text_ellipsis()
             .child(display.to_owned())
             .tooltip(move |window, cx| Tooltip::new(tip_path.clone()).build(window, cx))
-            .on_click(move |_, window, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
-                window.push_notification(
-                    Notification::info(format!("已复制路径：{copy_path}")).autohide(true),
-                    cx,
-                );
+            .on_click({
+                move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+                    window.push_notification(
+                        Notification::info(format!("已复制路径：{copy_path}")).autohide(true),
+                        cx,
+                    );
+                }
             })
             .into_any_element()
     }
@@ -1322,15 +1585,15 @@ impl IntegrationDelegate {
         let muted = cx.theme().muted_foreground;
         let has_cmd_summary = !row.summary.is_empty()
             && matches!(row.kind, IntegrationKind::Hook | IntegrationKind::Mcp);
-        let meta = if has_cmd_summary {
-            format!(
-                "{} · {} · {}",
-                row.kind.label(),
-                row.origin.label(),
-                row.summary
-            )
+        let origin_label = if row.origin == IntegrationOrigin::AppBuiltin {
+            row.source_detail.as_str()
         } else {
-            format!("{} · {}", row.kind.label(), row.origin.label())
+            row.origin.label()
+        };
+        let meta = if has_cmd_summary {
+            format!("{} · {} · {}", row.kind.label(), origin_label, row.summary)
+        } else {
+            format!("{} · {}", row.kind.label(), origin_label)
         };
         let reason = self.batch_errors.get(&row_key(&row));
         let meta = reason.map_or(meta, |err| format!("失败：{err}"));
@@ -1359,7 +1622,7 @@ impl IntegrationDelegate {
             _ => meta.clone(),
         };
         let row_owned = row.clone();
-        let entry_trigger = v_flex()
+        let mut entry_trigger = v_flex()
             .id(SharedString::from(format!(
                 "integration-row-{row_ix}-entry"
             )))
@@ -1405,6 +1668,21 @@ impl IntegrationDelegate {
                         el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     }),
             );
+        if row.origin == IntegrationOrigin::AppBuiltin && !row.summary.is_empty() {
+            entry_trigger = entry_trigger.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "integration-row-{row_ix}-summary"
+                    )))
+                    .test_support()
+                    .test_text(row.summary.clone())
+                    .min_w_0()
+                    .text_size(px(10.5))
+                    .text_color(muted)
+                    .text_ellipsis()
+                    .child(row.summary.clone()),
+            );
+        }
         wrap_entry_popover(row_ix, row_owned, entry_trigger)
     }
 
@@ -1455,6 +1733,11 @@ impl IntegrationDelegate {
         cx: &App,
     ) -> AnyElement {
         let project_hint = self.project_name.as_deref().unwrap_or("");
+        let plugin_version = self
+            .builtin_panel
+            .as_ref()
+            .and_then(|panel| panel.plugin_versions.get(&row_key(row)))
+            .cloned();
         v_flex()
             .gap(px(4.))
             .min_w_0()
@@ -1469,6 +1752,7 @@ impl IntegrationDelegate {
                     label: placement_line_label(placement.scope, row),
                     root_hint,
                     path_width,
+                    plugin_version: plugin_version.clone(),
                     page: &self.page,
                 }
                 .render(placement.scope, row, &placement.cell, cx)
@@ -1490,7 +1774,7 @@ impl TableDelegate for IntegrationDelegate {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.rows.len()
+        self.rows.len() + self.builtin_layout().1
     }
 
     fn render_tr(
@@ -1573,10 +1857,6 @@ impl TableDelegate for IntegrationDelegate {
             .into_any_element()
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "row_ix / col_ix 由 TableState 以 rows_count / columns_count 约束"
-    )]
     fn render_td(
         &mut self,
         row_ix: usize,
@@ -1584,7 +1864,16 @@ impl TableDelegate for IntegrationDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let row = self.rows[row_ix].clone();
+        if !matches!(self.builtin_line_at(row_ix), IntegrationLine::Row(_)) {
+            return Self::render_builtin_line(self.builtin_line_at(row_ix), col_ix, cx);
+        }
+        let IntegrationLine::Row(data_ix) = self.builtin_line_at(row_ix) else {
+            return div().into_any_element();
+        };
+        let Some(row) = self.rows.get(data_ix) else {
+            return div().into_any_element();
+        };
+        let row = row.clone();
         let key = row_key(&row);
         match col_ix {
             0 => {
@@ -1685,6 +1974,7 @@ pub struct IntegrationPage {
     env: Option<IntegrationPageEnv>,
     forge_root: PathBuf,
     all_rows: Vec<IntegrationRow>,
+    builtin_panel: Option<BuiltinPanel>,
     custom_error: Option<String>,
     scanning: bool,
     relocate_exe: bool,
@@ -1819,6 +2109,7 @@ fn build_page(
         let page = cx.entity();
         let delegate = IntegrationDelegate {
             rows: Vec::new(),
+            builtin_panel: None,
             selected_keys: BTreeSet::new(),
             batch_errors: BTreeMap::new(),
             user_root_hint: String::new(),
@@ -1834,6 +2125,7 @@ fn build_page(
             env: page_env,
             forge_root: studio_forge_root(cx),
             all_rows: Vec::new(),
+            builtin_panel: None,
             custom_error: None,
             scanning: true,
             scan_generation: 0,
@@ -1987,6 +2279,7 @@ impl IntegrationPage {
         let highlight_ix = highlighted
             .as_deref()
             .and_then(|name| filtered.iter().position(|row| row.name == name));
+        let builtin_panel = self.builtin_panel.clone();
         let user_root_hint = self
             .selected_agent_ix()
             .and_then(|ix| AGENTS.get(ix))
@@ -1998,13 +2291,15 @@ impl IntegrationPage {
         self.table.update(cx, |table, cx| {
             let d = table.delegate_mut();
             d.rows = filtered;
+            d.builtin_panel = builtin_panel;
             d.selected_keys = selected_keys;
             d.batch_errors = errors;
             d.user_root_hint = user_root_hint;
             d.highlighted_entry = highlighted;
             d.project_name = project_name;
+            let highlight_row_ix = highlight_ix.map(|data_ix| d.table_index_for_data(data_ix));
             table.refresh(cx);
-            if let Some(row_ix) = highlight_ix {
+            if let Some(row_ix) = highlight_row_ix {
                 table.set_selected_row(row_ix, cx);
                 table.scroll_to_row(row_ix, cx);
             }
@@ -2060,7 +2355,7 @@ impl IntegrationPage {
         let project_root = self.project_root.clone();
         let relocate_exe = std::mem::take(&mut self.relocate_exe);
         cx.spawn(async move |page, cx| {
-            let (env, snapshot, enabled_custom_count) = cx
+            let (env, snapshot, builtin_panel, enabled_custom_count) = cx
                 .background_spawn(async move {
                     let mut env = env.unwrap_or_else(|| IntegrationPageEnv::system(&forge_root));
                     if relocate_exe {
@@ -2074,11 +2369,14 @@ impl IntegrationPage {
                         project_root.as_deref(),
                         env.exe.as_deref(),
                     );
+                    let builtin_panel = AGENTS
+                        .get(agent_ix)
+                        .and_then(|agent| builtin_panel(agent.definition(), &env.user_root));
                     let count = capabilities::list(&env.forge_home)
                         .ok()
                         .filter(|list| list.reports.is_empty())
                         .map(|list| list.entries.iter().filter(|entry| entry.enabled).count());
-                    (env, rows, count)
+                    (env, rows, builtin_panel, count)
                 })
                 .await;
             let _ = page.update(cx, |page, cx| {
@@ -2089,6 +2387,7 @@ impl IntegrationPage {
                 page.scanning = false;
                 page.enabled_custom_count = enabled_custom_count;
                 page.all_rows = snapshot.rows;
+                page.builtin_panel = builtin_panel;
                 page.custom_error = snapshot.custom_error;
                 page.apply_filters(cx);
                 cx.notify();
@@ -4668,7 +4967,7 @@ mod tests {
             window.render_frame(cx);
 
             let texts = gpui_kit::base::test_support::texts(window);
-            let ext_hook_row = page_entity
+            let ext_hook_data = page_entity
                 .read(cx)
                 .table
                 .read(cx)
@@ -4679,7 +4978,7 @@ mod tests {
                     r.kind == IntegrationKind::Hook && r.origin == IntegrationOrigin::External
                 })
                 .expect("external hook row in filtered");
-            let ext_mcp_row = page_entity
+            let ext_mcp_data = page_entity
                 .read(cx)
                 .table
                 .read(cx)
@@ -4690,6 +4989,9 @@ mod tests {
                     r.kind == IntegrationKind::Mcp && r.origin == IntegrationOrigin::External
                 })
                 .expect("external mcp row in filtered");
+            let delegate = page_entity.read(cx).table.read(cx).delegate();
+            let ext_hook_row = delegate.table_index_for_data(ext_hook_data);
+            let ext_mcp_row = delegate.table_index_for_data(ext_mcp_data);
 
             let hook_text = texts
                 .iter()
@@ -4738,6 +5040,303 @@ mod tests {
                         .try_find(ElementId::Name(format!("adopt-{ext_mcp_row}").into()))
                         .is_none(),
                 "外部 MCP 行无纳管/跳转动作"
+            );
+        })
+        .expect("update window");
+    }
+
+    fn seed_codex_builtin_probe(user_root: &Path) {
+        let long_name = "very-long-system-skill-name-for-middle-ellipsis-checking";
+        let system_skill = user_root
+            .join(".codex")
+            .join("skills")
+            .join(".system")
+            .join(long_name);
+        fs::create_dir_all(&system_skill).expect("system skill dir");
+        fs::write(
+            system_skill.join("SKILL.md"),
+            "---
+description: First sentence. Second sentence.\n---\n",
+        )
+        .expect("system skill");
+
+        let invalid_version = user_root
+            .join(".codex")
+            .join("plugins")
+            .join("cache")
+            .join("market")
+            .join("fixture")
+            .join("not-semver");
+        fs::create_dir_all(&invalid_version).expect("invalid plugin version");
+
+        let plugin_version = invalid_version
+            .parent()
+            .expect("plugin root")
+            .join("1.2.3")
+            .join(".codex-plugin");
+        fs::create_dir_all(&plugin_version).expect("plugin manifest dir");
+        fs::write(plugin_version.join("plugin.json"), r#"{"skills":"skills"}"#).expect("manifest");
+        let plugin_skill = plugin_version
+            .parent()
+            .expect("version root")
+            .join("skills")
+            .join("plugin-skill");
+        fs::create_dir_all(&plugin_skill).expect("plugin skill dir");
+        fs::write(
+            plugin_skill.join("SKILL.md"),
+            "---\ndescription: Plugin first. Plugin second.\n---\n",
+        )
+        .expect("plugin skill");
+    }
+
+    #[gpui_kit::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "GPUI 集成测试串联内置组头、路径占位、省略、警告与动作缺失"
+    )]
+    fn ui_renders_builtin_group_paths_warnings_and_nonwrite_rows(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        seed_codex_builtin_probe(user_root.path());
+        let (window, page_entity) = open_test_integration_window(
+            cx,
+            None,
+            home.path(),
+            user_root.path(),
+            Agent::Codex.definition().identity.display_name,
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page_entity.update(cx, |page, cx| {
+                page.status_filter = StatusFilter::AppBuiltin;
+                page.apply_filters(cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let texts = gpui_kit::base::test_support::texts(window);
+            let observed = |key: &str| {
+                texts
+                    .iter()
+                    .find(|t| t.path().last() == Some(&ElementId::Name(key.to_owned().into())))
+                    .map(|t| t.text().to_owned())
+            };
+            assert_eq!(
+                observed("integration-builtin-group-header").as_deref(),
+                Some("Codex内置 · 取证 0.180.0 · 2026-12-29")
+            );
+            let warning = observed("integration-builtin-warning")
+                .expect("builtin warning row should be present");
+            assert!(warning.contains("插件 · fixture"));
+
+            let delegate = page_entity.read(cx).table.read(cx).delegate();
+            let long_data_ix = delegate
+                .rows
+                .iter()
+                .position(|row| {
+                    row.origin == IntegrationOrigin::AppBuiltin && row.source_detail == "系统"
+                })
+                .expect("long system builtin row");
+            let compiled_data_ix = delegate
+                .rows
+                .iter()
+                .position(|row| {
+                    row.origin == IntegrationOrigin::AppBuiltin && row.name == "default"
+                })
+                .expect("compiled builtin subagent");
+            let plugin_data_ix = delegate
+                .rows
+                .iter()
+                .position(|row| {
+                    row.origin == IntegrationOrigin::AppBuiltin && row.name == "plugin-skill"
+                })
+                .expect("plugin builtin row");
+            let long_ix = delegate.table_index_for_data(long_data_ix);
+            let compiled_ix = delegate.table_index_for_data(compiled_data_ix);
+            let plugin_ix = delegate.table_index_for_data(plugin_data_ix);
+            let long_row = &delegate.rows[long_data_ix];
+            let rel_path = long_row
+                .cell(PlacementScope::Builtin)
+                .and_then(|cell| cell.rel_path.clone())
+                .expect("system builtin rel path");
+            let path_width = (delegate.storage_width - px(CELL_PATH_RESERVE)).max(px(120.));
+            assert_eq!(
+                observed(&format!("integration-row-{long_ix}-entry")).as_deref(),
+                Some("very-long-system-skill-name-for-middle-ellipsis-checking|技能 · 系统"),
+                "内置行次行显示类型与来源细分"
+            );
+            assert_eq!(
+                observed(&format!("integration-row-{long_ix}-summary")).as_deref(),
+                Some("First sentence"),
+                "内置行行内简介显示首句"
+            );
+            assert_eq!(
+                observed(&format!("integration-row-{long_ix}-builtin-cell")).as_deref(),
+                Some(
+                    [
+                        "Codex内置",
+                        "随应用",
+                        middle_ellipsis(&rel_path, path_width).as_str(),
+                    ]
+                    .join("|")
+                )
+                .as_deref(),
+                "系统内置行带应用标签、随应用胶囊与中段省略路径"
+            );
+            assert_eq!(
+                observed(&format!("integration-row-{compiled_ix}-entry")).as_deref(),
+                Some("default|子代理 · 编译内置")
+            );
+            assert_eq!(
+                observed(&format!("integration-row-{compiled_ix}-builtin-cell")).as_deref(),
+                Some("Codex内置|随应用|编译内置"),
+                "编译内置项路径位显示编译内置"
+            );
+            assert!(
+                window
+                    .try_find(ElementId::Name(format!("goto-{compiled_ix}").into()))
+                    .is_none()
+                    && window
+                        .try_find(ElementId::Name(format!("adopt-{compiled_ix}").into()))
+                        .is_none()
+                    && window
+                        .try_find(ElementId::Name(
+                            format!("integration-row-{compiled_ix}-builtin-cell-act").into()
+                        ))
+                        .is_none(),
+                "编译内置行无快捷、纳管与落点动作"
+            );
+            for row_ix in [long_ix, compiled_ix, plugin_ix] {
+                assert!(
+                    window
+                        .try_find(ElementId::Name(
+                            format!("integration-row-{row_ix}-builtin-cell-act").into()
+                        ))
+                        .is_none(),
+                    "内置落点格无安装、更新、卸载按钮"
+                );
+                assert!(
+                    window
+                        .try_find(ElementId::Name(format!("adopt-{row_ix}").into()))
+                        .is_none(),
+                    "内置行无纳管"
+                );
+            }
+            let version = page_entity
+                .read(cx)
+                .builtin_panel
+                .as_ref()
+                .and_then(|panel| {
+                    panel
+                        .plugin_versions
+                        .get(&RowKey {
+                            kind: IntegrationKind::Skill,
+                            origin: IntegrationOrigin::AppBuiltin,
+                            name: "plugin-skill".into(),
+                        })
+                        .cloned()
+                });
+            assert_eq!(version.as_deref(), Some("1.2.3"));
+        })
+        .expect("update window");
+    }
+
+    #[gpui_kit::test]
+    fn ui_renders_disabled_plugin_builtin_without_write_actions(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        let plugin = user_root
+            .path()
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("fixture");
+        let skill = plugin.join("skills").join("disabled-skill");
+        fs::create_dir_all(&skill).expect("plugin skill dir");
+        fs::write(
+            plugin.join("plugin.json"),
+            r#"{"skills":"skills","disabled":true}"#,
+        )
+        .expect("plugin manifest");
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\ndescription: Disabled first. Disabled second.\n---\n",
+        )
+        .expect("disabled plugin skill");
+        let (window, page_entity) = open_test_integration_window(
+            cx,
+            None,
+            home.path(),
+            user_root.path(),
+            Agent::Antigravity.definition().identity.display_name,
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page_entity.update(cx, |page, cx| {
+                page.status_filter = StatusFilter::AppBuiltin;
+                page.apply_filters(cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let texts = gpui_kit::base::test_support::texts(window);
+            let observed = |key: &str| {
+                texts
+                    .iter()
+                    .find(|t| t.path().last() == Some(&ElementId::Name(key.to_owned().into())))
+                    .map(|t| t.text().to_owned())
+            };
+            assert_eq!(
+                observed("integration-builtin-group-header").as_deref(),
+                Some("Antigravity内置 · 取证 agy 1.6.5 / App 44.9.1 · 2026-12-29")
+            );
+            let delegate = page_entity.read(cx).table.read(cx).delegate();
+            let data_ix = delegate
+                .rows
+                .iter()
+                .position(|row| {
+                    row.origin == IntegrationOrigin::AppBuiltin && row.name == "disabled-skill"
+                })
+                .expect("disabled plugin builtin row");
+            let row_ix = delegate.table_index_for_data(data_ix);
+            assert_eq!(
+                observed(&format!("integration-row-{row_ix}-entry")).as_deref(),
+                Some("disabled-skill|技能 · 插件 · fixture")
+            );
+            assert_eq!(
+                observed(&format!("integration-row-{row_ix}-summary")).as_deref(),
+                Some("Disabled first"),
+                "内置行行内简介显示首句"
+            );
+            assert_eq!(
+                observed(&format!("integration-row-{row_ix}-builtin-cell")).as_deref(),
+                Some("Antigravity内置|已禁用"),
+                "禁用插件以已禁用替换随应用且路径位为空"
+            );
+            assert!(
+                window
+                    .try_find(ElementId::Name(
+                        format!("integration-row-{row_ix}-builtin-cell-act").into()
+                    ))
+                    .is_none()
+                    && window
+                        .try_find(ElementId::Name(format!("adopt-{row_ix}").into()))
+                        .is_none(),
+                "禁用内置行无落点动作与纳管"
             );
         })
         .expect("update window");
