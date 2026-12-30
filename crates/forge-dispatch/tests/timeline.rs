@@ -529,8 +529,8 @@ fn open_shared_wiring_keeps_studio_domain_anchor() {
     );
     assert_eq!(
         versions,
-        [1, 2],
-        "studio 域版本链 v1→v2（v2 = timeline 取证索引）"
+        [1, 2, 3],
+        "studio 域版本链 v1→v3（v2 = timeline 取证索引）"
     );
 }
 
