@@ -833,20 +833,7 @@ fn is_file(path: &Path) -> bool {
 }
 
 fn frontmatter(source: &str) -> Option<&str> {
-    let body = source
-        .strip_prefix("---\r\n")
-        .or_else(|| source.strip_prefix("---\n"))?;
-    let delimiter = body.find("\n---")?;
-    let after_delimiter = &body[delimiter + 4..];
-    if after_delimiter.is_empty()
-        || after_delimiter.starts_with('\n')
-        || after_delimiter.starts_with("\r\n")
-    {
-        let fm = &body[..delimiter];
-        Some(fm.strip_suffix('\r').unwrap_or(fm))
-    } else {
-        None
-    }
+    forge_infra::frontmatter::split(source).map(|(fm, _)| fm)
 }
 
 fn skill_names() -> Vec<&'static str> {
@@ -1135,19 +1122,16 @@ pub fn draft_template(name: &str) -> String {
 /// 重写 frontmatter 的 name 行；无合法 frontmatter 时原文返回。
 #[must_use]
 pub fn with_frontmatter_name(source: &str, name: &str) -> String {
-    let Some(rest) = source
-        .strip_prefix("---\r\n")
-        .or_else(|| source.strip_prefix("---\n"))
-    else {
+    let Some(parts) = forge_infra::frontmatter::split_parts(source) else {
         return source.to_string();
     };
-    let Some(closing) = rest.find("\n---") else {
-        return source.to_string();
+    let line_ending = if parts.opening.ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
     };
-    let front = rest[..closing]
-        .strip_suffix('\r')
-        .unwrap_or(&rest[..closing]);
-    let rewritten: String = front
+    let rewritten: String = parts
+        .frontmatter
         .lines()
         .map(|line| {
             if line.trim_start().starts_with("name:") {
@@ -1157,8 +1141,8 @@ pub fn with_frontmatter_name(source: &str, name: &str) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    format!("---\n{rewritten}{}", &rest[closing..])
+        .join(line_ending);
+    format!("{}{rewritten}{}", parts.opening, parts.closing_and_body)
 }
 
 /// 能力标识 slug 规则：小写字母、数字与连字符，非空。

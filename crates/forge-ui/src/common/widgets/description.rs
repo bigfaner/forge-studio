@@ -16,22 +16,8 @@ pub struct FrontmatterEntry {
 
 #[must_use]
 pub fn split_frontmatter(source: &str) -> Option<(Vec<FrontmatterEntry>, &str)> {
-    let body_start = source
-        .strip_prefix("---\r\n")
-        .or_else(|| source.strip_prefix("---\n"))?;
-    let closing = body_start.find("\n---")?;
-    let rest = body_start[closing + 1..].strip_prefix("---")?;
-    if !rest.is_empty() && !rest.starts_with('\n') && !rest.starts_with("\r\n") {
-        return None;
-    }
-    let body = rest
-        .strip_prefix("\r\n")
-        .or_else(|| rest.strip_prefix('\n'))
-        .unwrap_or(rest);
+    let (fm, body) = forge_infra::frontmatter::split(source)?;
     let body = body.trim_start_matches(['\r', '\n']);
-    let fm = body_start[..closing]
-        .strip_suffix('\r')
-        .unwrap_or(&body_start[..closing]);
     let entries = frontmatter_entries(fm)?;
     (!entries.is_empty()).then_some((entries, body))
 }

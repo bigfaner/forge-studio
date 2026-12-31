@@ -198,7 +198,7 @@ pub(crate) fn parse_expert_frontmatter(
     source: &str,
 ) -> Result<(ExpertFrontmatter<'_>, &str), RenderError> {
     let (frontmatter, body) =
-        split_frontmatter_raw(source).ok_or(RenderError::MalformedFrontmatter)?;
+        forge_infra::frontmatter::split(source).ok_or(RenderError::MalformedFrontmatter)?;
     let mut fields = ExpertFrontmatter {
         name: "",
         description: "",
@@ -229,22 +229,6 @@ pub(crate) fn parse_expert_frontmatter(
     fields.name = name.ok_or(RenderError::MalformedFrontmatter)?;
     fields.description = description.ok_or(RenderError::MalformedFrontmatter)?;
     Ok((fields, body))
-}
-
-fn split_frontmatter_raw(source: &str) -> Option<(&str, &str)> {
-    let rest = source
-        .strip_prefix("---\r\n")
-        .or_else(|| source.strip_prefix("---\n"))?;
-    let earliest = ["\r\n---\r\n", "\n---\n", "\r\n---\n", "\n---\r\n"]
-        .into_iter()
-        .filter_map(|delim| rest.find(delim).map(|pos| (pos, delim.len())))
-        .min_by_key(|(pos, _)| *pos);
-    if let Some((pos, len)) = earliest {
-        return Some((&rest[..pos], &rest[pos + len..]));
-    }
-    rest.strip_suffix("\r\n---")
-        .or_else(|| rest.strip_suffix("\n---"))
-        .map(|frontmatter| (frontmatter, ""))
 }
 
 fn render_frontmatter_fields(
@@ -326,7 +310,7 @@ pub fn render_expert(definition: &AgentDefinition, canonical: &str) -> Result<St
 }
 
 pub(crate) fn has_disable_model_invocation(canonical: &str) -> bool {
-    let Some((frontmatter, _)) = split_frontmatter_raw(canonical) else {
+    let Some((frontmatter, _)) = forge_infra::frontmatter::split(canonical) else {
         return false;
     };
     frontmatter.lines().any(|line| {
@@ -424,7 +408,7 @@ fn normalize_markdown_expert(
 ) -> Result<String, RenderError> {
     let normalized = raw.replace("\r\n", "\n");
     let (frontmatter, body) =
-        split_frontmatter_raw(&normalized).ok_or(RenderError::MalformedFrontmatter)?;
+        forge_infra::frontmatter::split(&normalized).ok_or(RenderError::MalformedFrontmatter)?;
     let mut description = String::new();
     let mut tools = Vec::new();
     let mut current_key: Option<&str> = None;

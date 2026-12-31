@@ -243,24 +243,7 @@ fn expert_entries(
 }
 
 fn frontmatter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let rest = text
-        .strip_prefix("---\r\n")
-        .or_else(|| text.strip_prefix("---\n"))?;
-    let earliest = ["\r\n---\r\n", "\n---\n", "\r\n---\n", "\n---\r\n"]
-        .into_iter()
-        .filter_map(|delim| rest.find(delim))
-        .min();
-    let frontmatter = match earliest {
-        Some(pos) => &rest[..pos],
-        None => rest
-            .strip_suffix("\r\n---")
-            .or_else(|| rest.strip_suffix("\n---"))?,
-    };
-    frontmatter.lines().find_map(|line| {
-        line.split_once(':')
-            .filter(|(k, _)| k.trim() == key)
-            .map(|(_, v)| v.trim())
-    })
+    forge_infra::frontmatter::field(text, key)
 }
 
 pub fn create_skill(forge_home: &Path, name: &str) -> Result<(), CapabilityError> {

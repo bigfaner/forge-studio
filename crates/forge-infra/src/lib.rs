@@ -1,3 +1,4 @@
+pub mod frontmatter;
 pub mod ports;
 
 #[cfg(feature = "paths")]
