@@ -697,6 +697,7 @@ mod tests {
                     | McpFormat::JsonEntry
                     | McpFormat::JsonEntryWithEagerTools
                     | McpFormat::JsonEntryWithDirectExposure
+                    | McpFormat::OpenCodeJson
                     | McpFormat::Toml => {}
                 }
             }

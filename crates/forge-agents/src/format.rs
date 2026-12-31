@@ -22,6 +22,7 @@ pub enum McpFormat {
     JsonEntry,
     JsonEntryWithEagerTools,
     JsonEntryWithDirectExposure,
+    OpenCodeJson,
     Toml,
 }
 

@@ -4,7 +4,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
@@ -15,6 +15,7 @@ use super::{ENV_FORGE_HOME, SkipDecision, same_command_args, skip_decision, writ
 /// 本服务在 MCP 配置中的键名，对外经 crate 根 re-export 单源提供。
 pub const SERVICE: &str = "forge";
 const SERVERS_KEY: &str = "mcpServers";
+const OPENCODE_MCP_KEY: &str = "mcp";
 const MCP_ARG: &str = "mcp";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,6 +66,22 @@ pub(crate) fn eager_tools_entry(exe: &Path, tool_names: &[&str]) -> Value {
     })
 }
 
+pub(crate) fn opencode_entry(exe: &Path) -> Value {
+    serde_json::json!({
+        "type": "local",
+        "command": [exe.to_string_lossy(), MCP_ARG],
+    })
+}
+
+pub(crate) fn resolve_opencode_path(default_file: &Path) -> PathBuf {
+    let jsonc = default_file.with_extension("jsonc");
+    if jsonc.exists() {
+        jsonc
+    } else {
+        default_file.to_path_buf()
+    }
+}
+
 pub(crate) fn install(
     file: &Path,
     exe: &Path,
@@ -112,13 +129,66 @@ fn skip_decision_for(existing: &Value, exe: &Path) -> SkipDecision {
 }
 
 fn clean_env(existing: &mut Value) -> Option<()> {
+    clean_env_key(existing, "env")
+}
+
+fn clean_env_key(existing: &mut Value, env_key: &str) -> Option<()> {
     let obj = existing.as_object_mut()?;
-    let env = obj.get_mut("env")?.as_object_mut()?;
+    let env = obj.get_mut(env_key)?.as_object_mut()?;
     env.remove(ENV_FORGE_HOME);
     if env.is_empty() {
-        obj.remove("env");
+        obj.remove(env_key);
     }
     Some(())
+}
+
+pub(crate) fn install_opencode(
+    file: &Path,
+    exe: &Path,
+    policy: DuplicatePolicy,
+) -> Result<Outcome, io::Error> {
+    let (root, mut servers) = read_opencode_servers(file)?;
+    if servers.contains_key(SERVICE) && policy == DuplicatePolicy::Skip {
+        return match opencode_skip_decision(&servers[SERVICE], exe) {
+            SkipDecision::Keep => Ok(Outcome::Skipped),
+            SkipDecision::CleanEnv => {
+                let cleaned = servers
+                    .get_mut(SERVICE)
+                    .and_then(|entry| clean_env_key(entry, "environment"));
+                write_root_with_key(file, root, OPENCODE_MCP_KEY, servers)?;
+                match cleaned {
+                    Some(()) => Ok(Outcome::EnvCleaned),
+                    None => Err(invalid(file, "的 forge 条目或其 environment 不是对象")),
+                }
+            }
+        };
+    }
+    servers.insert(SERVICE.to_owned(), opencode_entry(exe));
+    write_root_with_key(file, root, OPENCODE_MCP_KEY, servers)?;
+    Ok(Outcome::Written)
+}
+
+fn opencode_skip_decision(existing: &Value, exe: &Path) -> SkipDecision {
+    let exe_str = exe.to_string_lossy();
+    let command_matches = existing
+        .get("command")
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        .is_some_and(|cmd| cmd == [exe_str.as_ref(), MCP_ARG]);
+    let has_legacy_env = existing
+        .get("environment")
+        .and_then(Value::as_object)
+        .is_some_and(|env| env.contains_key(ENV_FORGE_HOME));
+    skip_decision(command_matches, has_legacy_env)
+}
+
+pub(crate) fn uninstall_opencode(file: &Path) -> Result<Outcome, io::Error> {
+    let (root, mut servers) = read_opencode_servers(file)?;
+    if servers.remove(SERVICE).is_none() {
+        return Ok(Outcome::Absent);
+    }
+    write_root_with_key(file, root, OPENCODE_MCP_KEY, servers)?;
+    Ok(Outcome::Removed)
 }
 
 pub(crate) fn uninstall(file: &Path) -> Result<Outcome, io::Error> {
@@ -170,11 +240,169 @@ pub(crate) fn read_servers(file: &Path) -> Result<(Value, Map<String, Value>), i
     Ok((root, servers))
 }
 
-fn write_root(file: &Path, mut root: Value, servers: Map<String, Value>) -> Result<(), io::Error> {
+pub(crate) fn read_opencode_servers(file: &Path) -> Result<(Value, Map<String, Value>), io::Error> {
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if text.trim().is_empty() {
+        return Ok((Value::Object(Map::new()), Map::new()));
+    }
+    let stripped = strip_jsonc(&text).map_err(|e| invalid(file, &e.to_string()))?;
+    if stripped.trim().is_empty() {
+        return Ok((Value::Object(Map::new()), Map::new()));
+    }
+    let root: Value = serde_json::from_str(&stripped)
+        .map_err(|e| invalid(file, &format!("JSON 解析失败：{e}")))?;
+    let object = root
+        .as_object()
+        .ok_or_else(|| invalid(file, "顶层不是 JSON 对象"))?;
+    let servers = match object.get(OPENCODE_MCP_KEY) {
+        None | Some(Value::Null) => Map::new(),
+        Some(value) => value
+            .as_object()
+            .ok_or_else(|| invalid(file, "的 mcp 不是对象"))?
+            .clone(),
+    };
+    Ok((root, servers))
+}
+
+pub(crate) fn strip_jsonc(input: &str) -> Result<String, io::Error> {
+    let without_comments = strip_jsonc_comments(input)?;
+    Ok(strip_trailing_commas(&without_comments))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommentState {
+    Normal,
+    InString,
+    InStringEscape,
+    LineComment,
+    BlockComment,
+}
+
+fn strip_jsonc_comments(input: &str) -> Result<String, io::Error> {
+    let mut out = String::with_capacity(input.len());
+    let mut state = CommentState::Normal;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match state {
+            CommentState::Normal => match ch {
+                '"' => {
+                    out.push(ch);
+                    state = CommentState::InString;
+                }
+                '/' if chars.peek() == Some(&'/') => {
+                    chars.next();
+                    state = CommentState::LineComment;
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    state = CommentState::BlockComment;
+                }
+                _ => out.push(ch),
+            },
+            CommentState::InString => match ch {
+                '\\' => {
+                    out.push(ch);
+                    state = CommentState::InStringEscape;
+                }
+                '"' => {
+                    out.push(ch);
+                    state = CommentState::Normal;
+                }
+                _ => out.push(ch),
+            },
+            CommentState::InStringEscape => {
+                out.push(ch);
+                state = CommentState::InString;
+            }
+            CommentState::LineComment => {
+                if ch == '\n' {
+                    out.push('\n');
+                    state = CommentState::Normal;
+                }
+            }
+            CommentState::BlockComment => match ch {
+                '*' if chars.peek() == Some(&'/') => {
+                    chars.next();
+                    state = CommentState::Normal;
+                }
+                '\n' => out.push('\n'),
+                _ => {}
+            },
+        }
+    }
+    if state == CommentState::BlockComment {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "JSONC 存在未闭合的块注释",
+        ));
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommaState {
+    Normal,
+    InString,
+    InStringEscape,
+}
+
+fn strip_trailing_commas(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut state = CommaState::Normal;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match state {
+            CommaState::Normal => match ch {
+                '"' => {
+                    out.push(ch);
+                    state = CommaState::InString;
+                }
+                ',' => {
+                    let next_non_ws = chars.clone().find(|c| !c.is_whitespace());
+                    if !matches!(next_non_ws, Some('}' | ']')) {
+                        out.push(ch);
+                    }
+                }
+                _ => out.push(ch),
+            },
+            CommaState::InString => match ch {
+                '\\' => {
+                    out.push(ch);
+                    state = CommaState::InStringEscape;
+                }
+                '"' => {
+                    out.push(ch);
+                    state = CommaState::Normal;
+                }
+                _ => out.push(ch),
+            },
+            CommaState::InStringEscape => {
+                out.push(ch);
+                state = CommaState::InString;
+            }
+        }
+    }
+    out
+}
+
+fn write_root(file: &Path, root: Value, servers: Map<String, Value>) -> Result<(), io::Error> {
+    write_root_with_key(file, root, SERVERS_KEY, servers)
+}
+
+fn write_root_with_key(
+    file: &Path,
+    mut root: Value,
+    key: &str,
+    servers: Map<String, Value>,
+) -> Result<(), io::Error> {
     let object = root
         .as_object_mut()
         .ok_or_else(|| invalid(file, "顶层不是 JSON 对象"))?;
-    object.insert(SERVERS_KEY.to_owned(), Value::Object(servers));
+    object.insert(key.to_owned(), Value::Object(servers));
     let mut text = serde_json::to_string_pretty(&root)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     text.push('\n');
@@ -755,5 +983,161 @@ mod tests {
             assert!(!servers.contains_key(SERVICE), "forge 键应被移除");
             assert_eq!(servers.len(), 1, "其余条目不动");
         }
+    }
+
+    #[test]
+    fn opencode_entry_uses_local_type_and_command_array_without_env() {
+        let entry = opencode_entry(&exe());
+        assert_eq!(entry["type"], json!("local"));
+        assert_eq!(entry["command"], json!([exe().to_string_lossy(), MCP_ARG]));
+        assert_eq!(entry.get("environment"), None);
+        assert_eq!(entry.get("env"), None);
+    }
+
+    #[test]
+    fn resolve_opencode_path_prefers_existing_jsonc() {
+        let dir = tempdir().expect("临时目录");
+        let default_file = dir.path().join("opencode.json");
+        assert_eq!(resolve_opencode_path(&default_file), default_file);
+
+        let jsonc_file = dir.path().join("opencode.jsonc");
+        fs::write(&jsonc_file, "{}").expect("写入 jsonc");
+        assert_eq!(resolve_opencode_path(&default_file), jsonc_file);
+    }
+
+    #[test]
+    fn strip_jsonc_handles_comments_trailing_commas_and_preserves_strings() {
+        let input = r#"{
+  // line comment
+  "provider": {
+    "openai": {
+      "baseURL": "https://api.example.com/v1/*keep*/", // inline comment
+      "note": "escaped \"quote\" // stay, }",
+    },
+  },
+  /* multi-line
+     block comment */
+  "mcp": {
+    "other": {
+      "type": "remote",
+      "url": "https://mcp.example.com/sse",
+    },
+  },
+}"#;
+        let stripped = strip_jsonc(input).expect("合法 JSONC 应剥离成功");
+        let parsed: Value = serde_json::from_str(&stripped).expect("剥离后应为合法 JSON");
+        assert_eq!(
+            parsed["provider"]["openai"]["baseURL"],
+            json!("https://api.example.com/v1/*keep*/")
+        );
+        assert_eq!(
+            parsed["provider"]["openai"]["note"],
+            json!("escaped \"quote\" // stay, }")
+        );
+        assert_eq!(
+            parsed["mcp"]["other"]["url"],
+            json!("https://mcp.example.com/sse")
+        );
+    }
+
+    #[test]
+    fn strip_jsonc_rejects_unterminated_block_comment() {
+        let err =
+            strip_jsonc(r#"{ "mcp": {} /* unclosed"#).expect_err("未闭合块注释应 fail-closed");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn opencode_install_and_uninstall_preserve_provider_and_third_party_mcp() {
+        let dir = tempdir().expect("临时目录");
+        let default_file = dir.path().join("opencode.json");
+        let jsonc_file = dir.path().join("opencode.jsonc");
+        fs::write(
+            &jsonc_file,
+            r#"{
+  // user config
+  "provider": { "anthropic": { "url": "https://api.anthropic.com" } },
+  "mcp": {
+    "forge": {
+      "type": "local",
+      "command": ["old-forge", "mcp"],
+      "environment": { "FORGE_HOME": "/old" }
+    },
+    "context7": {
+      "type": "remote",
+      "url": "https://mcp.context7.com/mcp",
+    },
+  },
+}"#,
+        )
+        .expect("写入初始 jsonc");
+
+        let target = resolve_opencode_path(&default_file);
+        assert_eq!(target, jsonc_file);
+
+        let outcome =
+            install_opencode(&target, &exe(), DuplicatePolicy::Overwrite).expect("覆盖安装");
+        assert_eq!(outcome, Outcome::Written);
+
+        let (_, servers) = read_opencode_servers(&target).expect("读回");
+        assert_eq!(servers[SERVICE], opencode_entry(&exe()));
+        assert_eq!(
+            servers["context7"]["url"],
+            json!("https://mcp.context7.com/mcp")
+        );
+
+        let text = fs::read_to_string(&target).expect("读取文件");
+        let root: Value = serde_json::from_str(&text).expect("合法 JSON");
+        assert_eq!(
+            root["provider"]["anthropic"]["url"],
+            json!("https://api.anthropic.com")
+        );
+
+        let skipped =
+            install_opencode(&target, &exe(), DuplicatePolicy::Skip).expect("Skip 应跳过");
+        assert_eq!(skipped, Outcome::Skipped);
+
+        let uninstall_outcome = uninstall_opencode(&target).expect("卸载");
+        assert_eq!(uninstall_outcome, Outcome::Removed);
+
+        let (_, after_uninstall) = read_opencode_servers(&target).expect("卸载后读回");
+        assert!(!after_uninstall.contains_key(SERVICE));
+        assert!(after_uninstall.contains_key("context7"));
+        let root_after: Value =
+            serde_json::from_str(&fs::read_to_string(&target).expect("读取")).expect("JSON");
+        assert_eq!(
+            root_after["provider"]["anthropic"]["url"],
+            json!("https://api.anthropic.com")
+        );
+
+        let absent = uninstall_opencode(&target).expect("重复卸载应为 Absent");
+        assert_eq!(absent, Outcome::Absent);
+    }
+
+    #[test]
+    fn opencode_skip_cleans_legacy_environment_forge_home() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("opencode.json");
+        fs::write(
+            &file,
+            serde_json::to_string_pretty(&json!({
+                "mcp": {
+                    "forge": {
+                        "type": "local",
+                        "command": [exe().to_string_lossy(), MCP_ARG],
+                        "environment": { "FORGE_HOME": "/legacy" }
+                    }
+                }
+            }))
+            .expect("序列化"),
+        )
+        .expect("写入");
+
+        let outcome = install_opencode(&file, &exe(), DuplicatePolicy::Skip)
+            .expect("Skip 命中残留应清理 environment");
+        assert_eq!(outcome, Outcome::EnvCleaned);
+
+        let (_, servers) = read_opencode_servers(&file).expect("读回");
+        assert_eq!(servers[SERVICE].get("environment"), None);
     }
 }
