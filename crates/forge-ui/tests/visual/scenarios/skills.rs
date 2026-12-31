@@ -1,7 +1,7 @@
 //! 技能页走查：列表视图、搜索、详情面板折叠拖拽与技能树。
 
 use super::support::{
-    STUDIO_SIZE, click, expect_list_bounded, expect_mermaid_block_rendered, reload_studio,
+    STUDIO_SIZE, agent_card_ix, click, expect_list_bounded, expect_mermaid_block_rendered, reload_studio,
     scenario, scenarios_on, scroll_content, scroll_list, select_agent, select_project_steps,
     select_skill, skill_catalog_source, skills_state,
 };
@@ -202,14 +202,14 @@ fn skills_view_scenarios() -> Vec<Scenario> {
     vec![default_source, markdown_preview, markdown_mermaid]
 }
 
-fn skills_agent_render_scenarios(codex_ix: usize) -> Vec<Scenario> {
+fn skills_agent_render_scenarios(codex_picker_ix: usize) -> Vec<Scenario> {
     let mut to_codex = vec![click(
         "技能视图分段切换 → Agent 渲染",
         segment("skills-view-seg", 2),
     )];
-    to_codex.extend(select_agent("skills-agent-select", codex_ix));
+    to_codex.extend(select_agent("skills-agent-select", codex_picker_ix));
     to_codex.push(Step::ExpectState(Box::new(expect_skills_agent_render(
-        codex_ix,
+        agent_card_ix("Codex"),
     ))));
     to_codex.push(Step::Snapshot("agent-render-codex"));
     let agent_render = scenario("skills-agent-render", to_codex);
@@ -344,10 +344,10 @@ pub(super) fn badge_fixture_steps(page: PageId) -> Vec<Step> {
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    let codex_ix = catalog::agent_display_names()
+    let codex_ix = catalog::agent_picker_options()
         .iter()
-        .position(|name| *name == "Codex")
-        .expect("Agent 列表应含 Codex");
+        .position(|opt| opt.display_name == "Codex")
+        .expect("Agent 选择器应含 Codex");
     let mut scenarios = skills_view_scenarios();
     scenarios.extend(skills_agent_render_scenarios(codex_ix));
     scenarios.push(skills_tree_scenario());

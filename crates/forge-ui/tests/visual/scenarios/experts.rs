@@ -1,8 +1,8 @@
 //! 专家页走查：内置与自定义专家、Agent 切换、Markdown 预览与写入生命周期。
 
 use super::support::{
-    STUDIO_SIZE, assert_preset_label, click, expect_list_bounded, experts_state, scenario,
-    scenarios_on, scroll_list, select_agent, visible_toasts,
+    STUDIO_SIZE, agent_card_ix, assert_preset_label, click, expect_list_bounded, experts_state,
+    scenario, scenarios_on, scroll_list, select_agent, visible_toasts,
 };
 
 use gpui_kit::component::WindowExt as _;
@@ -38,12 +38,13 @@ fn expect_experts(studio: &Studio, _window: &Window, cx: &App) {
     );
 }
 
-fn expect_experts_agent_switched(studio: &Studio, _window: &Window, cx: &App) {
+fn expect_experts_agent_switched_to_codex(studio: &Studio, _window: &Window, cx: &App) {
     let state = experts_state(studio, cx);
     assert_eq!(state.view, ExpertView::AgentRender);
     assert_eq!(
-        state.preview_agent_ix, 1,
-        "下拉确认后 preview_agent_ix 应指向第 2 个 Agent"
+        state.preview_agent_ix,
+        agent_card_ix("Codex"),
+        "下拉确认 Codex 后 preview_agent_ix 应指向 Codex 的 Agent 卡下标"
     );
     assert_eq!(
         state.selected.as_deref(),
@@ -268,13 +269,17 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             ]
         }),
         scenario("experts-agent-select-switch", {
+            let codex_ix = catalog::agent_picker_options()
+                .iter()
+                .position(|opt| opt.display_name == "Codex")
+                .expect("Agent 选择器应含 Codex");
             let mut steps = vec![click(
                 "专家视图分段切换 → Agent 渲染",
                 segment("experts-view-seg", 2),
             )];
-            steps.extend(select_agent("experts-agent-select", 1));
+            steps.extend(select_agent("experts-agent-select", codex_ix));
             steps.extend(vec![
-                Step::ExpectState(Box::new(expect_experts_agent_switched)),
+                Step::ExpectState(Box::new(expect_experts_agent_switched_to_codex)),
                 Step::Snapshot("experts-agent-switched"),
             ]);
             steps

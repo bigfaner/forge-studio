@@ -46,7 +46,11 @@ fn expect_mcp_selected(studio: &Studio, cx: &App, display_name: &str) {
 }
 
 fn expect_mcp_default(studio: &Studio, window: &Window, cx: &App) {
-    expect_mcp_selected(studio, cx, catalog::agent_display_names()[0]);
+    expect_mcp_selected(
+        studio,
+        cx,
+        &catalog::agent_picker_options()[0].display_name,
+    );
     for anchor in ["mcp-agent-picker", "mcp-card", USER_STATUS, PROJECT_STATUS] {
         assert!(
             window
@@ -62,6 +66,21 @@ fn expect_mcp_default(studio: &Studio, window: &Window, cx: &App) {
         );
     }
     let card = window.find(ElementId::from("mcp-card")).bounds();
+    let snippet_btn = window.find(ElementId::from("mcp-copy-snippet")).bounds();
+    assert!(
+        snippet_btn.right() <= card.right(),
+        "片段复制按钮必须完整落在正本卡内：btn={snippet_btn:?} card={card:?}"
+    );
+    let user_row = window.find(ElementId::from(USER_STATUS)).bounds();
+    let project_row = window.find(ElementId::from(PROJECT_STATUS)).bounds();
+    assert!(
+        user_row.bottom() <= project_row.origin.y + px(1.),
+        "用户级状态行应排在项目级状态行之上：user={user_row:?} project={project_row:?}"
+    );
+}
+
+fn expect_register_command_inside_card(window: &Window) {
+    let card = window.find(ElementId::from("mcp-card")).bounds();
     let register_value = window
         .find(ElementId::from("mcp-copy-register-value"))
         .bounds();
@@ -71,12 +90,6 @@ fn expect_mcp_default(studio: &Studio, window: &Window, cx: &App) {
             && register_value.right() <= card.right()
             && register_btn.right() <= card.right(),
         "手工登记命令与复制按钮必须完整落在正本卡内，value={register_value:?} btn={register_btn:?} card={card:?}"
-    );
-    let user_pill = window.find(ElementId::from("tag-用户级 · 注册表登记")).bounds();
-    let project_row = window.find(ElementId::from(PROJECT_STATUS)).bounds();
-    assert!(
-        user_pill.bottom() <= project_row.origin.y,
-        "用户级状态行应排在项目级状态行之上：pill={user_pill:?} project={project_row:?}"
     );
 }
 
@@ -110,10 +123,14 @@ fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    let codex_ix = catalog::agent_display_names()
-        .iter()
-        .position(|name| *name == "Codex")
-        .expect("Agent 列表应含 Codex");
+    let picker_ix = |name: &str| {
+        catalog::agent_picker_options()
+            .iter()
+            .position(|opt| opt.display_name == name)
+            .unwrap_or_else(|| panic!("Agent 选择器应含 {name}"))
+    };
+    let codex_ix = picker_ix("Codex");
+    let claude_code_ix = picker_ix("Claude Code");
 
     let default_cards = at_1280_scenario(
         "mcp-cards-default",
@@ -124,25 +141,18 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         ],
     );
 
-    let mut switch_and_copy_steps = vec![
-        click("复制手工登记命令", id("mcp-copy-register")),
-        Step::ExpectState(Box::new(expect_mcp_clipboard_register)),
-    ];
-    switch_and_copy_steps.extend(select_agent("mcp-agent-picker", codex_ix));
+    let mut switch_and_copy_steps = select_agent("mcp-agent-picker", claude_code_ix);
     switch_and_copy_steps.extend([
-        settle_when("MCP Agent 切换至 Codex 收敛", |studio, _, cx| {
-            mcp_state_debug(studio, cx).contains("selected: Some(\"Codex\")")
+        settle_when("MCP Agent 切换至 Claude Code 收敛", |studio, _, cx| {
+            mcp_state_debug(studio, cx).contains("selected: Some(\"Claude Code\")")
         }),
         Step::ExpectState(Box::new(move |studio, window, cx| {
-            expect_mcp_selected(studio, cx, "Codex");
-            assert!(
-                window
-                    .try_find(ElementId::from("mcp-copy-snippet"))
-                    .is_some_and(|el| el.visible()),
-                "Codex 正本卡应展示文件配置片段复制按钮"
-            );
+            expect_mcp_selected(studio, cx, "Claude Code");
+            expect_register_command_inside_card(window);
         })),
-        Step::Snapshot("mcp-agent-codex"),
+        click("复制手工登记命令", id("mcp-copy-register")),
+        Step::ExpectState(Box::new(expect_mcp_clipboard_register)),
+        Step::Snapshot("mcp-agent-claude-code"),
     ]);
     let agent_switch_copy = at_1280_scenario("mcp-agent-switch-and-copy", switch_and_copy_steps);
 
@@ -186,7 +196,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
 }
 
 /// ui-usage §7 ⑧：登记内容过期的用户级状态行「待更新」+ 说明行写登记事实。
-fn stale_scenario(codex_ix: usize) -> Scenario {
+fn stale_scenario(codex_picker_ix: usize) -> Scenario {
     let mut steps = vec![
         Step::Resize { size: MCP_VIEWPORT },
         Step::ExpectState(expect_viewport(MCP_VIEWPORT)),
@@ -204,7 +214,7 @@ fn stale_scenario(codex_ix: usize) -> Scenario {
         },
     ];
     steps.extend(super::support::click_sidebar(PageId::Mcp));
-    steps.extend(select_agent("mcp-agent-picker", codex_ix));
+    steps.extend(select_agent("mcp-agent-picker", codex_picker_ix));
     steps.extend([
         settle_when("Codex 用户级状态行显示待更新与说明行", |_, window, _| {
             window
@@ -216,6 +226,12 @@ fn stale_scenario(codex_ix: usize) -> Scenario {
         }),
         Step::ExpectState(Box::new(move |studio, window, cx| {
             expect_mcp_selected(studio, cx, "Codex");
+            assert!(
+                window
+                    .try_find(ElementId::from("mcp-copy-snippet"))
+                    .is_some_and(|el| el.visible()),
+                "Codex 正本卡应展示文件配置片段复制按钮"
+            );
             let row = window.find(ElementId::from(USER_STATUS)).bounds();
             let tag = window.find(ElementId::from("tag-用户级 · 待更新")).bounds();
             assert!(
@@ -231,7 +247,7 @@ fn stale_scenario(codex_ix: usize) -> Scenario {
             let forge_home = catalog::forge_home();
             let exe = catalog::forge_cli_location(&forge_home).map(|location| location.path);
             let view = catalog::mcp_view(
-                codex_ix,
+                agent_card_ix("Codex"),
                 forge_agents::Scope::User,
                 &user_root(),
                 &user_root(),

@@ -40,11 +40,10 @@ fn at_1280_scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
 
 fn expect_default_cards(studio: &Studio, window: &Window, cx: &App) {
     assert_eq!(studio.current_page(), PageId::Hooks);
-    let first_agent = catalog::agent_display_names()[0];
     assert_eq!(
         hooks_state(studio, cx).selected_agent,
-        Some(first_agent),
-        "进入 Hooks 页应默认选中第一个 Agent"
+        Some(catalog::agent_picker_options()[0].display_name.as_str()),
+        "进入 Hooks 页应默认选中 Agent 选择器首项"
     );
     assert!(
         window
@@ -63,6 +62,12 @@ fn expect_default_cards(studio: &Studio, window: &Window, cx: &App) {
             window.try_find(preview_id).is_none(),
             "默认折叠态 hooks-preview-{key} 不应展开"
         );
+    }
+    expect_antigravity_unsupported(studio, window, cx);
+}
+
+fn expect_claude_code_supported(_studio: &Studio, window: &Window, _cx: &App) {
+    for key in HOOK_KEYS {
         let unsupported_id =
             ElementId::from(SharedString::from(format!("hooks-card-unsupported-{key}")));
         assert!(
@@ -91,10 +96,14 @@ fn expect_antigravity_unsupported(_studio: &Studio, window: &Window, _cx: &App) 
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    let antigravity_ix = catalog::agent_display_names()
-        .iter()
-        .position(|name| *name == "Antigravity")
-        .expect("Agent 列表应含 Antigravity");
+    let picker_ix = |name: &str| {
+        catalog::agent_picker_options()
+            .iter()
+            .position(|opt| opt.display_name == name)
+            .unwrap_or_else(|| panic!("Agent 选择器应含 {name}"))
+    };
+    let antigravity_ix = picker_ix("Antigravity");
+    let claude_code_ix = picker_ix("Claude Code");
 
     let default_cards = at_1280_scenario(
         "hooks-cards-default",
@@ -160,9 +169,21 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         ],
     );
 
-    let mut switch_steps = select_agent("hooks-agent-picker", antigravity_ix);
+    let mut switch_steps = select_agent("hooks-agent-picker", claude_code_ix);
     switch_steps.extend([
-        settle_when("Agent 切换至 Antigravity 收敛", |studio, _, cx| {
+        settle_when("Agent 切换至 Claude Code 收敛", |studio, _, cx| {
+            hooks_state(studio, cx).selected_agent == Some("Claude Code")
+        }),
+        Step::ExpectState(Box::new(expect_claude_code_supported)),
+        Step::Snapshot("hooks-agent-claude-code"),
+    ]);
+    switch_steps.push(click("目标 Agent 下拉", id("hooks-agent-picker")));
+    for _ in 0..claude_code_ix - antigravity_ix {
+        switch_steps.push(Step::Keystrokes { text: "up" });
+    }
+    switch_steps.extend([
+        Step::Keystrokes { text: "enter" },
+        settle_when("Agent 切回 Antigravity 收敛", |studio, _, cx| {
             hooks_state(studio, cx).selected_agent == Some("Antigravity")
         }),
         Step::ExpectState(Box::new(expect_antigravity_unsupported)),
