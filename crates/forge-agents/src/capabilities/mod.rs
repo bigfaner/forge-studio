@@ -243,8 +243,19 @@ fn expert_entries(
 }
 
 fn frontmatter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let rest = text.strip_prefix("---\n")?;
-    let frontmatter = rest.split_once("\n---\n").map(|(fm, _)| fm)?;
+    let rest = text
+        .strip_prefix("---\r\n")
+        .or_else(|| text.strip_prefix("---\n"))?;
+    let earliest = ["\r\n---\r\n", "\n---\n", "\r\n---\n", "\n---\r\n"]
+        .into_iter()
+        .filter_map(|delim| rest.find(delim))
+        .min();
+    let frontmatter = match earliest {
+        Some(pos) => &rest[..pos],
+        None => rest
+            .strip_suffix("\r\n---")
+            .or_else(|| rest.strip_suffix("\n---"))?,
+    };
     frontmatter.lines().find_map(|line| {
         line.split_once(':')
             .filter(|(k, _)| k.trim() == key)
@@ -1880,6 +1891,13 @@ mod tests {
         assert_eq!(frontmatter_field(text, "name"), Some("my-skill"));
         assert_eq!(frontmatter_field(text, "description"), Some("描述"));
         assert_eq!(frontmatter_field(text, "missing"), None);
+    }
+
+    #[test]
+    fn frontmatter_field_reads_crlf_frontmatter() {
+        let text = "---\r\nname: my-skill\r\ndescription: CRLF 描述\r\n---\r\n正文\r\n";
+        assert_eq!(frontmatter_field(text, "name"), Some("my-skill"));
+        assert_eq!(frontmatter_field(text, "description"), Some("CRLF 描述"));
     }
 
     #[test]

@@ -197,10 +197,8 @@ pub(crate) struct ExpertFrontmatter<'a> {
 pub(crate) fn parse_expert_frontmatter(
     source: &str,
 ) -> Result<(ExpertFrontmatter<'_>, &str), RenderError> {
-    let rest = source
-        .strip_prefix("---\n")
-        .ok_or(RenderError::MalformedFrontmatter)?;
-    let (frontmatter, body) = split_at_closing_delimiter(rest)?;
+    let (frontmatter, body) =
+        split_frontmatter_raw(source).ok_or(RenderError::MalformedFrontmatter)?;
     let mut fields = ExpertFrontmatter {
         name: "",
         description: "",
@@ -233,14 +231,20 @@ pub(crate) fn parse_expert_frontmatter(
     Ok((fields, body))
 }
 
-fn split_at_closing_delimiter(rest: &str) -> Result<(&str, &str), RenderError> {
-    if let Some((frontmatter, body)) = rest.split_once("\n---\n") {
-        return Ok((frontmatter, body));
+fn split_frontmatter_raw(source: &str) -> Option<(&str, &str)> {
+    let rest = source
+        .strip_prefix("---\r\n")
+        .or_else(|| source.strip_prefix("---\n"))?;
+    let earliest = ["\r\n---\r\n", "\n---\n", "\r\n---\n", "\n---\r\n"]
+        .into_iter()
+        .filter_map(|delim| rest.find(delim).map(|pos| (pos, delim.len())))
+        .min_by_key(|(pos, _)| *pos);
+    if let Some((pos, len)) = earliest {
+        return Some((&rest[..pos], &rest[pos + len..]));
     }
-    match rest.strip_suffix("\n---") {
-        Some(frontmatter) => Ok((frontmatter, "")),
-        None => Err(RenderError::MalformedFrontmatter),
-    }
+    rest.strip_suffix("\r\n---")
+        .or_else(|| rest.strip_suffix("\n---"))
+        .map(|frontmatter| (frontmatter, ""))
 }
 
 fn render_frontmatter_fields(
@@ -322,21 +326,7 @@ pub fn render_expert(definition: &AgentDefinition, canonical: &str) -> Result<St
 }
 
 pub(crate) fn has_disable_model_invocation(canonical: &str) -> bool {
-    let rest = canonical
-        .strip_prefix("---\n")
-        .or_else(|| canonical.strip_prefix("---\r\n"));
-    let Some(rest) = rest else {
-        return false;
-    };
-    let frontmatter = if let Some((fm, _)) = rest.split_once("\n---\n") {
-        fm
-    } else if let Some((fm, _)) = rest.split_once("\r\n---\r\n") {
-        fm
-    } else if let Some(fm) = rest.strip_suffix("\n---") {
-        fm
-    } else if let Some(fm) = rest.strip_suffix("\r\n---") {
-        fm
-    } else {
+    let Some((frontmatter, _)) = split_frontmatter_raw(canonical) else {
         return false;
     };
     frontmatter.lines().any(|line| {
@@ -433,10 +423,8 @@ fn normalize_markdown_expert(
     raw: &str,
 ) -> Result<String, RenderError> {
     let normalized = raw.replace("\r\n", "\n");
-    let rest = normalized
-        .strip_prefix("---\n")
-        .ok_or(RenderError::MalformedFrontmatter)?;
-    let (frontmatter, body) = split_at_closing_delimiter(rest)?;
+    let (frontmatter, body) =
+        split_frontmatter_raw(&normalized).ok_or(RenderError::MalformedFrontmatter)?;
     let mut description = String::new();
     let mut tools = Vec::new();
     let mut current_key: Option<&str> = None;
@@ -1200,5 +1188,20 @@ developer_instructions = "开发正文。\n"
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_expert_accepts_crlf_frontmatter() {
+        let crlf_canonical = "---\r\nname: win-expert\r\ndescription: Windows CRLF 正本\r\ntools: read, grep\r\n---\r\n正文第一行。\r\n";
+        let codex = render_expert(Agent::Codex.definition(), crlf_canonical)
+            .expect("Codex 渲染应支持 CRLF frontmatter");
+        let doc: toml_edit::DocumentMut = codex.parse().expect("合法 TOML");
+        assert_eq!(doc["name"].as_str(), Some("win-expert"));
+        assert_eq!(doc["description"].as_str(), Some("Windows CRLF 正本"));
+
+        let claude = render_expert(Agent::ClaudeCode.definition(), crlf_canonical)
+            .expect("Claude 渲染应支持 CRLF frontmatter");
+        assert!(claude.contains("name: win-expert\n"));
+        assert!(claude.contains("正文第一行。"));
     }
 }
