@@ -1050,12 +1050,14 @@ impl RoadmapXrayPage {
                     .items_center()
                     .gap(px(12.))
                     // 中间层收口 Select 的 w_full：内容定宽，不再占满整行。
-                    .child(div().flex_shrink_0().child(
-                        Select::new(&self.roadmap_select)
-                            .id("xr-roadmap-select")
-                            .small()
-                            .menu_width(px(320.)),
-                    ))
+                    .child(
+                        div().flex_shrink_0().child(
+                            Select::new(&self.roadmap_select)
+                                .id("xr-roadmap-select")
+                                .small()
+                                .menu_width(px(320.)),
+                        ),
+                    )
                     .child(div().flex_1())
                     .children(counts.map(|counts| {
                         div()
@@ -1841,11 +1843,9 @@ impl RoadmapXrayPage {
                         // 画布下方「修订记录」卡（ui-usage §1，与里程碑页共用 shell-common 卡）。
                         .child(history_card(
                             app,
-                            &self
-                                .state
-                                .graph
-                                .as_ref()
-                                .map_or_else(Vec::new, |graph| history_entries(&graph.data.history)),
+                            &self.state.graph.as_ref().map_or_else(Vec::new, |graph| {
+                                history_entries(&graph.data.history)
+                            }),
                         ))
                 },
             ))

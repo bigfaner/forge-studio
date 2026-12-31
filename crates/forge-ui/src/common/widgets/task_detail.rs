@@ -796,12 +796,12 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                 .map(|(ix, (label, value))| {
                     DescriptionItem::new(DescriptionText::AnyElement(
                         div()
-                    .id(SharedString::from(format!("task-dlg-key-{ix}")))
-                    .test_support()
-                    // 原型 `.meta-k` white-space:nowrap：键列 68px 不折行。
-                    .whitespace_nowrap()
-                    .child(label)
-                    .into_any_element(),
+                            .id(SharedString::from(format!("task-dlg-key-{ix}")))
+                            .test_support()
+                            // 原型 `.meta-k` white-space:nowrap：键列 68px 不折行。
+                            .whitespace_nowrap()
+                            .child(label)
+                            .into_any_element(),
                     ))
                     .value(DescriptionText::AnyElement(meta_value(
                         ElementId::from(SharedString::from(format!("task-dlg-value-{ix}"))),

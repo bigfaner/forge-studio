@@ -2409,8 +2409,7 @@ fn node_card(
                             // 正文两行省略，悬停 tooltip 全文（ui-shape §0.2）。
                             .line_clamp(2)
                             .tooltip(move |window, cx| {
-                                Tooltip::new(tooltip_text.clone())
-                                    .build(window, cx)
+                                Tooltip::new(tooltip_text.clone()).build(window, cx)
                             })
                             .child(SharedString::from(text))
                     })
