@@ -328,15 +328,49 @@ fn selection_of(kind: IntegrationKind) -> Option<SelectionKind> {
     }
 }
 
-fn nav_event_of(row: &IntegrationRow) -> Option<NavEvent> {
-    if row.can_open_canonical() {
-        let selection = selection_of(row.kind)?;
-        return Some(NavEvent {
-            target: NavTarget::Selection(selection),
-            selection: Some(row.name.clone()),
-        });
+fn builtin_file_path(row: &IntegrationRow) -> Option<&Path> {
+    row.cell(PlacementScope::Builtin)
+        .and_then(|cell| cell.path.as_deref())
+}
+
+fn readonly_skill_event(
+    row: &IntegrationRow,
+    app: Option<Agent>,
+) -> Option<(NavEvent, &'static str)> {
+    let path = (row.origin == IntegrationOrigin::AppBuiltin && row.kind == IntegrationKind::Skill)
+        .then_some(row)
+        .and_then(builtin_file_path)?;
+    Some((
+        NavEvent {
+            target: NavTarget::BuiltinSkill(crate::pages::BuiltinSkillSeed {
+                app: app?,
+                source_detail: row.source_detail.clone(),
+                entry_name: row.name.clone(),
+                path: path.to_path_buf(),
+            }),
+            selection: None,
+        },
+        "查看 ↗",
+    ))
+}
+
+fn nav_event_of(row: &IntegrationRow, app: Option<Agent>) -> Option<(NavEvent, &'static str)> {
+    if row.origin == IntegrationOrigin::AppBuiltin {
+        return readonly_skill_event(row, app);
     }
-    None
+    if row.can_open_canonical() {
+        selection_of(row.kind).map(|selection| {
+            (
+                NavEvent {
+                    target: NavTarget::Selection(selection),
+                    selection: Some(row.name.clone()),
+                },
+                "正本 ↗",
+            )
+        })
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -344,6 +378,31 @@ struct RowKey {
     kind: IntegrationKind,
     origin: IntegrationOrigin,
     name: String,
+}
+
+fn conflict_target(cell: &ScopeCell) -> Option<RowKey> {
+    match &cell.state {
+        CellState::NameConflict { source } => Some(RowKey {
+            kind: source.target.kind,
+            origin: source.target.origin,
+            name: source.target.name.clone(),
+        }),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RowHighlight {
+    Name(String),
+    Row(RowKey),
+}
+
+fn highlighted_row(row: &IntegrationRow, highlight: Option<&RowHighlight>) -> bool {
+    match highlight {
+        Some(RowHighlight::Name(name)) => row.name == *name,
+        Some(RowHighlight::Row(key)) => row_key(row) == *key,
+        None => false,
+    }
 }
 
 fn row_key(row: &IntegrationRow) -> RowKey {
@@ -1000,11 +1059,12 @@ fn agent_root_hint(definition: &AgentDefinition) -> String {
 
 struct IntegrationDelegate {
     rows: Vec<IntegrationRow>,
+    app: Option<Agent>,
     builtin_panel: Option<BuiltinPanel>,
     selected_keys: BTreeSet<RowKey>,
     batch_errors: BTreeMap<RowKey, String>,
     user_root_hint: String,
-    highlighted_entry: Option<String>,
+    highlighted_entry: Option<RowHighlight>,
     project_name: Option<String>,
     entry_width: Pixels,
     storage_width: Pixels,
@@ -1224,6 +1284,7 @@ struct PlacementLine<'a> {
     root_hint: &'a str,
     path_width: Pixels,
     plugin_version: Option<String>,
+    row_ix: usize,
     page: &'a WeakEntity<IntegrationPage>,
 }
 
@@ -1294,7 +1355,14 @@ impl PlacementLine<'_> {
                     .child(self.root_hint.to_owned()),
             );
         }
-        line = line.child(state_pill(&cell.state, &state_word, muted, cx));
+        line = line.child(Self::state_element(
+            self.row_ix,
+            cell,
+            &state_word,
+            self.page.clone(),
+            muted,
+            cx,
+        ));
         if let Some((op, action_label, write_scope)) = action {
             let page = self.page.clone();
             let row_owned = row.clone();
@@ -1320,6 +1388,34 @@ impl PlacementLine<'_> {
             ));
         }
         line.into_any_element()
+    }
+
+    fn state_element(
+        row_ix: usize,
+        cell: &ScopeCell,
+        state_word: &str,
+        page: WeakEntity<IntegrationPage>,
+        muted: gpui_kit::Hsla,
+        cx: &App,
+    ) -> AnyElement {
+        let Some(target) = conflict_target(cell) else {
+            return state_pill(&cell.state, state_word, muted, cx);
+        };
+        div()
+            .id(SharedString::from(format!(
+                "integration-row-{row_ix}-conflict"
+            )))
+            .test_support()
+            .test_text(state_word.to_owned())
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                let target = target.clone();
+                let _ = page.update(cx, |page, cx| {
+                    page.highlight_conflict(target, window, cx);
+                });
+            })
+            .child(state_pill(&cell.state, state_word, muted, cx))
+            .into_any_element()
     }
 
     fn path_pair(cell: &ScopeCell) -> Option<(String, PathBuf)> {
@@ -1430,6 +1526,7 @@ fn popover_kv_line(label: &str, value: String, mono: &SharedString, cx: &App) ->
 }
 
 fn render_detail_popover_body(
+    row_ix: usize,
     row: &IntegrationRow,
     mono: &SharedString,
     cx: &App,
@@ -1491,7 +1588,11 @@ fn render_detail_popover_body(
             items
         }
         catalog::IntegrationRowDetail::Description => {
-            let body_text = row.summary.trim();
+            let body_text = if row.origin == IntegrationOrigin::AppBuiltin {
+                row.description.trim()
+            } else {
+                row.summary.trim()
+            };
             let desc = if body_text.is_empty() {
                 "暂无描述".to_owned()
             } else {
@@ -1499,6 +1600,9 @@ fn render_detail_popover_body(
             };
             vec![
                 div()
+                    .id(SharedString::from(format!("detail-pop-{row_ix}-body")))
+                    .test_support()
+                    .test_text(desc.clone())
                     .w_full()
                     .min_w_0()
                     .whitespace_normal()
@@ -1553,7 +1657,7 @@ fn render_detail_popover(row_ix: usize, row: &IntegrationRow, cx: &App) -> AnyEl
                     origin_pill_label(row.origin),
                 )),
         )
-        .children(render_detail_popover_body(row, &mono, cx))
+        .children(render_detail_popover_body(row_ix, row, &mono, cx))
         .into_any_element()
 }
 
@@ -1765,13 +1869,13 @@ impl IntegrationDelegate {
                 "integration-row-{row_ix}-action"
             )))
             .test_support()
-            .when_some(nav_event_of(row), |cell, event| {
+            .when_some(nav_event_of(row, self.app), |cell, (event, label)| {
                 let page = self.page.clone();
                 cell.child(
                     Button::new(SharedString::from(format!("goto-{row_ix}")))
                         .outline()
                         .small()
-                        .label("正本 ↗")
+                        .label(label)
                         .on_click(move |_, _, cx| {
                             let _ = page.update(cx, |_, cx: &mut Context<IntegrationPage>| {
                                 cx.emit(event.clone());
@@ -1826,6 +1930,7 @@ impl IntegrationDelegate {
                     root_hint,
                     path_width,
                     plugin_version: plugin_version.clone(),
+                    row_ix,
                     page: &self.page,
                 }
                 .render(placement.scope, row, &placement.cell, cx)
@@ -1859,8 +1964,8 @@ impl TableDelegate for IntegrationDelegate {
         let highlighted = self
             .rows
             .get(row_ix)
-            .zip(self.highlighted_entry.as_deref())
-            .is_some_and(|(row, name)| row.name == name);
+            .zip(self.highlighted_entry.as_ref())
+            .is_some_and(|(row, highlight)| highlighted_row(row, Some(highlight)));
         let row = div().id(("row", row_ix));
         if highlighted {
             row.bg(cx.theme().list_active)
@@ -2053,7 +2158,7 @@ pub struct IntegrationPage {
     relocate_exe: bool,
     scan_generation: u64,
     status_filter: StatusFilter,
-    highlighted_entry: Option<String>,
+    highlighted_entry: Option<RowHighlight>,
     search_input: Entity<InputState>,
     search_query: String,
     selected_keys: BTreeSet<RowKey>,
@@ -2151,7 +2256,9 @@ fn build_page(
         state = state.apply(IntegrationEvent::SelectAgent(Some(agent.clone())));
     }
     let highlight = match seed.nav.as_ref() {
-        Some(NavTarget::AgentIntegration { highlight }) => highlight.clone(),
+        Some(NavTarget::AgentIntegration { highlight }) => {
+            highlight.clone().map(RowHighlight::Name)
+        }
         _ => None,
     };
     let (entry_width, storage_width) = table_column_widths(window.viewport_size().width);
@@ -2182,6 +2289,12 @@ fn build_page(
         let page = cx.entity();
         let delegate = IntegrationDelegate {
             rows: Vec::new(),
+            app: seed.selected_agent.as_deref().and_then(|name| {
+                AGENTS
+                    .iter()
+                    .copied()
+                    .find(|agent| agent.definition().identity.display_name == name)
+            }),
             builtin_panel: None,
             selected_keys: BTreeSet::new(),
             batch_errors: BTreeMap::new(),
@@ -2362,9 +2475,11 @@ impl IntegrationPage {
         );
         let project_name = self.project_name.clone();
         let highlighted = self.highlighted_entry.clone();
-        let highlight_ix = highlighted
-            .as_deref()
-            .and_then(|name| filtered.iter().position(|row| row.name == name));
+        let highlight_ix = highlighted.as_ref().and_then(|highlight| {
+            filtered
+                .iter()
+                .position(|row| highlighted_row(row, Some(highlight)))
+        });
         let builtin_panel = self.builtin_panel.clone();
         let user_root_hint = self
             .selected_agent_ix()
@@ -2381,6 +2496,7 @@ impl IntegrationPage {
             d.selected_keys = selected_keys;
             d.batch_errors = errors;
             d.user_root_hint = user_root_hint;
+            d.app = self.selected_agent().copied();
             d.highlighted_entry = highlighted;
             d.project_name = project_name;
             let highlight_row_ix = highlight_ix.map(|data_ix| d.table_index_for_data(data_ix));
@@ -2390,6 +2506,29 @@ impl IntegrationPage {
                 table.scroll_to_row(row_ix, cx);
             }
         });
+    }
+
+    fn highlight_conflict(&mut self, target: RowKey, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.all_rows.iter().any(|row| row_key(row) == target) {
+            return;
+        }
+        self.status_filter = StatusFilter::All;
+        self.search_query.clear();
+        self.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.highlighted_entry = Some(RowHighlight::Row(target));
+        self.apply_filters(cx);
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn highlighted_entry_name(&self) -> Option<&str> {
+        match self.highlighted_entry.as_ref() {
+            Some(RowHighlight::Name(name)) => Some(name),
+            Some(RowHighlight::Row(key)) => Some(key.name.as_str()),
+            None => None,
+        }
     }
 
     fn select_filter(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -4058,6 +4197,39 @@ mod tests {
         }
     }
     #[test]
+    fn file_backed_builtin_skill_emits_readonly_navigation() {
+        let mut row = app_builtin_row(IntegrationKind::Skill, CellState::AppBuiltin);
+        row.source_detail = "系统".to_owned();
+        row.description = "Full description".to_owned();
+        row.placements[0].cell.path = Some(PathBuf::from("SKILL.md"));
+        let Some((NavEvent { target, selection }, label)) = nav_event_of(&row, Some(Agent::Codex))
+        else {
+            panic!("file-backed builtin skill should offer a shortcut");
+        };
+        let NavTarget::BuiltinSkill(seed) = target else {
+            panic!("readonly target type mismatch: {target:?}");
+        };
+        assert_eq!(seed.app, Agent::Codex);
+        assert_eq!(seed.source_detail, "系统");
+        assert_eq!(seed.entry_name, "builtin-demo");
+        assert_eq!(seed.path, PathBuf::from("SKILL.md"));
+        assert_eq!(seed.readonly_title(), "只读 · Codex内置");
+        assert_eq!(selection, None);
+        assert_eq!(label, "查看 ↗");
+    }
+
+    #[test]
+    fn builtin_shortcuts_exclude_fileless_and_non_skill_rows() {
+        let mut skill = app_builtin_row(IntegrationKind::Skill, CellState::AppBuiltin);
+        skill.source_detail = "编译内置".to_owned();
+        assert!(nav_event_of(&skill, Some(Agent::Codex)).is_none());
+        let mut subagent = app_builtin_row(IntegrationKind::Subagent, CellState::AppBuiltin);
+        subagent.source_detail = "插件 · demo".to_owned();
+        subagent.placements[0].cell.path = Some(PathBuf::from("agent.md"));
+        assert!(nav_event_of(&subagent, Some(Agent::Codex)).is_none());
+    }
+
+    #[test]
     fn table_column_widths_scale_and_clamp() {
         let (entry_w, storage_w) = table_column_widths(px(1084.));
         assert!(entry_w >= px(ENTRY_MIN_WIDTH));
@@ -4531,23 +4703,29 @@ mod tests {
             hook_entry: None,
         };
         assert_eq!(
-            nav_event_of(&skill),
-            Some(NavEvent {
-                target: NavTarget::Selection(SelectionKind::Skill),
-                selection: Some("to-spec".into()),
-            })
+            nav_event_of(&skill, None),
+            Some((
+                NavEvent {
+                    target: NavTarget::Selection(SelectionKind::Skill),
+                    selection: Some("to-spec".into()),
+                },
+                "正本 ↗",
+            ))
         );
         assert_eq!(
-            nav_event_of(&expert),
-            Some(NavEvent {
-                target: NavTarget::Selection(SelectionKind::Expert),
-                selection: Some("grilling".into()),
-            })
+            nav_event_of(&expert, None),
+            Some((
+                NavEvent {
+                    target: NavTarget::Selection(SelectionKind::Expert),
+                    selection: Some("grilling".into()),
+                },
+                "正本 ↗",
+            ))
         );
-        assert_eq!(nav_event_of(&hook), None);
-        assert_eq!(nav_event_of(&mcp), None);
-        assert_eq!(nav_event_of(&ext_hook), None);
-        assert_eq!(nav_event_of(&ext_mcp), None);
+        assert_eq!(nav_event_of(&hook, None), None);
+        assert_eq!(nav_event_of(&mcp, None), None);
+        assert_eq!(nav_event_of(&ext_hook, None), None);
+        assert_eq!(nav_event_of(&ext_mcp, None), None);
     }
 
     #[test]
@@ -5808,9 +5986,12 @@ description: First sentence. Second sentence.\n---\n",
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             let page = page_entity.read(cx);
-            assert_eq!(page.highlighted_entry.as_deref(), Some("forge"));
+            assert_eq!(page.highlighted_entry_name(), Some("forge"));
             let table = page.table.read(cx);
-            assert_eq!(table.delegate().highlighted_entry.as_deref(), Some("forge"));
+            assert_eq!(
+                table.delegate().highlighted_entry,
+                Some(RowHighlight::Name("forge".to_owned()))
+            );
             let expected_ix = table
                 .delegate()
                 .rows

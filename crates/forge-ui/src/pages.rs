@@ -4,6 +4,8 @@ use std::sync::LazyLock;
 
 use gpui_kit::{AnyElement, AnyView, App, Context, EventEmitter, Subscription, WeakEntity, Window};
 
+use forge_agents::Agent;
+
 use crate::project_list::ProjectRow;
 
 pub mod project;
@@ -92,6 +94,22 @@ pub enum NavTarget {
     AgentIntegration { highlight: Option<String> },
     AgentHooks { expand: Option<String> },
     AgentMcp,
+    BuiltinSkill(BuiltinSkillSeed),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltinSkillSeed {
+    pub app: Agent,
+    pub source_detail: String,
+    pub entry_name: String,
+    pub path: PathBuf,
+}
+
+impl BuiltinSkillSeed {
+    #[must_use]
+    pub fn readonly_title(&self) -> String {
+        format!("只读 · {}内置", self.app.definition().identity.display_name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +119,14 @@ pub struct NavEvent {
 }
 
 /// 左树行键 → 跨页导航目标（透视页与里程碑页同形单源）。
+#[must_use]
+pub fn readonly_skill(nav: Option<&NavTarget>) -> Option<BuiltinSkillSeed> {
+    match nav {
+        Some(NavTarget::BuiltinSkill(seed)) => Some(seed.clone()),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub fn nav_target(key: &TreeRowKey) -> NavTarget {
     match key {
@@ -141,6 +167,7 @@ pub struct PageSeed {
     pub nav: Option<NavTarget>,
     pub selection: Option<String>,
     pub selected_agent: Option<String>,
+    pub readonly_skill: Option<BuiltinSkillSeed>,
     /// 壳层持有的左树实体（页面挂载只接线渲染，不自建）。
     pub rail: Option<WeakEntity<TreeRailState>>,
 }
@@ -237,6 +264,7 @@ pub fn page_of_nav(target: &NavTarget) -> PageId {
         },
         NavTarget::AgentIntegration { .. } => PageId::Integration,
         NavTarget::AgentHooks { .. } => PageId::Hooks,
+        NavTarget::BuiltinSkill(_) => PageId::Skills,
         NavTarget::AgentMcp => PageId::Mcp,
     }
 }

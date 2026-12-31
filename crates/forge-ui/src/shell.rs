@@ -1764,6 +1764,7 @@ impl Studio {
     /// 壳状态 → 页面种子：口径、项目根与清单快照随导航一并下发。
     fn current_seed(&self, nav: Option<NavTarget>, selection: Option<String>) -> PageSeed {
         let row = self.current_project_row();
+        let readonly_skill = crate::pages::readonly_skill(nav.as_ref());
         PageSeed {
             project_key: self.project_key.clone(),
             project_name: row.map(|row| row.title.clone()),
@@ -1772,6 +1773,7 @@ impl Studio {
                 .filter(|root| !root.as_os_str().is_empty()),
             projects: self.projects.clone(),
             nav,
+            readonly_skill,
             selection,
             selected_agent: self.selected_agent.clone(),
             rail: None,
@@ -2600,7 +2602,8 @@ fn nav_level(target: &NavTarget) -> Option<u8> {
         | NavTarget::Settings
         | NavTarget::AgentIntegration { .. }
         | NavTarget::AgentHooks { .. }
-        | NavTarget::AgentMcp => None,
+        | NavTarget::AgentMcp
+        | NavTarget::BuiltinSkill(_) => None,
     }
 }
 
@@ -2701,7 +2704,8 @@ pub fn crumb_nodes(
             | NavTarget::Settings
             | NavTarget::AgentIntegration { .. }
             | NavTarget::AgentHooks { .. }
-            | NavTarget::AgentMcp => {}
+            | NavTarget::AgentMcp
+            | NavTarget::BuiltinSkill(_) => {}
             NavTarget::Roadmap { slug } => nodes.push(CrumbNode::Roadmap { slug: slug.clone() }),
             NavTarget::Milestone { id, .. } => {
                 let label = milestone_label(id).unwrap_or_else(|| id.clone());

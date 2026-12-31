@@ -1,21 +1,26 @@
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 
+use chrono::Utc;
 use gpui_kit::base::test_support;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{App, ElementId, Window, point, px};
+use gpui_kit::{App, ElementId, SharedString, Window, point, px};
 
 use forge_ui::Studio;
 use forge_ui::catalog;
+use forge_ui::integration_page::IntegrationPage;
 use forge_ui::pages::PageId;
 
 use super::support::{click, pick_agent, scenario, scenarios_on};
-use crate::harness::{Anchor, Scenario, Step, settle_when};
+use crate::harness::{Anchor, Scenario, Step, click as click_at, settle_when};
 
 const FILTER_BAR: &str = "integration-filter";
 
-const CODEX_BUILTIN_ROWS: [&str; 6] = [
+const CODEX_BUILTIN_ROWS: [&str; 7] = [
     "disabled-skill",
+    "grilling",
     "plugin-skill",
     "system-skill",
     "default",
@@ -52,7 +57,12 @@ fn seed_codex_builtin_fixtures() {
         .join("cache")
         .join("market");
     fs::create_dir_all(cache.join("fixture").join("not-semver")).expect("非 SemVer 版本目录");
-    write_codex_plugin(&cache.join("fixture"), "1.2.3", "plugin-skill", "Plugin first sentence.");
+    write_codex_plugin(
+        &cache.join("fixture"),
+        "1.2.3",
+        "plugin-skill",
+        "Plugin first sentence.",
+    );
     write_codex_plugin(
         &cache.join("disabled-plugin"),
         "0.9.0",
@@ -72,6 +82,30 @@ fn seed_codex_builtin_fixtures() {
         "[plugins.\"disabled-plugin@market\"]\nenabled = false\n",
     )
     .expect("插件停用配置");
+}
+
+fn seed_codex_conflict_fixtures() {
+    seed_codex_builtin_fixtures();
+    let root = catalog::user_root();
+    let home = catalog::forge_home();
+    let env = forge_agents::install::AssetEnv {
+        scope: forge_agents::Scope::User,
+        home_root: &root,
+        project_root: &home.join("project"),
+        now_utc: Utc::now(),
+    };
+    forge_agents::install::install_skill(
+        forge_agents::Agent::Codex,
+        &env,
+        &forge_agents::install::SkillRef::Builtin { name: "grilling" },
+        &mut |_, _| {},
+    )
+    .expect("安装托管同名技能");
+    write_skill(
+        &root,
+        &[".codex", "skills", ".system", "grilling"],
+        "Conflict first sentence. This complete description stays in the popover.",
+    );
 }
 
 fn write_codex_plugin(plugin_dir: &Path, version: &str, skill: &str, description: &str) {
@@ -103,7 +137,11 @@ fn seed_agy_builtin_fixtures() {
     )
     .expect("扁平子代理");
     let disabled = plugins.join("fixture-disabled");
-    write_skill(&disabled, &["skills", "disabled-skill"], "Disabled first sentence.");
+    write_skill(
+        &disabled,
+        &["skills", "disabled-skill"],
+        "Disabled first sentence.",
+    );
     fs::write(
         disabled.join("plugin.json"),
         r#"{"skills":"skills","disabled":true}"#,
@@ -124,10 +162,7 @@ fn write_skill(root: &Path, relative: &[&str], description: &str) {
 }
 
 fn is_filter_tab(element: &test_support::ElementSnapshot, index: usize) -> bool {
-    element
-        .path()
-        .iter()
-        .any(|id| id.to_string() == FILTER_BAR)
+    element.path().iter().any(|id| id.to_string() == FILTER_BAR)
         && element
             .path()
             .iter()
@@ -186,13 +221,7 @@ fn rendered_entry_names(window: &Window) -> Vec<String> {
             if !name.starts_with("integration-row-") || !name.ends_with("-entry") {
                 return None;
             }
-            Some(
-                text.text()
-                    .split('|')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned(),
-            )
+            Some(text.text().split('|').next().unwrap_or_default().to_owned())
         })
         .collect()
 }
@@ -223,14 +252,56 @@ fn has_user_cell_text(window: &Window) -> bool {
     })
 }
 
-fn expect_builtin_rows_only(names: &'static [&'static str]) -> Step {
-    settle_when("内置筛片下渲染行全部来自内置来源", move |_, window, _| {
-        let rendered = rendered_entry_names(window);
-        !rendered.is_empty()
-            && rendered
-                .iter()
-                .all(|name| names.contains(&name.as_str()))
+fn rendered_row_ix(window: &Window, row_name: &str) -> Option<usize> {
+    texts(window).into_iter().find_map(|text| {
+        let Some(ElementId::Name(name)) = text.path().last() else {
+            return None;
+        };
+        let name = name.as_ref();
+        let row = name.strip_prefix("integration-row-")?;
+        let row = row.strip_suffix("-entry")?;
+        (text.text().split('|').next()? == row_name).then(|| row.parse::<usize>().ok())?
     })
+}
+
+fn highlighted_entry_name(studio: &Studio, cx: &App) -> Option<String> {
+    let view = studio
+        .page_view(PageId::Integration)
+        .expect("集成页视图缺失");
+    let page = view
+        .downcast::<IntegrationPage>()
+        .expect("集成页视图类型不符");
+    page.read(cx)
+        .highlighted_entry_name()
+        .map(ToOwned::to_owned)
+}
+
+fn click_rendered_row(
+    describe: &'static str,
+    row_name: &'static str,
+    suffix: &'static str,
+    recorded: Rc<Cell<Option<usize>>>,
+) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let ix = rendered_row_ix(window, row_name)
+                .unwrap_or_else(|| panic!("内置行 {row_name} 应已在表内渲染"));
+            recorded.set(Some(ix));
+            let key = SharedString::from(format!("integration-row-{ix}{suffix}"));
+            click_at(window, &Anchor::By(ElementId::Name(key)), cx);
+        }),
+    }
+}
+
+fn expect_builtin_rows_only(names: &'static [&'static str]) -> Step {
+    settle_when(
+        "内置筛片下渲染行全部来自内置来源",
+        move |_, window, _| {
+            let rendered = rendered_entry_names(window);
+            !rendered.is_empty() && rendered.iter().all(|name| names.contains(&name.as_str()))
+        },
+    )
 }
 
 #[expect(
@@ -241,212 +312,301 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     scenarios_on(
         PageId::Integration,
         vec![
-        scenario(
-            "builtin-codex-rows",
-            vec![Step::Act {
-                describe: "预置 codex 内置探查夹具（系统技能、插件缓存、停用与损坏清单）",
-                action: Box::new(|_, _, _| seed_codex_builtin_fixtures()),
-            }]
-            .into_iter()
-            .chain(pick_agent("Codex"))
-            .chain([
-                Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                    assert_eq!(
-                        filter_tab_text(window, 3).as_deref(),
-                        Some("Codex内置"),
-                        "第四筛片标签随应用显示名"
-                    );
-                    assert!(
-                        filter_tab_present(window, 3),
-                        "有内置来源的应用应显示第四筛片"
-                    );
-                    assert!(
-                        filter_tab_selected(window, 0),
-                        "切 Agent 后筛片保持「全部」"
-                    );
-                })),
-                click(
-                    "切到第四筛片",
-                    Anchor::Segment {
-                        bar: FILTER_BAR,
-                        index: 3,
-                    },
-                ),
-                expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
-                Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                    assert_eq!(
-                        observed(window, "integration-builtin-group-header").as_deref(),
-                        Some("Codex内置 · 取证 0.180.0 · 2026-12-29"),
-                        "内置组头随所选应用变化"
-                    );
-                    let warning = observed(window, "integration-builtin-warning")
-                        .expect("损坏插件夹具应触发警告行");
-                    assert!(
-                        warning.contains("插件 · broken-plugin：清单损坏")
-                            && warning.contains("插件 · fixture：版本目录不是 SemVer"),
-                        "警告行按来源聚合清单损坏与版本目录失败：{warning}"
-                    );
-                    assert_eq!(
-                        rendered_entry_names(window),
-                        CODEX_BUILTIN_ROWS
-                            .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect::<Vec<_>>(),
-                        "选中第四筛片后只剩内置行且按类型与名称排序"
-                    );
-                    assert!(
-                        !has_user_cell_text(window),
-                        "内置筛片下不渲染用户级落点行"
-                    );
-                    let cells = builtin_cell_texts(window);
-                    assert!(
-                        cells
-                            .iter()
-                            .any(|cell| cell.starts_with("Codex内置|随应用")),
-                        "启用内置行带「随应用」胶囊：{cells:?}"
-                    );
-                    assert!(
-                        cells.iter().any(|cell| cell == "Codex内置|已禁用"),
-                        "停用插件内置行以「已禁用」替换「随应用」：{cells:?}"
-                    );
-                })),
-            ])
-            .chain(pick_agent("Claude Code"))
-            .chain([
-                Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                    assert!(
-                        !filter_tab_present(window, 3),
-                        "无内置来源的应用隐藏第四筛片"
-                    );
-                    assert!(
-                        filter_tab_selected(window, 0),
-                        "切到无内置来源的应用后筛片回到「全部」"
-                    );
-                    assert!(
-                        window
-                            .try_find(ElementId::from("integration-builtin-group-header"))
-                            .is_none(),
-                        "无内置来源的应用不渲染内置组头"
-                    );
-                    let rendered = rendered_entry_names(window);
-                    assert!(
-                        rendered.iter().any(|name| name == "grilling"),
-                        "筛片回「全部」后恢复渲染非内置行：{rendered:?}"
-                    );
-                })),
-                Step::Snapshot("builtin-codex-rows"),
-            ])
-            .collect(),
-        ),
-        scenario(
-            "builtin-agy-rows",
-            vec![Step::Act {
-                describe: "预置 agy 插件夹具（两种子代理形态与停用插件）",
-                action: Box::new(|_, _, _| seed_agy_builtin_fixtures()),
-            }]
-            .into_iter()
-            .chain(pick_agent("Codex"))
-            .chain([
-                Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                    assert_eq!(
-                        filter_tab_text(window, 3).as_deref(),
-                        Some("Codex内置"),
-                        "切 Agent 前第四筛片为 Codex"
-                    );
-                })),
-                click(
-                    "切到第四筛片",
-                    Anchor::Segment {
-                        bar: FILTER_BAR,
-                        index: 3,
-                    },
-                ),
-                expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
-                Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                    assert!(
-                        filter_tab_selected(window, 3),
-                        "点击后第四筛片应处于选中态"
-                    );
-                })),
-            ])
-            .chain(pick_agent("Antigravity"))
-            .chain([
-                Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                    assert_eq!(
-                        filter_tab_text(window, 3).as_deref(),
-                        Some("Antigravity内置"),
-                        "切 Agent 后第四筛片标签随应用变化"
-                    );
-                    assert_eq!(
-                        observed(window, "integration-builtin-group-header").as_deref(),
-                        Some("Antigravity内置 · 取证 agy 1.6.5 / App 44.9.1 · 2026-12-29"),
-                        "内置组头随所选应用变化"
-                    );
-                    let rendered = rendered_entry_names(window);
-                    assert!(
-                        rendered
-                            .iter()
-                            .all(|name| AGY_BUILTIN_ROWS.contains(&name.as_str())),
-                        "内置筛片保持选中时行集合随应用切换：{rendered:?}"
-                    );
-                    for fixture_row in ["live-skill", "disabled-skill", "planner"] {
-                        assert!(
-                            rendered.iter().any(|name| name == fixture_row),
-                            "agy 插件行 {fixture_row} 应已入行集合：{rendered:?}"
+            scenario(
+                "builtin-codex-rows",
+                vec![Step::Act {
+                    describe: "预置 codex 内置探查夹具（系统技能、插件缓存、停用与损坏清单）",
+                    action: Box::new(|_, _, _| seed_codex_builtin_fixtures()),
+                }]
+                .into_iter()
+                .chain(pick_agent("Codex"))
+                .chain([
+                    Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                        assert_eq!(
+                            filter_tab_text(window, 3).as_deref(),
+                            Some("Codex内置"),
+                            "第四筛片标签随应用显示名"
                         );
-                    }
-                    let cells = builtin_cell_texts(window);
-                    assert!(
-                        cells
+                        assert!(
+                            filter_tab_present(window, 3),
+                            "有内置来源的应用应显示第四筛片"
+                        );
+                        assert!(
+                            filter_tab_selected(window, 0),
+                            "切 Agent 后筛片保持「全部」"
+                        );
+                    })),
+                    click(
+                        "切到第四筛片",
+                        Anchor::Segment {
+                            bar: FILTER_BAR,
+                            index: 3,
+                        },
+                    ),
+                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                        assert_eq!(
+                            observed(window, "integration-builtin-group-header").as_deref(),
+                            Some("Codex内置 · 取证 0.180.0 · 2026-12-29"),
+                            "内置组头随所选应用变化"
+                        );
+                        let warning = observed(window, "integration-builtin-warning")
+                            .expect("损坏插件夹具应触发警告行");
+                        assert!(
+                            warning.contains("插件 · broken-plugin：清单损坏")
+                                && warning.contains("插件 · fixture：版本目录不是 SemVer"),
+                            "警告行按来源聚合清单损坏与版本目录失败：{warning}"
+                        );
+                        assert_eq!(
+                            rendered_entry_names(window),
+                            CODEX_BUILTIN_ROWS
+                                .iter()
+                                .map(|name| (*name).to_owned())
+                                .collect::<Vec<_>>(),
+                            "选中第四筛片后只剩内置行且按类型与名称排序"
+                        );
+                        assert!(!has_user_cell_text(window), "内置筛片下不渲染用户级落点行");
+                        let cells = builtin_cell_texts(window);
+                        assert!(
+                            cells
+                                .iter()
+                                .any(|cell| cell.starts_with("Codex内置|随应用")),
+                            "启用内置行带「随应用」胶囊：{cells:?}"
+                        );
+                        assert!(
+                            cells.iter().any(|cell| cell == "Codex内置|已禁用"),
+                            "停用插件内置行以「已禁用」替换「随应用」：{cells:?}"
+                        );
+                    })),
+                ])
+                .chain(pick_agent("Claude Code"))
+                .chain([
+                    Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                        assert!(
+                            !filter_tab_present(window, 3),
+                            "无内置来源的应用隐藏第四筛片"
+                        );
+                        assert!(
+                            filter_tab_selected(window, 0),
+                            "切到无内置来源的应用后筛片回到「全部」"
+                        );
+                        assert!(
+                            window
+                                .try_find(ElementId::from("integration-builtin-group-header"))
+                                .is_none(),
+                            "无内置来源的应用不渲染内置组头"
+                        );
+                        let rendered = rendered_entry_names(window);
+                        assert!(
+                            rendered.iter().any(|name| name == "grilling"),
+                            "筛片回「全部」后恢复渲染非内置行：{rendered:?}"
+                        );
+                    })),
+                    Step::Snapshot("builtin-codex-rows"),
+                ])
+                .collect(),
+            ),
+            scenario(
+                "builtin-agy-rows",
+                vec![Step::Act {
+                    describe: "预置 agy 插件夹具（两种子代理形态与停用插件）",
+                    action: Box::new(|_, _, _| seed_agy_builtin_fixtures()),
+                }]
+                .into_iter()
+                .chain(pick_agent("Codex"))
+                .chain([
+                    Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                        assert_eq!(
+                            filter_tab_text(window, 3).as_deref(),
+                            Some("Codex内置"),
+                            "切 Agent 前第四筛片为 Codex"
+                        );
+                    })),
+                    click(
+                        "切到第四筛片",
+                        Anchor::Segment {
+                            bar: FILTER_BAR,
+                            index: 3,
+                        },
+                    ),
+                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                        assert!(filter_tab_selected(window, 3), "点击后第四筛片应处于选中态");
+                    })),
+                ])
+                .chain(pick_agent("Antigravity"))
+                .chain([
+                    Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                        assert_eq!(
+                            filter_tab_text(window, 3).as_deref(),
+                            Some("Antigravity内置"),
+                            "切 Agent 后第四筛片标签随应用变化"
+                        );
+                        assert_eq!(
+                            observed(window, "integration-builtin-group-header").as_deref(),
+                            Some("Antigravity内置 · 取证 agy 1.6.5 / App 44.9.1 · 2026-12-29"),
+                            "内置组头随所选应用变化"
+                        );
+                        let rendered = rendered_entry_names(window);
+                        assert!(
+                            rendered
+                                .iter()
+                                .all(|name| AGY_BUILTIN_ROWS.contains(&name.as_str())),
+                            "内置筛片保持选中时行集合随应用切换：{rendered:?}"
+                        );
+                        for fixture_row in ["live-skill", "disabled-skill", "planner"] {
+                            assert!(
+                                rendered.iter().any(|name| name == fixture_row),
+                                "agy 插件行 {fixture_row} 应已入行集合：{rendered:?}"
+                            );
+                        }
+                        let cells = builtin_cell_texts(window);
+                        assert!(
+                            cells
+                                .iter()
+                                .any(|cell| cell.starts_with("Antigravity内置|随应用")),
+                            "agy 启用插件行带「随应用」胶囊：{cells:?}"
+                        );
+                        assert!(
+                            cells.iter().any(|cell| cell == "Antigravity内置|已禁用"),
+                            "agy 停用插件行显示「已禁用」：{cells:?}"
+                        );
+                        assert!(
+                            texts(window)
+                                .iter()
+                                .any(|text| text.text() == "live-skill|技能 · 插件 · fixture-live"),
+                            "agy 插件技能行次行带插件来源"
+                        );
+                        assert!(
+                            texts(window)
+                                .iter()
+                                .any(|text| text.text() == "planner|子代理 · 插件 · fixture-live"),
+                            "嵌套 agent.md 子代理与技能同形展示"
+                        );
+                    })),
+                    Step::Scroll {
+                        control: "滚动内置行到表尾",
+                        at: Anchor::At(point(px(600.), px(500.))),
+                        delta: point(px(0.), px(-1200.)),
+                    },
+                    settle_when("扁平子代理行滚入视口", |_, window, _| {
+                        rendered_entry_names(window)
                             .iter()
-                            .any(|cell| cell.starts_with("Antigravity内置|随应用")),
-                        "agy 启用插件行带「随应用」胶囊：{cells:?}"
-                    );
-                    assert!(
-                        cells.iter().any(|cell| cell == "Antigravity内置|已禁用"),
-                        "agy 停用插件行显示「已禁用」：{cells:?}"
-                    );
-                    assert!(
-                        texts(window)
-                            .iter()
-                            .any(|text| text.text() == "live-skill|技能 · 插件 · fixture-live"),
-                        "agy 插件技能行次行带插件来源"
-                    );
-                    assert!(
-                        texts(window)
-                            .iter()
-                            .any(|text| text.text() == "planner|子代理 · 插件 · fixture-live"),
-                        "嵌套 agent.md 子代理与技能同形展示"
-                    );
-                })),
-                Step::Scroll {
-                    control: "滚动内置行到表尾",
-                    at: Anchor::At(point(px(600.), px(500.))),
-                    delta: point(px(0.), px(-1200.)),
-                },
-                settle_when("扁平子代理行滚入视口", |_, window, _| {
-                    rendered_entry_names(window)
-                        .iter()
-                        .any(|name| name == "reviewer")
-                }),
-                Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                    let rendered = rendered_entry_names(window);
-                    assert!(
-                        rendered.iter().any(|name| name == "reviewer")
-                            && rendered.iter().any(|name| name == "self"),
-                        "滚动后应看到扁平子代理与编译内置行：{rendered:?}"
-                    );
-                    assert!(
-                        texts(window)
-                            .iter()
-                            .any(|text| text.text() == "reviewer|子代理 · 插件 · fixture-live"),
-                        "扁平 agent.md 形态与嵌套形态同形展示"
-                    );
-                })),
-                Step::Snapshot("builtin-agy-rows"),
-            ])
-            .collect(),
-        ),
+                            .any(|name| name == "reviewer")
+                    }),
+                    Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                        let rendered = rendered_entry_names(window);
+                        assert!(
+                            rendered.iter().any(|name| name == "reviewer")
+                                && rendered.iter().any(|name| name == "self"),
+                            "滚动后应看到扁平子代理与编译内置行：{rendered:?}"
+                        );
+                        assert!(
+                            texts(window)
+                                .iter()
+                                .any(|text| text.text() == "reviewer|子代理 · 插件 · fixture-live"),
+                            "扁平 agent.md 形态与嵌套形态同形展示"
+                        );
+                    })),
+                    Step::Snapshot("builtin-agy-rows"),
+                ])
+                .collect(),
+            ),
+            scenario("builtin-conflict-jump", {
+                let conflict_ix = Rc::new(Cell::new(None));
+                let popover_ix = Rc::clone(&conflict_ix);
+                let conflict_state_ix = Rc::clone(&conflict_ix);
+                let popover_state_ix = Rc::clone(&popover_ix);
+                vec![
+                    Step::Act {
+                        describe: "预置同名系统内置与 Forge 内置技能夹具",
+                        action: Box::new(|_, _, _| seed_codex_conflict_fixtures()),
+                    },
+                ]
+                .into_iter()
+                .chain(pick_agent("Codex"))
+                .chain([
+                    click(
+                        "切到 Codex 内置筛片",
+                        Anchor::Segment {
+                            bar: FILTER_BAR,
+                            index: 3,
+                        },
+                    ),
+                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    Step::ExpectState(Box::new(move |_, window, _| {
+                        let conflict_ix = Rc::clone(&conflict_state_ix);
+                        let ix = rendered_row_ix(window, "grilling")
+                            .expect("撞名内置行应渲染");
+                        conflict_ix.set(Some(ix));
+                        assert_eq!(
+                            observed(window, &format!("integration-row-{ix}-conflict"))
+                                .as_deref(),
+                            Some("⚠ 同名 · Forge 内置"),
+                            "同名内置行显示撞名提示"
+                        );
+                        let view_key = SharedString::from(format!("goto-{ix}"));
+                        assert_eq!(
+                            window.find(ElementId::Name(view_key.clone())).label(),
+                            Some("查看 ↗"),
+                            "有文件的内置技能行显示查看快捷位"
+                        );
+                        assert!(
+                            !window
+                                .elements()
+                                .iter()
+                                .any(|element| element.label() == Some("正本 ↗")),
+                            "内置行不显示正本快捷位"
+                        );
+                    })),
+                    click_rendered_row(
+                        "点击撞名提示行",
+                        "grilling",
+                        "-conflict",
+                        conflict_ix,
+                    ),
+                    settle_when("撞名跳转定位目标行", |studio, window, cx| {
+                        filter_tab_selected(window, 0)
+                            && rendered_entry_names(window)
+                                .iter()
+                                .any(|name| name == "grilling")
+                            && highlighted_entry_name(studio, cx).as_deref() == Some("grilling")
+                    }),
+                    Step::ExpectState(Box::new(|_, window, _| {
+                        let managed_ix = rendered_row_ix(window, "grilling")
+                            .expect("托管同名行应已渲染");
+                        assert!(
+                            !observed(window, &format!("integration-row-{managed_ix}-user-cell"))
+                                .is_some_and(|text| text.contains("⚠ 同名")),
+                            "托管目标行不得反向显示撞名提示"
+                        );
+                    })),
+                    click(
+                        "回到内置筛片打开简介弹层",
+                        Anchor::Segment {
+                            bar: FILTER_BAR,
+                            index: 3,
+                        },
+                    ),
+                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    click_rendered_row(
+                        "点击撞名内置行简介",
+                        "grilling",
+                        "-entry-btn",
+                        popover_ix,
+                    ),
+                    settle_when("内置简介弹层展开", move |_, window, _| {
+                        let popover_ix = Rc::clone(&popover_state_ix);
+                        popover_ix.get().is_some_and(|ix| {
+                            observed(window, &format!("detail-pop-{ix}-body")).as_deref()
+                                == Some(
+                                    "Conflict first sentence. This complete description stays in the popover.",
+                                )
+                        })
+                    }),
+                ])
+                .collect()
+            }),
         ],
     )
 }
