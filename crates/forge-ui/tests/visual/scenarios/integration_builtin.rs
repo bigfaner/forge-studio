@@ -21,7 +21,16 @@ use crate::harness::{Anchor, Scenario, Step, click as click_at, id, settle_when}
 
 const FILTER_BAR: &str = "integration-filter";
 
-const CODEX_BUILTIN_ROWS: [&str; 7] = [
+const CODEX_BUILTIN_ROWS: [&str; 6] = [
+    "disabled-skill",
+    "plugin-skill",
+    "system-skill",
+    "default",
+    "explorer",
+    "worker",
+];
+
+const CODEX_CONFLICT_ROWS: [&str; 7] = [
     "disabled-skill",
     "grilling",
     "plugin-skill",
@@ -534,16 +543,15 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             "内置组头随所选应用变化"
                         );
                         let rendered = rendered_entry_names(window);
+                        let rendered: Vec<&str> = rendered.iter().map(String::as_str).collect();
                         assert!(
-                            rendered
-                                .iter()
-                                .all(|name| AGY_BUILTIN_ROWS.contains(&name.as_str())),
-                            "内置筛片保持选中时行集合随应用切换：{rendered:?}"
+                            !rendered.is_empty() && AGY_BUILTIN_ROWS.starts_with(&rendered),
+                            "内置筛片保持选中时行集合随应用切换，视口内为排序前缀：{rendered:?}"
                         );
-                        for fixture_row in ["live-skill", "disabled-skill", "planner"] {
+                        for fixture_row in ["live-skill", "disabled-skill"] {
                             assert!(
-                                rendered.iter().any(|name| name == fixture_row),
-                                "agy 插件行 {fixture_row} 应已入行集合：{rendered:?}"
+                                rendered.contains(&fixture_row),
+                                "agy 插件行 {fixture_row} 应在视口顶部可见：{rendered:?}"
                             );
                         }
                         let cells = builtin_cell_texts(window);
@@ -563,12 +571,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                                 .any(|text| text.text() == "live-skill|技能 · 插件 · fixture-live"),
                             "agy 插件技能行次行带插件来源"
                         );
-                        assert!(
-                            texts(window)
-                                .iter()
-                                .any(|text| text.text() == "planner|子代理 · 插件 · fixture-live"),
-                            "嵌套 agent.md 子代理与技能同形展示"
-                        );
                     })),
                     Step::Scroll {
                         control: "滚动内置行到表尾",
@@ -582,10 +584,20 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                     }),
                     Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
                         let rendered = rendered_entry_names(window);
+                        let rendered: Vec<&str> = rendered.iter().map(String::as_str).collect();
                         assert!(
-                            rendered.iter().any(|name| name == "reviewer")
-                                && rendered.iter().any(|name| name == "self"),
-                            "滚动后应看到扁平子代理与编译内置行：{rendered:?}"
+                            ["planner", "reviewer", "self"].iter().all(|name| rendered.contains(name)),
+                            "滚动后应看到嵌套子代理、扁平子代理与编译内置行：{rendered:?}"
+                        );
+                        assert!(
+                            AGY_BUILTIN_ROWS.ends_with(&rendered),
+                            "滚动后视口内为内置行排序尾部：{rendered:?}"
+                        );
+                        assert!(
+                            texts(window)
+                                .iter()
+                                .any(|text| text.text() == "planner|子代理 · 插件 · fixture-live"),
+                            "嵌套 agent.md 子代理与技能同形展示"
                         );
                         assert!(
                             texts(window)
@@ -619,7 +631,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             index: 3,
                         },
                     ),
-                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    expect_builtin_rows_only(&CODEX_CONFLICT_ROWS),
                     Step::ExpectState(Box::new(move |_, window, _| {
                         let conflict_ix = Rc::clone(&conflict_state_ix);
                         let ix = rendered_row_ix(window, "grilling")
@@ -674,7 +686,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             index: 3,
                         },
                     ),
-                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    expect_builtin_rows_only(&CODEX_CONFLICT_ROWS),
                     click_rendered_row(
                         "点击撞名内置行简介",
                         "grilling",
@@ -716,7 +728,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             index: 3,
                         },
                     ),
-                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    expect_builtin_rows_only(&CODEX_CONFLICT_ROWS),
                     click_rendered_view("grilling"),
                     Step::ExpectState(Box::new(|studio, _, _| {
                         assert_eq!(studio.current_page(), PageId::Skills);
