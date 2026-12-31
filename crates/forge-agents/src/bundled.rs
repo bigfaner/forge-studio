@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use chrono::NaiveDate;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Table};
 
+use crate::capabilities::frontmatter_field;
 use crate::definition::{AGENTS, AgentDefinition};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,7 +364,7 @@ pub fn probe_builtin(agent: &AgentDefinition, user_root: &Path) -> BuiltinProbe 
     scan_system_skills(agent, user_root, &mut probe);
     if let Some(plugins) = agent.builtin.plugins {
         if plugins.marketplace_versioned {
-            scan_codex_plugins(agent, user_root, plugins, &mut probe);
+            scan_marketplace_plugins(agent, user_root, plugins, &mut probe);
         } else {
             scan_flat_plugins(user_root, plugins, &mut probe);
         }
@@ -469,7 +471,7 @@ fn scan_system_skills(agent: &AgentDefinition, user_root: &Path, probe: &mut Bui
     }
 }
 
-fn scan_codex_plugins(
+fn scan_marketplace_plugins(
     agent: &AgentDefinition,
     user_root: &Path,
     layout: PluginLayoutDefinition,
@@ -501,7 +503,7 @@ fn scan_codex_plugins(
                 });
                 continue;
             };
-            let enabled = codex_enabled(agent, user_root, &plugin, &marketplace, probe);
+            let enabled = plugin_enabled_in_config(agent, user_root, &plugin, &marketplace, probe);
             add_plugin_skills(
                 probe,
                 &version_path,
@@ -815,7 +817,7 @@ fn add_plugin_agents(
     }
 }
 
-fn codex_enabled(
+fn plugin_enabled_in_config(
     agent: &AgentDefinition,
     user_root: &Path,
     plugin: &str,
@@ -874,24 +876,10 @@ fn codex_enabled(
 }
 
 fn read_description(path: &Path) -> String {
-    fs::read_to_string(path).map_or_default(|text| {
-        let Some(rest) = text.strip_prefix("---\n") else {
-            return String::new();
-        };
-        let Some(frontmatter) = rest
-            .split_once("\n---\n")
-            .map(|(frontmatter, _)| frontmatter)
-        else {
-            return String::new();
-        };
-        frontmatter
-            .lines()
-            .find_map(|line| {
-                line.split_once(':')
-                    .filter(|(key, _)| key.trim() == "description")
-            })
-            .map_or_else(String::new, |(_, value)| value.trim().to_owned())
-    })
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| frontmatter_field(&text, "description").map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn first_sentence(description: &str) -> &str {
@@ -914,17 +902,35 @@ struct SemVer {
     prerelease: Option<Vec<PrereleaseIdentifier>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PrereleaseIdentifier {
     Alphanumeric(String),
     Numeric(u64),
 }
 
-fn parse_semver(value: &str) -> Option<SemVer> {
-    let (value, build) = value.split_once('+').unwrap_or((value, ""));
-    if build.is_empty() && value.contains('+') {
-        return None;
+impl PartialOrd for PrereleaseIdentifier {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
+}
+
+impl Ord for PrereleaseIdentifier {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(left), Self::Numeric(right)) => left.cmp(right),
+            (Self::Numeric(_), Self::Alphanumeric(_)) => Ordering::Less,
+            (Self::Alphanumeric(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::Alphanumeric(left), Self::Alphanumeric(right)) => left.cmp(right),
+        }
+    }
+}
+
+fn parse_semver(value: &str) -> Option<SemVer> {
+    let value = match value.split_once('+') {
+        Some((version, build)) if !build.is_empty() => version,
+        Some(_) => return None,
+        None => value,
+    };
     let (core, prerelease) = value.split_once('-').unwrap_or((value, ""));
     if prerelease.is_empty() && value.contains('-') {
         return None;
@@ -970,4 +976,47 @@ fn prerelease_identifier(value: &str) -> Option<PrereleaseIdentifier> {
         return Some(PrereleaseIdentifier::Numeric(numeric_component(value)?));
     }
     Some(PrereleaseIdentifier::Alphanumeric(value.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SemVer, first_sentence, parse_semver};
+
+    fn version(value: &str) -> SemVer {
+        parse_semver(value).unwrap_or_else(|| panic!("{value} is not SemVer"))
+    }
+
+    #[test]
+    fn prerelease_identifiers_follow_semver_precedence() {
+        let ascending = [
+            "1.0.0-1",
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ];
+        for pair in ascending.windows(2) {
+            assert!(
+                version(pair[0]) < version(pair[1]),
+                "{} < {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn empty_build_metadata_is_rejected_and_build_is_ignored() {
+        assert_eq!(parse_semver("1.0.0+"), None);
+        assert_eq!(version("1.0.0+build.1"), version("1.0.0"));
+    }
+
+    #[test]
+    fn first_sentence_cuts_at_line_break() {
+        assert_eq!(first_sentence("第一行\n第二行"), "第一行");
+    }
 }

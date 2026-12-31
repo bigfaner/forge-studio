@@ -3,7 +3,7 @@ app = "codex"
 [verified]
 version = "0.180.0"
 date = "2026-12-29"
-source = "https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills"
+source = "https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/role.rs"
 
 [[subagents]]
 name = "default"

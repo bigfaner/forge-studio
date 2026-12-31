@@ -242,9 +242,12 @@ fn expert_entries(
     Ok(entries)
 }
 
-fn frontmatter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let rest = text.strip_prefix("---\n")?;
-    let frontmatter = rest.split_once("\n---\n").map(|(fm, _)| fm)?;
+pub(crate) fn frontmatter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let (rest, closing) = text
+        .strip_prefix("---\r\n")
+        .map(|rest| (rest, "\r\n---\r\n"))
+        .or_else(|| text.strip_prefix("---\n").map(|rest| (rest, "\n---\n")))?;
+    let frontmatter = rest.split_once(closing).map(|(fm, _)| fm)?;
     frontmatter.lines().find_map(|line| {
         line.split_once(':')
             .filter(|(k, _)| k.trim() == key)
@@ -1881,6 +1884,13 @@ mod tests {
     fn frontmatter_field_ignores_non_frontmatter_lines() {
         let text = "没有 frontmatter 的正文";
         assert_eq!(frontmatter_field(text, "name"), None);
+    }
+
+    #[test]
+    fn frontmatter_field_reads_crlf_frontmatter() {
+        let text = "---\r\nname: my-skill\r\ndescription: 描述\r\n---\r\n正文\r\n";
+        assert_eq!(frontmatter_field(text, "name"), Some("my-skill"));
+        assert_eq!(frontmatter_field(text, "description"), Some("描述"));
     }
 
     #[test]

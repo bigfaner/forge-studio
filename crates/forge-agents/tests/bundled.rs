@@ -52,7 +52,7 @@ fn embedded_codex_table_has_verified_source_and_subagents() {
     assert_eq!(parsed.verified.date, "2026-12-29");
     assert_eq!(
         parsed.verified.source,
-        "https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills"
+        "https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/role.rs"
     );
     assert_eq!(parsed.skills, Vec::new());
     assert_eq!(
@@ -165,7 +165,7 @@ fn malformed_table_without_required_fields_is_rejected() {
         codex,
         &removed(
             CODEX_BUILTIN_TABLE,
-            "source = \"https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills\"\n",
+            "source = \"https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/role.rs\"\n",
         ),
         field(BuiltinField::Source, BuiltinFieldIssue::Missing),
     );
@@ -203,7 +203,7 @@ fn invalid_source_values_are_rejected() {
         codex,
         &malformed(
             CODEX_BUILTIN_TABLE,
-            "source = \"https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills\"",
+            "source = \"https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/role.rs\"",
             "source = \"\"",
         ),
         field(BuiltinField::Source, BuiltinFieldIssue::Empty),
@@ -212,7 +212,7 @@ fn invalid_source_values_are_rejected() {
         codex,
         &malformed(
             CODEX_BUILTIN_TABLE,
-            "source = \"https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/skills\"",
+            "source = \"https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/agent/role.rs\"",
             "source = \"not-a-url\"",
         ),
         BuiltinTableError::SourceUrl("not-a-url".to_string()),
@@ -347,6 +347,29 @@ fn codex_system_skills_are_discovered_from_frontmatter() {
 }
 
 #[test]
+fn crlf_skill_md_yields_summary_and_full_description() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/plugins/codex-cache");
+    let root = tempfile::tempdir().expect("temp root");
+    copy_dir(&fixture, root.path());
+    for relative in [
+        ".codex/skills/.system/system-alpha/SKILL.md",
+        ".codex/plugins/cache/main/valid/1.10.0/custom/custom-skill/SKILL.md",
+    ] {
+        let path = root.path().join(relative);
+        let lf = std::fs::read_to_string(&path).expect("fixture skill");
+        std::fs::write(&path, lf.replace('\n', "\r\n")).expect("crlf skill");
+    }
+
+    let probe = probe_builtin(Agent::Codex.definition(), root.path());
+    let alpha = named(&probe, "system-alpha");
+    assert_eq!(alpha.summary, "Alpha system");
+    assert_eq!(alpha.description, "Alpha system. Details continue。More");
+    let custom = named(&probe, "custom-skill");
+    assert_eq!(custom.summary, "First sentence");
+    assert_eq!(custom.description, "First sentence. Second sentence.");
+}
+
+#[test]
 fn codex_plugins_select_highest_semver_and_report_broken_plugins() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/plugins/codex-cache");
     let root = tempfile::tempdir().expect("temp root");
@@ -359,6 +382,7 @@ fn codex_plugins_select_highest_semver_and_report_broken_plugins() {
     assert_eq!(valid.name, "custom-skill");
     assert_eq!(valid.version.as_deref(), Some("1.10.0"));
     assert_eq!(valid.summary, "First sentence");
+    assert_eq!(valid.description, "First sentence. Second sentence.");
     assert!(
         valid
             .path
@@ -425,9 +449,14 @@ fn agy_plugins_scan_default_and_custom_directories_with_agents() {
         vec!["custom-plugin", "default-plugin"]
     );
 
+    let custom_plugin = named(&probe, "custom-plugin");
+    assert_eq!(custom_plugin.summary, "Extra directory skill");
+    assert_eq!(custom_plugin.description, "Extra directory skill.");
+
     let flat = named(&probe, "flat");
     assert_eq!(flat.kind, BuiltinKind::Subagent);
     assert_eq!(flat.plugin.as_deref(), Some("valid"));
+    assert_eq!(flat.summary, "Flat agent file");
     assert!(
         flat.path
             .as_ref()
@@ -441,12 +470,13 @@ fn agy_plugins_scan_default_and_custom_directories_with_agents() {
             .as_ref()
             .is_some_and(|path| path.ends_with(Path::new("agents").join("nested").join("agent.md")))
     );
-    assert!(probe.items.iter().all(|entry| entry.name != "nested-file"));
-    assert!(
-        probe
-            .items
+    assert!(probe.items.iter().all(|entry| entry.name != "missing"));
+    assert_eq!(
+        valid
             .iter()
-            .all(|entry| entry.name != "missing-agent")
+            .filter(|entry| entry.kind == BuiltinKind::Subagent)
+            .count(),
+        2
     );
 
     let disabled = plugin_items(&probe, "disabled");
