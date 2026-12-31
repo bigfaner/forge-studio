@@ -70,9 +70,14 @@ pub(in super::super) fn swimlane_heads(
                 .test_support();
             let shell = shell.flex_1().min_w_0();
             let shell = if empty {
-                shell
+                shell.px(px(8.)).pt(px(8.)).pb(px(6.))
             } else {
-                shell.bg(theme.muted).rounded(px(7.)).p(px(8.))
+                shell
+                    .bg(theme.muted)
+                    .rounded_t(px(7.))
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(6.))
             };
             shell.child(swim_lane_header(lane_index, lane.len(), theme))
         }));
@@ -80,8 +85,16 @@ pub(in super::super) fn swimlane_heads(
         div()
             .w_full()
             .px(px(16.))
-            .pt(px(8.))
-            .child(div().px(px(14.)).child(heads))
+            .child(
+                div()
+                    .w_full()
+                    .bg(theme.popover)
+                    .border_x_1()
+                    .border_color(theme.border)
+                    .px(px(14.))
+                    .pt(px(10.))
+                    .child(heads),
+            )
             .into_any_element(),
     )
 }
@@ -128,8 +141,10 @@ pub(in super::super) fn swimlane_body(
             .flex_1()
             .min_w_0()
             .bg(theme.muted)
-            .rounded(px(7.))
-            .when(!lane.is_empty(), |column| column.p(px(8.)))
+            .rounded_b(px(7.))
+            .when(!lane.is_empty(), |column| {
+                column.px(px(8.)).pt(px(2.)).pb(px(8.))
+            })
             .gap(px(8.))
             .children(
                 lane.iter()
@@ -146,7 +161,8 @@ pub(in super::super) fn swimlane_body(
         .w_full()
         .flex_col()
         .gap(px(8.))
-        .py(px(12.))
+        .pt(px(0.))
+        .pb(px(12.))
         .px(px(14.))
         .child(
             h_flex()
