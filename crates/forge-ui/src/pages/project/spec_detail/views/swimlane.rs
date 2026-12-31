@@ -133,26 +133,38 @@ pub(in super::super) fn swimlane_body(
     lanes: Option<&[Vec<Task>; 4]>,
     limit: usize,
 ) -> AnyElement {
+    swimlane_body_inner(cx, Some(page), lanes, limit)
+}
+
+fn swimlane_body_inner(
+    cx: &App,
+    page: Option<&WeakEntity<SpecDetailPage>>,
+    lanes: Option<&[Vec<Task>; 4]>,
+    limit: usize,
+) -> AnyElement {
     let theme = cx.theme();
     let Some(lanes) = lanes else {
         return view_body(cx, SpecView::Swimlane);
     };
-    let columns = lanes.iter().map(|lane| {
-        let page = page.clone();
+    let columns = lanes.iter().enumerate().map(|(lane_index, lane)| {
+        let page = page.cloned();
         v_flex()
+            .id(ElementId::from(SharedString::from(format!(
+                "sd-swim-body-col-{lane_index}"
+            ))))
+            .test_support()
             .flex_1()
             .flex_basis(px(0.))
             .min_w_0()
             .bg(theme.muted)
             .rounded_b(px(7.))
-            .when(!lane.is_empty(), |column| {
-                column.px(px(8.)).pt(px(2.)).pb(px(8.))
-            })
+            .px(px(8.))
+            .when(!lane.is_empty(), |column| column.pt(px(2.)).pb(px(8.)))
             .gap(px(8.))
             .children(
                 lane.iter()
                     .take(limit)
-                    .map(|task| swim_card(task, &page, theme)),
+                    .map(|task| swim_card(task, page.as_ref(), theme)),
             )
             .into_any_element()
     });
@@ -192,9 +204,11 @@ pub(in super::super) fn swimlane_body(
                         .xsmall()
                         .label(format!("展开更多（还有 {} 个）", total - shown))
                         .on_click({
-                            let page = page.clone();
+                            let page = page.cloned();
                             move |_, _, cx| {
-                                page.update(cx, SpecDetailPage::expand_swimlane).ok();
+                                if let Some(page) = &page {
+                                    page.update(cx, SpecDetailPage::expand_swimlane).ok();
+                                }
                             }
                         }),
                 ),
@@ -207,7 +221,7 @@ pub(in super::super) fn swimlane_body(
 /// 首行 local_id + 标题、次行专家 + 状态胶囊；点击写任务详情弹窗目标。
 fn swim_card(
     task: &Task,
-    page: &WeakEntity<SpecDetailPage>,
+    page: Option<&WeakEntity<SpecDetailPage>>,
     theme: &gpui_kit::component::theme::Theme,
 ) -> impl IntoElement {
     let element_id = ElementId::from(SharedString::from(format!(
@@ -215,7 +229,7 @@ fn swim_card(
         task.local_id
     )));
     let task_id = task.id.clone();
-    let page = page.clone();
+    let page = page.cloned();
     let status = crate::common::labels::task_status_label(&task.status);
     div()
         .id(element_id)
@@ -230,13 +244,15 @@ fn swim_card(
         .px(px(11.))
         .py(px(9.))
         .on_click(move |_, _, cx| {
-            page.update(cx, |page: &mut SpecDetailPage, cx| {
-                if page.task_dialog_target.as_deref() != Some(task_id.as_str()) {
-                    page.task_dialog_target = Some(task_id.clone());
-                    cx.notify();
-                }
-            })
-            .ok();
+            if let Some(page) = &page {
+                page.update(cx, |page: &mut SpecDetailPage, cx| {
+                    if page.task_dialog_target.as_deref() != Some(task_id.as_str()) {
+                        page.task_dialog_target = Some(task_id.clone());
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
         })
         .children(wire_task_card_rows(
             &WireTaskCardFace {
@@ -248,4 +264,92 @@ fn swim_card(
             },
             theme,
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::*;
+
+    struct SwimProbe([Vec<Task>; 4]);
+
+    impl Render for SwimProbe {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+            let card_head = div().px(px(16.)).mt(px(12.)).child(div().h(px(36.)));
+            let canvas = v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(px(16.))
+                .pb(px(14.))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(theme.popover)
+                        .border_b_1()
+                        .border_x_1()
+                        .border_color(theme.border)
+                        .rounded_b(theme.radius_lg)
+                        .overflow_hidden()
+                        .child(swimlane_body_inner(cx, None, Some(&self.0), 20)),
+                )
+                .overflow_y_scrollbar();
+            v_flex().size_full().child(swimlane_frame(
+                card_head,
+                swimlane_heads(cx, Some(&self.0)),
+                canvas,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn swimlane_header_and_body_columns_have_identical_bounds(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+        let completed: Vec<Task> = (1..=13)
+            .map(|ix| Task {
+                id: format!("t-{ix}"),
+                slug: "sd".to_owned(),
+                local_id: format!("1.{ix}"),
+                title: "实现 McpFormat::OpenCodeJson 读写、JSONC 兼容与 mcp_page 穷举适配"
+                    .to_owned(),
+                status: "completed".to_owned(),
+                expert: Some("feature-builder".to_owned()),
+                deps: Vec::new(),
+                waiting_on_me: Vec::new(),
+            })
+            .collect();
+        let lanes = [Vec::new(), Vec::new(), Vec::new(), completed];
+        let window_cx = cx.add_window(|window, cx| {
+            let view = cx.new(|_| SwimProbe(lanes.clone()));
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        cx.update_window(window_cx.into(), |_, window, cx| {
+            window.render_frame(cx);
+            for col in 0..4 {
+                let head = window
+                    .try_find(ElementId::from(SharedString::from(format!(
+                        "sd-swim-col-{col}"
+                    ))))
+                    .expect("swim head col")
+                    .bounds();
+                let body = window
+                    .try_find(ElementId::from(SharedString::from(format!(
+                        "sd-swim-body-col-{col}"
+                    ))))
+                    .expect("swim body col")
+                    .bounds();
+                assert!(
+                    (head.origin.x - body.origin.x).abs() < px(0.5)
+                        && (head.size.width - body.size.width).abs() < px(0.5),
+                    "col {col} mismatch: head={head:?} vs body={body:?}"
+                );
+            }
+        })
+        .expect("verify swimlane column bounds");
+    }
 }
