@@ -1,6 +1,6 @@
 ---
 name: flat-agent
-description: Flat agent file.
+description: Flat agent file. Extra detail.
 ---
 
 Body

@@ -1016,6 +1016,21 @@ mod tests {
     }
 
     #[test]
+    fn first_sentence_cuts_at_ascii_period() {
+        assert_eq!(first_sentence("One. Two"), "One");
+    }
+
+    #[test]
+    fn first_sentence_cuts_at_ideographic_period() {
+        assert_eq!(first_sentence("一。二"), "一");
+    }
+
+    #[test]
+    fn first_sentence_without_separator_is_whole_text() {
+        assert_eq!(first_sentence("Only text"), "Only text");
+    }
+
+    #[test]
     fn first_sentence_cuts_at_line_break() {
         assert_eq!(first_sentence("第一行\n第二行"), "第一行");
     }

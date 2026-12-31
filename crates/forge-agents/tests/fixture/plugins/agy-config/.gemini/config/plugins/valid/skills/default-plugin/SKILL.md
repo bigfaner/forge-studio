@@ -1,6 +1,6 @@
 ---
 name: default-plugin
-description: Default directory skill.
+description: Default directory skill. Extra detail.
 ---
 
 Body
