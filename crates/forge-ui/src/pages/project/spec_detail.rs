@@ -901,7 +901,63 @@ impl Render for SpecDetailPage {
             .rounded_t(theme.radius_lg)
             .child(card_head);
 
-        let canvas = v_flex()
+        let card_head_block = div().px(px(16.)).mt(px(12.)).child(card_head_bar);
+        let sd_canvas = v_flex()
+            .id("sd-canvas")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex_col()
+            .gap(px(12.))
+            .px(px(16.))
+            .pb(px(14.))
+            .bg(theme.background)
+            .child(
+                v_flex()
+                    .id("sd-card")
+                    .test_support()
+                    .w_full()
+                    .flex_shrink_0()
+                    .bg(theme.popover)
+                    .border_b_1()
+                    .border_x_1()
+                    .border_color(theme.border)
+                    .rounded_b(theme.radius_lg)
+                    .overflow_hidden()
+                    .child(if loading {
+                        widgets::loading_skeleton("sd-skeleton", 6)
+                    } else {
+                        match (view, self.wire.as_ref(), self.dag_wire.as_ref()) {
+                            (SpecView::AcLink, Some(wire), _) => div()
+                                .id("sd-view-aclink")
+                                .test_support()
+                                .w_full()
+                                .py(px(4.))
+                                .px(px(14.))
+                                .child(wire.clone())
+                                .into_any_element(),
+                            (SpecView::Dag, _, Some(dag)) => dag_body(dag, cx),
+                            (SpecView::Evidence, _, _) => evidence_body(cx, &page, card.as_ref()),
+                            (SpecView::Swimlane, _, _) => {
+                                swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
+                            }
+                            (view, _, _) => view_body(cx, view),
+                        }
+                    }),
+            )
+            .children(
+                card.as_ref()
+                    .filter(|card| !card.bugs.is_empty())
+                    .map(|card| bug_card(cx, &page, &card.bugs, &self.bug_predecessors)),
+            )
+            .children(
+                card.as_ref()
+                    .map(|card| history_card(cx, &history_entries(&card.history))),
+            )
+            .overflow_y_scrollbar();
+
+        let mut canvas = v_flex()
             .id("sd-content")
             .test_support()
             .flex_1()
@@ -910,71 +966,16 @@ impl Render for SpecDetailPage {
             .flex_col()
             .bg(theme.background)
             .child(div().pt(px(14.)).px(px(16.)).child(head))
-            .child(div().px(px(16.)).mt(px(12.)).child(strip))
-            .child(div().px(px(16.)).mt(px(12.)).child(card_head_bar))
-            .child({
-                let sd_canvas = v_flex()
-                    .id("sd-canvas")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex_col()
-                    .gap(px(12.))
-                    .px(px(16.))
-                    .pb(px(14.))
-                    .bg(theme.background)
-                    .child(
-                        v_flex()
-                            .id("sd-card")
-                            .test_support()
-                            .w_full()
-                            .flex_shrink_0()
-                            .bg(theme.popover)
-                            .border_b_1()
-                            .border_x_1()
-                            .border_color(theme.border)
-                            .rounded_b(theme.radius_lg)
-                            .overflow_hidden()
-                            .child(if loading {
-                                widgets::loading_skeleton("sd-skeleton", 6)
-                            } else {
-                                match (view, self.wire.as_ref(), self.dag_wire.as_ref()) {
-                                    (SpecView::AcLink, Some(wire), _) => div()
-                                        .id("sd-view-aclink")
-                                        .test_support()
-                                        .w_full()
-                                        .py(px(4.))
-                                        .px(px(14.))
-                                        .child(wire.clone())
-                                        .into_any_element(),
-                                    (SpecView::Dag, _, Some(dag)) => dag_body(dag, cx),
-                                    (SpecView::Evidence, _, _) => {
-                                        evidence_body(cx, &page, card.as_ref())
-                                    }
-                                    (SpecView::Swimlane, _, _) => {
-                                        swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
-                                    }
-                                    (view, _, _) => view_body(cx, view),
-                                }
-                            }),
-                    )
-                    .children(
-                        card.as_ref()
-                            .filter(|card| !card.bugs.is_empty())
-                            .map(|card| bug_card(cx, &page, &card.bugs, &self.bug_predecessors)),
-                    )
-                    .children(
-                        card.as_ref()
-                            .map(|card| history_card(cx, &history_entries(&card.history))),
-                    )
-                    .overflow_y_scrollbar();
-                if view == SpecView::Swimlane {
-                    swimlane_frame(swimlane_heads(cx, self.swimlane()), sd_canvas)
-                } else {
-                    sd_canvas.into_any_element()
-                }
-            });
+            .child(div().px(px(16.)).mt(px(12.)).child(strip));
+        canvas = if view == SpecView::Swimlane {
+            canvas.child(swimlane_frame(
+                card_head_block,
+                swimlane_heads(cx, self.swimlane()),
+                sd_canvas,
+            ))
+        } else {
+            canvas.child(card_head_block).child(sd_canvas)
+        };
 
         let inspector_width = self
             .studio

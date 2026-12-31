@@ -99,8 +99,9 @@ pub(in super::super) fn swimlane_heads(
     )
 }
 
-/// 泳道横向滚动框：列头行与垂直滚动区同处一个横向滚动容器，窄屏整体横滚、列头仍吸顶。
+/// 泳道横向滚动框：卡片头、列头行与垂直滚动区同处一个横向滚动容器，窄屏整体横滚、列头仍吸顶。
 pub(in super::super) fn swimlane_frame(
+    card_head: impl IntoElement,
     heads: Option<AnyElement>,
     canvas: impl IntoElement,
 ) -> AnyElement {
@@ -116,6 +117,7 @@ pub(in super::super) fn swimlane_frame(
                 .w_full()
                 .h_full()
                 .min_w(SWIM_MIN_WIDTH)
+                .child(card_head)
                 .children(heads)
                 .child(canvas),
         )
