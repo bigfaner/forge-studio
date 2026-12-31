@@ -68,7 +68,7 @@ pub(in super::super) fn swimlane_heads(
                     "sd-swim-col-{lane_index}"
                 ))))
                 .test_support();
-            let shell = shell.flex_1().min_w_0();
+            let shell = shell.flex_1().flex_basis(px(0.)).min_w_0();
             let shell = if empty {
                 shell.px(px(8.)).pt(px(8.)).pb(px(6.))
             } else {
@@ -141,6 +141,7 @@ pub(in super::super) fn swimlane_body(
         let page = page.clone();
         v_flex()
             .flex_1()
+            .flex_basis(px(0.))
             .min_w_0()
             .bg(theme.muted)
             .rounded_b(px(7.))
