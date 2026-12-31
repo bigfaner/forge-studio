@@ -115,22 +115,32 @@ function runForgeHook(
   }
 }
 
+async function fetchSessionMeta(
+  ctx: OpenCodePluginContext,
+  sessionID: string,
+): Promise<OpenCodeSessionMeta | null> {
+  if (!sessionID || !ctx.session?.get) {
+    return null;
+  }
+  try {
+    return (await ctx.session.get({ sessionID })) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveCwd(meta: OpenCodeSessionMeta | null): string {
+  return typeof meta?.location?.directory === "string" && meta.location.directory.length > 0
+    ? meta.location.directory
+    : process.cwd();
+}
+
 async function resolveSessionContext(
   ctx: OpenCodePluginContext,
   sessionID: string,
 ): Promise<SessionContext> {
-  let meta: OpenCodeSessionMeta | null = null;
-  if (sessionID && ctx.session?.get) {
-    try {
-      meta = (await ctx.session.get({ sessionID })) ?? null;
-    } catch {
-      meta = null;
-    }
-  }
-  const cwd =
-    typeof meta?.location?.directory === "string" && meta.location.directory.length > 0
-      ? meta.location.directory
-      : process.cwd();
+  const meta = await fetchSessionMeta(ctx, sessionID);
+  const cwd = resolveCwd(meta);
   const parentID =
     typeof meta?.parentID === "string" && meta.parentID.length > 0 ? meta.parentID : undefined;
   if (parentID) {
@@ -250,6 +260,79 @@ function startSubagentWorker(
   }
 }
 
+function stopSubagentWorker(exe: string, callId: string, worker: StartedWorker): void {
+  const payload: Record<string, unknown> = {
+    session_id: worker.sessionId,
+    cwd: worker.cwd,
+    agent_id: callId,
+  };
+  if (worker.agentType) {
+    payload.agent_type = worker.agentType;
+  }
+
+  const out = runForgeHook(exe, "worker-stop", payload);
+  if (out?.decision === "block") {
+    runForgeHook(exe, "worker-stop", payload);
+  }
+}
+
+function extractEventSessionId(ev: Record<string, unknown>): string {
+  if (typeof ev.sessionID === "string" && ev.sessionID.length > 0) {
+    return ev.sessionID;
+  }
+  if (
+    isPlainObject(ev.properties) &&
+    typeof ev.properties.sessionID === "string" &&
+    ev.properties.sessionID.length > 0
+  ) {
+    return ev.properties.sessionID;
+  }
+  return "";
+}
+
+async function handleStopEvent(
+  ctx: OpenCodePluginContext,
+  exe: string,
+  ev: Record<string, unknown>,
+): Promise<void> {
+  if (ev.type !== "session.execution.succeeded") {
+    return;
+  }
+  const sessionID = extractEventSessionId(ev);
+  if (!sessionID) {
+    return;
+  }
+  const meta = await fetchSessionMeta(ctx, sessionID);
+  if (meta?.parentID) {
+    return;
+  }
+  const out = runForgeHook(exe, "stop", {
+    session_id: sessionID,
+    cwd: resolveCwd(meta),
+  });
+  if (out?.decision === "block" && typeof out.reason === "string" && out.reason.length > 0) {
+    await ctx.session?.prompt?.({ sessionID, text: out.reason });
+  }
+}
+
+async function consumeEvents(ctx: OpenCodePluginContext, exe: string): Promise<void> {
+  if (!ctx.event?.subscribe) {
+    return;
+  }
+  try {
+    for await (const ev of ctx.event.subscribe({})) {
+      if (!isPlainObject(ev)) {
+        continue;
+      }
+      try {
+        await handleStopEvent(ctx, exe, ev);
+      } catch {
+      }
+    }
+  } catch {
+  }
+}
+
 export default {
   id: "forge",
   async setup(ctx: OpenCodePluginContext): Promise<void> {
@@ -286,5 +369,29 @@ export default {
         startSubagentWorker(config.exe, callId, rawInput, sessionCtx, startedWorkers);
       }
     });
+
+    ctx.tool.hook("execute.after", (input: OpenCodeToolHookInput) => {
+      if (input.tool !== "subagent") {
+        return;
+      }
+      const callId = typeof input.id === "string" && input.id.length > 0 ? input.id : undefined;
+      if (!callId) {
+        return;
+      }
+      const worker = startedWorkers.get(callId);
+      if (!worker) {
+        return;
+      }
+      startedWorkers.delete(callId);
+
+      if (!config.hooks["worker-stop"]) {
+        return;
+      }
+      stopSubagentWorker(config.exe, callId, worker);
+    });
+
+    if (config.hooks.stop && ctx.event?.subscribe) {
+      void consumeEvents(ctx, config.exe);
+    }
   },
 };
