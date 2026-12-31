@@ -90,7 +90,7 @@ mod tests {
         }
     }
 
-    fn write_pi_expert(dir: &Path, expert: &str) {
+    fn write_expert(dir: &Path, expert: &str) {
         fs::create_dir_all(dir).expect("create agents dir");
         fs::write(dir.join(format!("{expert}.md")), "expert").expect("write expert");
     }
@@ -102,6 +102,7 @@ mod tests {
             SessionAgent::Agy,
             SessionAgent::Codex,
             SessionAgent::Pi,
+            SessionAgent::OpenCode,
         ] {
             let cli_name = executor.cli_name();
             let resolved: Vec<&str> = AGENTS
@@ -125,7 +126,7 @@ mod tests {
     fn pi_probe_finds_project_level_expert_in_dot_pi_agents() {
         let home = tempdir().expect("home tempdir");
         let project = tempdir().expect("project tempdir");
-        write_pi_expert(&project.path().join(".pi").join("agents"), "rust-expert");
+        write_expert(&project.path().join(".pi").join("agents"), "rust-expert");
 
         let env = StubEnvProbe {
             home: Some(home.path().to_path_buf()),
@@ -143,7 +144,7 @@ mod tests {
     fn pi_probe_falls_back_to_user_level_expert_in_dot_pi_agent_agents() {
         let home = tempdir().expect("home tempdir");
         let project = tempdir().expect("project tempdir");
-        write_pi_expert(
+        write_expert(
             &home.path().join(".pi").join("agent").join("agents"),
             "rust-expert",
         );
@@ -192,6 +193,85 @@ mod tests {
             "missing",
             &ProbeContext {
                 session_id: "pi:s1",
+                project_root: Some(project.path()),
+            },
+        ));
+    }
+
+    #[test]
+    fn opencode_probe_finds_project_level_expert_in_dot_opencode_agents() {
+        let home = tempdir().expect("home tempdir");
+        let project = tempdir().expect("project tempdir");
+        write_expert(
+            &project.path().join(".opencode").join("agents"),
+            "rust-expert",
+        );
+
+        let env = StubEnvProbe {
+            home: Some(home.path().to_path_buf()),
+        };
+        let probe = HostAgentDirProbe::from_env(&env);
+        let ctx = ProbeContext {
+            session_id: "opencode:s1",
+            project_root: Some(project.path()),
+        };
+
+        assert!(probe.is_installed("rust-expert", &ctx));
+    }
+
+    #[test]
+    fn opencode_probe_falls_back_to_user_level_expert_in_dot_config_opencode_agents() {
+        let home = tempdir().expect("home tempdir");
+        let project = tempdir().expect("project tempdir");
+        write_expert(
+            &home.path().join(".config").join("opencode").join("agents"),
+            "rust-expert",
+        );
+
+        let env = StubEnvProbe {
+            home: Some(home.path().to_path_buf()),
+        };
+        let probe = HostAgentDirProbe::from_env(&env);
+
+        assert!(probe.is_installed(
+            "rust-expert",
+            &ProbeContext {
+                session_id: "opencode:s1",
+                project_root: Some(project.path()),
+            },
+        ));
+        assert!(probe.is_installed(
+            "rust-expert",
+            &ProbeContext {
+                session_id: "opencode:s1",
+                project_root: None,
+            },
+        ));
+    }
+
+    #[test]
+    fn opencode_probe_returns_false_when_expert_is_absent() {
+        let home = tempdir().expect("home tempdir");
+        let project = tempdir().expect("project tempdir");
+
+        let env_with_home = StubEnvProbe {
+            home: Some(home.path().to_path_buf()),
+        };
+        let probe_with_home = HostAgentDirProbe::from_env(&env_with_home);
+        assert!(!probe_with_home.is_installed(
+            "missing",
+            &ProbeContext {
+                session_id: "opencode:s1",
+                project_root: Some(project.path()),
+            },
+        ));
+
+        let env_without_home = StubEnvProbe { home: None };
+        let probe_without_home = HostAgentDirProbe::from_env(&env_without_home);
+        assert!(!probe_without_home.is_installed(
+            "missing",
+            &ProbeContext {
+                session_id: "opencode:s1",
                 project_root: Some(project.path()),
             },
         ));
