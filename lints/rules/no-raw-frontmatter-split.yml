@@ -1,0 +1,41 @@
+id: no-raw-frontmatter-split
+language: Rust
+severity: error
+files:
+  - "crates/**/src/**/*.rs"
+ignores:
+  - "crates/forge-infra/src/frontmatter.rs"
+message: "禁止手写裸 frontmatter 定界符拆分（strip_prefix(\"---\\n\") / split_once(\"\\n---\\n\") / find(\"\\n---\")）"
+note: |
+  修复：统一调用 forge_infra::frontmatter::{split, split_parts, field}，
+  天然兼容 LF（---\n）与 Windows CRLF（---\r\n）定界符；禁止在业务代码中手写裸 "---\n" / "\n---" 拆分。
+rule:
+  any:
+    - pattern: $OBJ.strip_prefix($ARG)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^"---(\\r\\n|\\n)"$'
+    - pattern: $OBJ.split_once($ARG)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^"(\\r\\n|\\n)---(\\r\\n|\\n)?"$'
+    - pattern: $OBJ.find($ARG)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^"(\\r\\n|\\n)---(\\r\\n|\\n)?"$'
+    - pattern: $OBJ.strip_suffix($ARG)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^"(\\r\\n|\\n)---"$'
