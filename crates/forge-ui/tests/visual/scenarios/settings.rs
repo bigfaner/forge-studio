@@ -121,44 +121,54 @@ pub(super) fn store_saved_path(path: Option<&Path>) {
     .expect("预置 Forge CLI 设置");
 }
 
-fn write_walk_bin(name: &str, executable: bool) -> PathBuf {
-    let path = catalog::forge_home().join("walk-bin").join(name);
-    std::fs::create_dir_all(path.parent().expect("替身目录")).expect("创建替身目录");
-    if executable {
-        write_executable_stub(&path);
-    } else {
-        std::fs::write(&path, b"not executable").expect("写入替身 CLI");
-    }
-    path
+fn walk_bin(name: &str) -> PathBuf {
+    catalog::forge_home().join("walk-bin").join(name)
 }
 
-#[cfg(unix)]
-fn write_executable_stub(path: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::write(path, b"#!/bin/sh\nexit 1\n").expect("写入替身 CLI");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .expect("替身 CLI 可执行");
+/// 身份探针会真的执行替身，且只有退出码 0、stdout 单行 semver 才算 Forge 身份，
+/// 故用 rustc 编译成真实可执行文件而非脚本或占位文件。
+fn compile_forge_stub(exe: &Path) -> PathBuf {
+    std::fs::create_dir_all(exe.parent().expect("替身目录")).expect("创建替身目录");
+    let source = exe.with_extension("fixture.rs");
+    std::fs::write(
+        &source,
+        "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"version\") {\n        println!(\"0.5.0\");\n    }\n}\n",
+    )
+    .expect("写替身源码");
+    let rustc = PathBuf::from(env!("CARGO"))
+        .with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+    let output = std::process::Command::new(rustc)
+        .args([
+            "--crate-name",
+            "forge_cli_fixture",
+            "--edition",
+            "2021",
+            "-o",
+        ])
+        .arg(exe)
+        .arg(&source)
+        .output()
+        .expect("编译替身 CLI");
+    assert!(
+        output.status.success(),
+        "替身 CLI 编译失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::remove_file(&source).expect("清理替身源码");
+    exe.to_path_buf()
 }
 
-/// 替身必须是合法 PE：身份探针会真的执行它，非 PE 文件会弹系统硬错误框并阻塞 CreateProcess。
-/// `hostname.exe` 是只读工具，带 `version` 参数即以退出码 1 退出且无输出，与 Unix 分支等价。
-#[cfg(windows)]
-fn write_executable_stub(path: &Path) {
-    let source = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
-        .join("System32")
-        .join("hostname.exe");
-    std::fs::copy(&source, path)
-        .unwrap_or_else(|e| panic!("复制替身 CLI {} 失败：{e}", source.display()));
-}
-
-/// 存在且可执行的替身 CLI（同一临时根内），供「已保存路径」与 MCP 过期比对使用。
+/// 真 Forge 身份的替身 CLI（同一临时根内），供「已保存路径」与 MCP 过期比对使用。
 pub(super) fn stub_cli() -> PathBuf {
-    write_walk_bin("forge-cli.exe", true)
+    compile_forge_stub(&walk_bin("forge-cli.exe"))
 }
 
 /// 存在但不可执行的已保存路径：解析器 fail-closed，Forge CLI 定位为「未找到」。
 pub(super) fn plain_cli() -> PathBuf {
-    write_walk_bin("forge-cli.txt", false)
+    let path = walk_bin("forge-cli.txt");
+    std::fs::create_dir_all(path.parent().expect("替身目录")).expect("创建替身目录");
+    std::fs::write(&path, b"not executable").expect("写入替身 CLI");
+    path
 }
 
 /// Codex 用户级 `~/.codex/config.toml` 里登记一条 command 过期的 forge 条目
@@ -560,35 +570,9 @@ mod windows {
 
     /// 根目录位（自动探测首选）放一个真能应答 `version` 的替身 CLI，定位级别为 forge-root-bin。
     fn write_forge_fixture() -> PathBuf {
-        let exe = forge_infra::forge_home::forge_cli_path(&catalog::forge_home());
-        std::fs::create_dir_all(exe.parent().expect("bin 目录")).expect("创建 bin 目录");
-        let source = exe.with_extension("fixture.rs");
-        std::fs::write(
-            &source,
-            "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"version\") {\n        println!(\"0.5.0\");\n    }\n}\n",
-        )
-        .expect("写 CLI 夹具源码");
-        let rustc = PathBuf::from(env!("CARGO"))
-            .with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX));
-        let output = std::process::Command::new(rustc)
-            .args([
-                "--crate-name",
-                "forge_cli_fixture",
-                "--edition",
-                "2021",
-                "-o",
-            ])
-            .arg(&exe)
-            .arg(&source)
-            .output()
-            .expect("编译 CLI 夹具");
-        assert!(
-            output.status.success(),
-            "CLI 夹具编译失败：{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        std::fs::remove_file(&source).expect("清理 CLI 夹具源码");
-        exe
+        compile_forge_stub(&forge_infra::forge_home::forge_cli_path(
+            &catalog::forge_home(),
+        ))
     }
 
     pub(super) fn toggle_scenario() -> Scenario {
