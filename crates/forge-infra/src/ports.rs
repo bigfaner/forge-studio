@@ -190,6 +190,7 @@ impl EnvProbe for SystemProbe {
             .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
     }
 
+    #[cfg(feature = "paths")]
     fn is_forge_cli(&self, path: &Path) -> bool {
         self.path_is_executable(path) && crate::forge_home::probe_forge_cli_identity(path)
     }
