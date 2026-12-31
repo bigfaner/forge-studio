@@ -14,8 +14,10 @@ use tempfile::TempDir;
 use forge_agents::{
     Agent, AgentDefinition, ExpertFormat, FieldSpec, HookEntry, HookEntryView, HookFieldDoc,
     HooksShape, MCP_DESCRIPTION, MCP_DISPLAY_NAME, MCP_SERVICE_NAME, Scope, ViewStatus,
-    entry_preview, expert_file, expert_view, hook_view,
-    install::{McpRegistered, McpRegisteredEntry, mcp_registered, mcp_registration},
+    entry_preview, expert_file, expert_view, external_hooks, hook_view,
+    install::{
+        McpRegistered, McpRegisteredEntry, mcp_registered, mcp_registration, uninstall_hook_entry,
+    },
     installed_entries, mcp_view, render_expert, render_skill_files, skill_view,
 };
 
@@ -772,4 +774,120 @@ fn mcp_view_reports_stale_and_registered_facts() {
     assert_eq!(unlocated.registered, Ok(McpRegistered::Registered(entry)));
     assert_eq!(unlocated.command, None);
     assert_eq!(unlocated.registration.entry_text, None);
+}
+
+#[test]
+fn opencode_hook_view_and_external_hooks_contract() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let exe = exe_of(&home);
+    let agent = Agent::OpenCode;
+    let definition = agent.definition();
+
+    for scope in [Scope::User, Scope::Project] {
+        let root = if scope == Scope::Project {
+            project.path()
+        } else {
+            home.path()
+        };
+        let file = definition.install.layout(scope).hooks_file.resolve(root);
+        assert!(file.ends_with("plugins/forge.ts"));
+
+        let initial_view = hook_view(agent, &file, &exe);
+        assert_eq!(initial_view.status, ViewStatus::Ready);
+        assert_eq!(initial_view.hooks_file, file);
+        assert_eq!(initial_view.entries.len(), HookEntry::ALL.len());
+        for entry_view in &initial_view.entries {
+            assert!(entry_view.supported);
+            assert_eq!(entry_view.installed, Ok(false));
+        }
+        assert_eq!(
+            external_hooks(agent, scope, root),
+            Ok(Vec::new()),
+            "未安装时 external_hooks 应返回空列表"
+        );
+
+        drive(agent, scope, false, home.path(), project.path(), &exe);
+        assert!(file.exists());
+
+        let installed_view = hook_view(agent, &file, &exe);
+        assert_eq!(installed_view.status, ViewStatus::Ready);
+        for (&entry, entry_view) in HookEntry::ALL.iter().zip(&installed_view.entries) {
+            assert!(entry_view.supported);
+            assert_eq!(entry_view.installed, Ok(true));
+            let expected_preview: Value =
+                serde_json::from_str(&entry_preview(definition, entry, &exe))
+                    .expect("读面预览应为合法 JSON");
+            let actual_preview: Value =
+                serde_json::from_str(&entry_view.preview).expect("视图预览应为合法 JSON");
+            assert_eq!(actual_preview, expected_preview);
+        }
+        assert_eq!(
+            external_hooks(agent, scope, root),
+            Ok(Vec::new()),
+            "ManagedScript 形态的 external_hooks 应始终返回空列表"
+        );
+
+        uninstall_hook_entry(agent, scope, root, HookEntry::Stop, &mut |_, _| {})
+            .expect("单条卸载 Stop 应成功");
+        let partial_view = hook_view(agent, &file, &exe);
+        assert_eq!(partial_view.status, ViewStatus::Ready);
+        for entry_view in &partial_view.entries {
+            assert_eq!(
+                entry_view.installed,
+                Ok(entry_view.entry != HookEntry::Stop),
+                "部分卸载后视图应准确反映各条目状态"
+            );
+        }
+
+        drive(agent, scope, true, home.path(), project.path(), &exe);
+        assert!(!file.exists());
+        let after_view = hook_view(agent, &file, &exe);
+        assert_eq!(after_view.status, ViewStatus::Ready);
+        for entry_view in &after_view.entries {
+            assert_eq!(entry_view.installed, Ok(false));
+        }
+        assert_eq!(external_hooks(agent, scope, root), Ok(Vec::new()));
+    }
+}
+
+#[test]
+fn opencode_hook_view_reports_unavailable_on_malformed_script() {
+    let project = TempDir::new().expect("临时项目");
+    let exe = project.path().join("bin").join("forge");
+    let agent = Agent::OpenCode;
+    let file = agent
+        .definition()
+        .install
+        .layout(Scope::Project)
+        .hooks_file
+        .resolve(project.path());
+    fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
+
+    for content in [
+        "export default function userPlugin() {}\n",
+        "/* forge-studio:managed-hook:begin\n{broken\nforge-studio:managed-hook:end */\n",
+    ] {
+        fs::write(&file, content).expect("写入异常脚本");
+        let view = hook_view(agent, &file, &exe);
+        let reason = match &view.status {
+            ViewStatus::Unavailable(reason) => reason,
+            ViewStatus::Ready => panic!("损坏或无标记脚本应使视图不可用"),
+        };
+        assert!(
+            reason.starts_with("forge.ts "),
+            "不可用原因应带文件名前缀：{reason}"
+        );
+        for entry_view in &view.entries {
+            assert!(
+                matches!(&entry_view.installed, Err(text) if text == reason),
+                "每个条目的已装状态都应携带同一不可用原因"
+            );
+        }
+        assert_eq!(
+            external_hooks(agent, Scope::Project, project.path()),
+            Ok(Vec::new()),
+            "ManagedScript 形态的 external_hooks 不受文件损坏影响，应返回空列表"
+        );
+    }
 }
