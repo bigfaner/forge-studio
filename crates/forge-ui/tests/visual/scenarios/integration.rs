@@ -1213,12 +1213,55 @@ fn clear_pi_dirs() -> Step {
     }
 }
 
+fn mcp_page_dual_scope_steps(
+    agent: Agent,
+    expected_format: &'static str,
+    snapshot_name: &'static str,
+) -> Vec<Step> {
+    let display_name = agent.definition().identity.display_name;
+    let ix = agent_card_ix(display_name);
+    let expected_selected = format!("selected: Some(\"{display_name}\")");
+    let mut steps = click_sidebar(PageId::Mcp);
+    steps.extend([
+        click("打开 MCP Agent 选择器", id("mcp-agent-picker")),
+        settle_when(
+            "MCP 下拉目标 Agent 选项可见",
+            move |_, window, _| select_row_visible(window, 0, ix),
+        ),
+        click("MCP 页选择目标 Agent", Anchor::By(select_row(0, ix))),
+        settle_when(
+            "MCP 页选中目标 Agent 且正本卡收敛",
+            move |studio, window, cx| {
+                let selected = page_of(studio, PageId::Mcp)
+                    .downcast::<forge_ui::mcp_page::McpPage>()
+                    .is_ok_and(|p| format!("{:?}", p.read(cx)).contains(&expected_selected));
+                !select_row_visible(window, 0, ix)
+                    && selected
+                    && visible(window, "mcp-card")
+                    && visible(window, "mcp-copy-snippet")
+                    && visible(window, "tag-项目级 · 已登记")
+            },
+        ),
+        Step::ExpectState(Box::new(move |_, window, _| {
+            assert_eq!(
+                forge_ui::mcp_page::format_label(agent.definition().install.user.mcp.format),
+                expected_format
+            );
+            assert!(
+                visible(window, "tag-用户级 · 未登记")
+                    && visible(window, "tag-项目级 · 已登记")
+                    && visible(window, "mcp-copy-snippet"),
+                "MCP 页应展示 {display_name} 的用户级未登记、项目级已登记与配置片段"
+            );
+        })),
+        Step::Snapshot(snapshot_name),
+    ]);
+    steps
+}
+
 fn pi_dual_scope_scenario() -> Scenario {
-    let pi_ix = agent_card_ix("Pi");
     let mut steps = vec![
-        Step::Resize {
-            size: CLI_VIEWPORT,
-        },
+        Step::Resize { size: CLI_VIEWPORT },
         Step::ExpectState(expect_viewport(CLI_VIEWPORT)),
         clear_pi_dirs(),
     ];
@@ -1236,9 +1279,10 @@ fn pi_dual_scope_scenario() -> Scenario {
         Step::Snapshot("pi-user-dialog"),
     ]);
     steps.extend(choose_project_scope());
-    steps.push(settle_when("项目级托管块说明更新", |_, window, _| {
-        text_under(window, "overall-blocks").contains("不涉及指令托管块")
-    }));
+    steps.push(settle_when(
+        "项目级托管块说明更新",
+        |_, window, _| text_under(window, "overall-blocks").contains("不涉及指令托管块"),
+    ));
     steps.extend(confirm_and_settle(
         "Pi 项目级安装回流",
         "confirm-install",
@@ -1252,13 +1296,21 @@ fn pi_dual_scope_scenario() -> Scenario {
             let mcp_json = project_pi.join("mcp.json");
             let forge_ts = project_pi.join("extensions").join("forge.ts");
             assert!(mcp_json.is_file(), "项目级 .pi/mcp.json 应已落盘");
-            assert!(forge_ts.is_file(), "项目级 .pi/extensions/forge.ts 应已落盘");
+            assert!(
+                forge_ts.is_file(),
+                "项目级 .pi/extensions/forge.ts 应已落盘"
+            );
             assert!(
                 !project_pi.join("AGENTS.md").exists(),
                 "项目级不应创建 .pi/AGENTS.md"
             );
             assert!(
-                !home.join(".pi").join("agent").join("extensions").join("forge.ts").exists(),
+                !home
+                    .join(".pi")
+                    .join("agent")
+                    .join("extensions")
+                    .join("forge.ts")
+                    .exists(),
                 "用户级 forge.ts 不应被写入"
             );
             let mcp_raw = std::fs::read_to_string(&mcp_json).expect("读取 .pi/mcp.json");
@@ -1272,39 +1324,121 @@ fn pi_dual_scope_scenario() -> Scenario {
         })),
         Step::Snapshot("pi-project-installed"),
     ]);
-    steps.extend(click_sidebar(PageId::Mcp));
+    steps.extend(mcp_page_dual_scope_steps(
+        Agent::Pi,
+        "JSON 条目（直连暴露）",
+        "pi-mcp-direct-label",
+    ));
+    steps.push(clear_pi_dirs());
+    scenario("integration-pi-dual-scope", steps)
+}
+
+fn clear_opencode_dirs() -> Step {
+    Step::Act {
+        describe: "清理隔离目录中的 OpenCode 产物",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            for dir in [
+                home.join(".config").join("opencode"),
+                home.join("project").join(".opencode"),
+            ] {
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir).expect("清理 OpenCode 目录");
+                }
+            }
+        }),
+    }
+}
+
+fn opencode_dual_scope_scenario() -> Scenario {
+    assert_eq!(
+        agent_card_ix("OpenCode"),
+        4,
+        "OpenCode 应排在 AGENT_PICKER_ORDER 第 5 位"
+    );
+    let mut steps = vec![
+        Step::Resize { size: CLI_VIEWPORT },
+        Step::ExpectState(expect_viewport(CLI_VIEWPORT)),
+        clear_opencode_dirs(),
+    ];
+    steps.extend(badge_fixture_steps(PageId::Integration));
+    steps.extend(pick_agent("OpenCode"));
+    steps.extend(open_install_dialog());
     steps.extend([
-        click("打开 MCP Agent 选择器", id("mcp-agent-picker")),
-        settle_when("MCP 下拉 Pi 选项可见", move |_, window, _| {
-            select_row_visible(window, 0, pi_ix)
-        }),
-        click("MCP 页选择 Pi", Anchor::By(select_row(0, pi_ix))),
-        settle_when("MCP 页选中 Pi 且正本卡收敛", move |studio, window, cx| {
-            let selected_pi = page_of(studio, PageId::Mcp)
-                .downcast::<forge_ui::mcp_page::McpPage>()
-                .is_ok_and(|p| format!("{:?}", p.read(cx)).contains("selected: Some(\"Pi\")"));
-            !select_row_visible(window, 0, pi_ix)
-                && selected_pi
-                && visible(window, "mcp-card")
-                && visible(window, "mcp-copy-snippet")
-                && visible(window, "tag-项目级 · 已登记")
-        }),
         Step::ExpectState(Box::new(|_, window, _| {
-            assert_eq!(
-                forge_ui::mcp_page::format_label(Agent::Pi.definition().install.user.mcp.format),
-                "JSON 条目（直连暴露）"
-            );
+            let blocks = text_under(window, "overall-blocks");
             assert!(
-                visible(window, "tag-用户级 · 未登记")
-                    && visible(window, "tag-项目级 · 已登记")
-                    && visible(window, "mcp-copy-snippet"),
-                "MCP 页应展示 Pi 的用户级未登记、项目级已登记与配置片段"
+                blocks.contains("AGENTS.md"),
+                "用户级默认应提示 AGENTS.md 托管块，实际：{blocks}"
             );
         })),
-        Step::Snapshot("pi-mcp-direct-label"),
-        clear_pi_dirs(),
+        Step::Snapshot("opencode-user-dialog"),
     ]);
-    scenario("integration-pi-dual-scope", steps)
+    steps.extend(choose_project_scope());
+    steps.push(settle_when(
+        "项目级托管块说明更新",
+        |_, window, _| text_under(window, "overall-blocks").contains("不涉及指令托管块"),
+    ));
+    steps.extend(confirm_and_settle(
+        "OpenCode 项目级安装回流",
+        "confirm-install",
+        "执行安装",
+    ));
+    steps.extend([
+        settle_toasts("OpenCode 项目级安装 toast 到场", 1),
+        Step::ExpectState(Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            let project_opencode = home.join("project").join(".opencode");
+            let mcp_json = project_opencode.join("opencode.json");
+            let forge_ts = project_opencode.join("plugins").join("forge.ts");
+            assert!(
+                mcp_json.is_file(),
+                "项目级 .opencode/opencode.json 应已落盘"
+            );
+            assert!(
+                forge_ts.is_file(),
+                "项目级 .opencode/plugins/forge.ts 应已落盘"
+            );
+            assert!(
+                !project_opencode.join("AGENTS.md").exists(),
+                "项目级不应创建 .opencode/AGENTS.md"
+            );
+            assert!(
+                !home
+                    .join(".config")
+                    .join("opencode")
+                    .join("plugins")
+                    .join("forge.ts")
+                    .exists(),
+                "用户级 forge.ts 不应被写入"
+            );
+            let mcp_raw = std::fs::read_to_string(&mcp_json).expect("读取 .opencode/opencode.json");
+            let mcp_val: serde_json::Value =
+                serde_json::from_str(&mcp_raw).expect("解析 .opencode/opencode.json");
+            assert_eq!(
+                mcp_val["mcp"]["forge"]["type"].as_str(),
+                Some("local"),
+                "OpenCode opencode.json 应包含 mcp.forge.type = local"
+            );
+            let cmd = mcp_val["mcp"]["forge"]["command"]
+                .as_array()
+                .expect("OpenCode mcp.forge.command 应为数组");
+            assert_eq!(cmd.len(), 2, "OpenCode command 应为 2 元数组");
+            assert_eq!(cmd[1].as_str(), Some("mcp"));
+            assert!(
+                mcp_val["mcp"]["forge"]["environment"]["FORGE_HOME"].is_null(),
+                "OpenCode 配置不应写死 environment.FORGE_HOME"
+            );
+        })),
+        Step::Snapshot("opencode-project-installed"),
+    ]);
+    steps.extend(mcp_page_dual_scope_steps(
+        Agent::OpenCode,
+        "OpenCode JSON",
+        "opencode-mcp-label",
+    ));
+    steps.push(clear_opencode_dirs());
+    scenario("integration-opencode-dual-scope", steps)
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
@@ -1395,6 +1529,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             external_config_scenario(),
             mcp_stale_scenario(),
             pi_dual_scope_scenario(),
+            opencode_dual_scope_scenario(),
         ])
         .collect()
 }

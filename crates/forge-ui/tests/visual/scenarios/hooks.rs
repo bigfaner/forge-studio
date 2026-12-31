@@ -11,9 +11,8 @@ use gpui_kit::{App, ElementId, SharedString, Size, Window, point, px, size};
 
 use super::skills::badge_fixture_steps;
 use super::support::{
-    agent_card_ix, click, click_sidebar, expect_picker_leading, expect_viewport,
-    integration_state, page_of, scenario, scenarios_on, select_agent, select_row,
-    select_row_visible,
+    agent_card_ix, click, click_sidebar, expect_picker_leading, expect_viewport, integration_state,
+    page_of, scenario, scenarios_on, select_agent, select_row, select_row_visible,
 };
 use forge_ui::Studio;
 use forge_ui::catalog;
@@ -150,7 +149,10 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             && el.bounds().bottom() <= window.viewport_size().height - px(28.)
                     })
             }),
-            click("展开折叠线以下 Stop Hook 卡片", id("hooks-card-header-stop")),
+            click(
+                "展开折叠线以下 Stop Hook 卡片",
+                id("hooks-card-header-stop"),
+            ),
             settle_when("Stop 预览展开", |_, window, _| {
                 window
                     .try_find(ElementId::from("hooks-preview-stop"))
@@ -185,7 +187,10 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         vec![default_cards, expand_and_scroll, agent_switch],
     )
     .into_iter()
-    .chain([pi_single_toggle_scenario()])
+    .chain([
+        pi_single_toggle_scenario(),
+        opencode_single_toggle_scenario(),
+    ])
     .collect()
 }
 
@@ -208,6 +213,14 @@ fn pi_project_forge_ts() -> PathBuf {
         .join("forge.ts")
 }
 
+fn opencode_project_forge_ts() -> PathBuf {
+    catalog::forge_home()
+        .join("project")
+        .join(".opencode")
+        .join("plugins")
+        .join("forge.ts")
+}
+
 fn clear_pi_dirs() -> Step {
     Step::Act {
         describe: "清理隔离目录中的 Pi 产物",
@@ -216,6 +229,23 @@ fn clear_pi_dirs() -> Step {
             for dir in [home.join(".pi"), home.join("project").join(".pi")] {
                 if dir.exists() {
                     std::fs::remove_dir_all(&dir).expect("清理 Pi 目录");
+                }
+            }
+        }),
+    }
+}
+
+fn clear_opencode_dirs() -> Step {
+    Step::Act {
+        describe: "清理隔离目录中的 OpenCode 产物",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            for dir in [
+                home.join(".config").join("opencode"),
+                home.join("project").join(".opencode"),
+            ] {
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir).expect("清理 OpenCode 目录");
                 }
             }
         }),
@@ -252,19 +282,22 @@ fn integration_row_text(window: &Window, row: usize) -> Option<String> {
         .map(|t| t.text().to_owned())
 }
 
-fn pick_pi_in_integration() -> Vec<Step> {
-    let pi_ix = agent_card_ix("Pi");
+fn pick_agent_in_integration(display_name: &'static str) -> Vec<Step> {
+    let ix = agent_card_ix(display_name);
     vec![
         integration_ready(),
         click("打开集成页 Agent 选择器", id("integration-agent-picker")),
-        settle_when("集成页 Pi 选项可见", move |_, window, _| {
-            select_row_visible(window, 0, pi_ix)
+        settle_when("集成页目标 Agent 选项可见", move |_, window, _| {
+            select_row_visible(window, 0, ix)
         }),
-        click("集成页选择 Pi", Anchor::By(select_row(0, pi_ix))),
-        settle_when("集成页选中 Pi 收敛", move |studio, window, cx| {
-            integration_state(studio, cx).selected_agent.as_deref() == Some("Pi")
-                && !select_row_visible(window, 0, pi_ix)
-        }),
+        click("集成页选择目标 Agent", Anchor::By(select_row(0, ix))),
+        settle_when(
+            "集成页选中目标 Agent 收敛",
+            move |studio, window, cx| {
+                integration_state(studio, cx).selected_agent.as_deref() == Some(display_name)
+                    && !select_row_visible(window, 0, ix)
+            },
+        ),
         integration_ready(),
     ]
 }
@@ -275,8 +308,7 @@ fn filter_hook_rows() -> Vec<Step> {
         Step::Keystrokes { text: "h o o k" },
         settle_when("筛选后 4 条 Hook 行可见", |_, window, _| {
             (0..4).all(|ix| {
-                integration_row_text(window, ix)
-                    .is_some_and(|t| t.contains("Hook · Forge 内置"))
+                integration_row_text(window, ix).is_some_and(|t| t.contains("Hook · Forge 内置"))
             })
         }),
     ]
@@ -289,8 +321,7 @@ fn uninstall_project_hook(prefix: &'static str) -> Vec<Step> {
             action: Box::new(move |_, window, cx| {
                 let ix = (0..4)
                     .find(|ix| {
-                        integration_row_text(window, *ix)
-                            .is_some_and(|t| t.starts_with(prefix))
+                        integration_row_text(window, *ix).is_some_and(|t| t.starts_with(prefix))
                     })
                     .unwrap_or_else(|| panic!("应找到 {prefix} Hook 行"));
                 let key = ElementId::from(SharedString::from(format!(
@@ -307,10 +338,10 @@ fn uninstall_project_hook(prefix: &'static str) -> Vec<Step> {
     ]
 }
 
-fn install_pi_project_fixture() -> Step {
+fn install_project_fixture(agent: Agent) -> Step {
     Step::Act {
-        describe: "经生产写径预装 Pi 项目级（4 条 Hook 全开）",
-        action: Box::new(|_, _, _| {
+        describe: "经生产写径预装项目级（4 条 Hook 全开）",
+        action: Box::new(move |_, _, _| {
             let home = catalog::forge_home();
             let exe = std::env::current_exe().expect("当前测试进程可执行路径");
             let request = InstallRequest {
@@ -328,27 +359,38 @@ fn install_pi_project_fixture() -> Step {
                 custom_skills: &[],
                 custom_experts: &[],
             };
-            install_run(Agent::Pi, &request, &mut |_, _| {})
-                .expect("经生产写径预装 Pi 项目级");
+            install_run(agent, &request, &mut |_, _| {}).expect("经生产写径预装项目级");
         }),
     }
 }
 
-fn hooks_page_pi_expand_steps(pi_ix: usize) -> Vec<Step> {
+fn hooks_page_expand_steps(
+    agent: Agent,
+    expected_suffix: &'static str,
+    snapshot_name: &'static str,
+) -> Vec<Step> {
+    let display_name = agent.definition().identity.display_name;
+    let ix = agent_card_ix(display_name);
     vec![
         click("打开 Hooks 页 Agent 选择器", id("hooks-agent-picker")),
-        settle_when("Hooks 下拉 Pi 选项可见", move |_, window, _| {
-            select_row_visible(window, 0, pi_ix)
-        }),
-        click("Hooks 页选择 Pi", Anchor::By(select_row(0, pi_ix))),
-        settle_when("Hooks 页选中 Pi 收敛", move |studio, window, cx| {
-            hooks_state(studio, cx).selected_agent == Some("Pi")
-                && !select_row_visible(window, 0, pi_ix)
-        }),
-        Step::ExpectState(Box::new(|_, window, _| {
+        settle_when(
+            "Hooks 下拉目标 Agent 选项可见",
+            move |_, window, _| select_row_visible(window, 0, ix),
+        ),
+        click("Hooks 页选择目标 Agent", Anchor::By(select_row(0, ix))),
+        settle_when(
+            "Hooks 页选中目标 Agent 收敛",
+            move |studio, window, cx| {
+                hooks_state(studio, cx).selected_agent == Some(display_name)
+                    && !select_row_visible(window, 0, ix)
+            },
+        ),
+        Step::ExpectState(Box::new(move |_, window, _| {
             for key in HOOK_KEYS {
                 let card = window
-                    .try_find(ElementId::from(SharedString::from(format!("hooks-card-{key}"))))
+                    .try_find(ElementId::from(SharedString::from(format!(
+                        "hooks-card-{key}"
+                    ))))
                     .unwrap_or_else(|| panic!("hooks-card-{key} 应在场"));
                 assert!(card.visible(), "hooks-card-{key} 应可见");
                 assert!(
@@ -357,15 +399,15 @@ fn hooks_page_pi_expand_steps(pi_ix: usize) -> Vec<Step> {
                             "hooks-card-unsupported-{key}"
                         ))))
                         .is_none(),
-                    "Pi 受支持卡 {key} 不应显示不支持胶囊"
+                    "{display_name} 受支持卡 {key} 不应显示不支持胶囊"
                 );
             }
         })),
         click(
-            "展开 Pi PreToolUse Hook 卡片",
+            "展开 PreToolUse Hook 卡片",
             id("hooks-card-header-pre-tool-use"),
         ),
-        settle_when("Pi PreToolUse 预览展开", |_, window, _| {
+        settle_when("PreToolUse 预览展开", |_, window, _| {
             window
                 .try_find(ElementId::from("hooks-preview-pre-tool-use"))
                 .is_some_and(|el| el.visible())
@@ -373,7 +415,7 @@ fn hooks_page_pi_expand_steps(pi_ix: usize) -> Vec<Step> {
                     .try_find(ElementId::from("hooks-kv-target"))
                     .is_some_and(|el| el.visible())
         }),
-        Step::ExpectState(Box::new(|_, window, _| {
+        Step::ExpectState(Box::new(move |_, window, _| {
             assert!(
                 window
                     .try_find(ElementId::from("hooks-kv-target"))
@@ -387,32 +429,31 @@ fn hooks_page_pi_expand_steps(pi_ix: usize) -> Vec<Step> {
                 "Hooks 页展开后落点路径、预览与复制按钮应全部可见"
             );
             assert!(
-                Agent::Pi
+                agent
                     .definition()
                     .install
                     .project
                     .hooks_file
                     .0
-                    .ends_with("extensions/forge.ts"),
-                "Pi Hooks 落点应指向 extensions/forge.ts"
+                    .ends_with(expected_suffix),
+                "{display_name} Hooks 落点应指向 {expected_suffix}"
             );
         })),
-        Step::Snapshot("pi-hooks-page-expanded"),
+        Step::Snapshot(snapshot_name),
     ]
 }
 
 fn pi_single_toggle_scenario() -> Scenario {
-    let pi_ix = agent_card_ix("Pi");
     let mut steps = vec![
         Step::Resize {
             size: HOOKS_VIEWPORT,
         },
         Step::ExpectState(expect_viewport(HOOKS_VIEWPORT)),
         clear_pi_dirs(),
-        install_pi_project_fixture(),
+        install_project_fixture(Agent::Pi),
     ];
     steps.extend(badge_fixture_steps(PageId::Integration));
-    steps.extend(pick_pi_in_integration());
+    steps.extend(pick_agent_in_integration("Pi"));
     steps.extend(filter_hook_rows());
     steps.extend(uninstall_project_hook("Stop|"));
     steps.extend([
@@ -435,9 +476,13 @@ fn pi_single_toggle_scenario() -> Scenario {
         Step::Snapshot("pi-hooks-partial-off"),
     ]);
     steps.extend(click_sidebar(PageId::Hooks));
-    steps.extend(hooks_page_pi_expand_steps(pi_ix));
+    steps.extend(hooks_page_expand_steps(
+        Agent::Pi,
+        "extensions/forge.ts",
+        "pi-hooks-page-expanded",
+    ));
     steps.extend(click_sidebar(PageId::Integration));
-    steps.extend(pick_pi_in_integration());
+    steps.extend(pick_agent_in_integration("Pi"));
     steps.extend(filter_hook_rows());
     steps.extend(uninstall_project_hook("PreToolUse"));
     steps.extend(uninstall_project_hook("SubagentStart"));
@@ -445,7 +490,10 @@ fn pi_single_toggle_scenario() -> Scenario {
     steps.extend([
         Step::ExpectState(Box::new(|_, window, _| {
             let path = pi_project_forge_ts();
-            assert!(!path.exists(), "全部 4 条 Hook 卸载后 forge.ts 应被物理删除");
+            assert!(
+                !path.exists(),
+                "全部 4 条 Hook 卸载后 forge.ts 应被物理删除"
+            );
             for ix in 0..4 {
                 let act = window.find(ElementId::from(SharedString::from(format!(
                     "integration-row-{ix}-project-act"
@@ -457,4 +505,68 @@ fn pi_single_toggle_scenario() -> Scenario {
         clear_pi_dirs(),
     ]);
     scenario("hooks-pi-single-toggle", steps)
+}
+
+fn opencode_single_toggle_scenario() -> Scenario {
+    let mut steps = vec![
+        Step::Resize {
+            size: HOOKS_VIEWPORT,
+        },
+        Step::ExpectState(expect_viewport(HOOKS_VIEWPORT)),
+        clear_opencode_dirs(),
+        install_project_fixture(Agent::OpenCode),
+    ];
+    steps.extend(badge_fixture_steps(PageId::Integration));
+    steps.extend(pick_agent_in_integration("OpenCode"));
+    steps.extend(filter_hook_rows());
+    steps.extend(uninstall_project_hook("Stop|"));
+    steps.extend([
+        Step::ExpectState(Box::new(|_, _, _| {
+            let path = opencode_project_forge_ts();
+            assert!(path.is_file(), "关闭单条 stop 后 forge.ts 应仍在场");
+            let hooks = read_forge_ts_hooks(&path).expect("应能解析 forge.ts 托管配置头");
+            assert_eq!(
+                hooks.get("stop").and_then(serde_json::Value::as_bool),
+                Some(false)
+            );
+            for key in ["pre-tool-use", "worker-start", "worker-stop"] {
+                assert_eq!(
+                    hooks.get(key).and_then(serde_json::Value::as_bool),
+                    Some(true),
+                    "{key} 应保持 true"
+                );
+            }
+        })),
+        Step::Snapshot("opencode-hooks-partial-off"),
+    ]);
+    steps.extend(click_sidebar(PageId::Hooks));
+    steps.extend(hooks_page_expand_steps(
+        Agent::OpenCode,
+        "plugins/forge.ts",
+        "opencode-hooks-page-expanded",
+    ));
+    steps.extend(click_sidebar(PageId::Integration));
+    steps.extend(pick_agent_in_integration("OpenCode"));
+    steps.extend(filter_hook_rows());
+    steps.extend(uninstall_project_hook("PreToolUse"));
+    steps.extend(uninstall_project_hook("SubagentStart"));
+    steps.extend(uninstall_project_hook("SubagentStop"));
+    steps.extend([
+        Step::ExpectState(Box::new(|_, window, _| {
+            let path = opencode_project_forge_ts();
+            assert!(
+                !path.exists(),
+                "全部 4 条 Hook 卸载后 forge.ts 应被物理删除"
+            );
+            for ix in 0..4 {
+                let act = window.find(ElementId::from(SharedString::from(format!(
+                    "integration-row-{ix}-project-act"
+                ))));
+                assert_eq!(act.label(), Some("安装"), "行 {ix} 应回到未安装状态");
+            }
+        })),
+        Step::Snapshot("opencode-hooks-all-removed"),
+        clear_opencode_dirs(),
+    ]);
+    scenario("hooks-opencode-single-toggle", steps)
 }
