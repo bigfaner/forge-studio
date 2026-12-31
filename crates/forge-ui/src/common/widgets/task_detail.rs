@@ -620,6 +620,10 @@ fn open_task_artifact_dialog(
     });
 }
 
+fn evidence_link_color(theme: &gpui_kit::component::theme::Theme) -> gpui_kit::Hsla {
+    theme.link
+}
+
 fn clickable_file_list(
     id_prefix: &str,
     files: &[String],
@@ -631,7 +635,7 @@ fn clickable_file_list(
         return None;
     }
     let theme = cx.theme();
-    let accent = theme.accent;
+    let link_color = evidence_link_color(theme);
     let all_files = files.to_vec();
     Some(
         v_flex()
@@ -647,7 +651,7 @@ fn clickable_file_list(
                     .cursor_pointer()
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(11.5))
-                    .text_color(accent)
+                    .text_color(link_color)
                     .hover(gpui_kit::Styled::underline)
                     .child(file.clone())
                     .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1628,5 +1632,16 @@ mod tests {
                 .expect("doc sequence dialog should open with prev button");
         })
         .expect("verify doc sequence dialog");
+    }
+
+    #[gpui_kit::test]
+    fn evidence_link_color_uses_theme_link_not_accent(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let theme = cx.theme();
+            let color = evidence_link_color(theme);
+            assert_eq!(color, theme.link);
+            assert_ne!(color, theme.accent);
+        });
     }
 }
