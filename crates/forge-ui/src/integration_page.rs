@@ -5490,6 +5490,63 @@ description: First sentence. Second sentence.\n---\n",
     }
 
     #[gpui_kit::test]
+    fn ui_renders_overlong_builtin_path_with_middle_ellipsis(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        seed_codex_builtin_probe(user_root.path());
+        let (window, page_entity) = open_test_integration_window(
+            cx,
+            None,
+            home.path(),
+            user_root.path(),
+            Agent::Codex.definition().identity.display_name,
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page_entity.update(cx, |page, cx| {
+                page.status_filter = StatusFilter::AppBuiltin;
+                page.apply_filters(cx);
+                page.table.update(cx, |table, cx| {
+                    table.delegate_mut().storage_width = px(400.);
+                    table.refresh(cx);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let texts = gpui_kit::base::test_support::texts(window);
+            let observed = |key: &str| {
+                texts
+                    .iter()
+                    .find(|t| t.path().last() == Some(&ElementId::Name(key.to_owned().into())))
+                    .map(|t| t.text().to_owned())
+            };
+            let delegate = page_entity.read(cx).table.read(cx).delegate();
+            let data_ix = delegate
+                .rows
+                .iter()
+                .position(|row| {
+                    row.origin == IntegrationOrigin::AppBuiltin && row.source_detail == "系统"
+                })
+                .expect("long system builtin row");
+            let row_ix = delegate.table_index_for_data(data_ix);
+            let separator = std::path::MAIN_SEPARATOR_STR;
+            assert_eq!(
+                observed(&format!("integration-row-{row_ix}-builtin-cell-path")).as_deref(),
+                Some(format!(".codex{separator}…king{separator}SKILL.md").as_str()),
+                "内置行路径超过格宽时省略中段、保留两端"
+            );
+        })
+        .expect("update window");
+    }
+
+    #[gpui_kit::test]
     #[expect(
         clippy::too_many_lines,
         reason = "GPUI 集成测试串联弹窗、即时名称校验与异步纳管重扫"
