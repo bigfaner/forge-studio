@@ -106,7 +106,7 @@ mod tests {
         for name in scanned_source_files() {
             let text = std::fs::read_to_string(&name).expect("源文件应可读");
             let cleaned = strip_strings_comments_and_test_mods(&text);
-            for variant in ["ClaudeCode", "Antigravity", "Codex", "Pi"] {
+            for variant in ["ClaudeCode", "Antigravity", "Codex", "Pi", "OpenCode"] {
                 assert!(
                     !contains_identifier_word(&cleaned, variant),
                     "{} 不应出现应用变体名 {variant}（字符串字面量与 cfg(test) 内除外）",

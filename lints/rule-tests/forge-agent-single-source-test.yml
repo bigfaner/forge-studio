@@ -119,6 +119,9 @@ invalid:
     // b. .pi 路径片段字面量
     pub const PI_MCP_FILE: &str = ".pi/mcp.json";
   - |
+    // b. .opencode 路径片段字面量
+    pub const OPENCODE_DIR: &str = ".opencode/plugins/forge.ts";
+  - |
     // d. Agent::Pi 变体作匹配臂
     fn route_pi(agent: Agent) -> &'static str {
         match agent {
@@ -130,6 +133,19 @@ invalid:
     // e. Agent::Pi 变体等值与不等比较
     fn is_pi(agent: Agent) -> bool {
         agent == Agent::Pi || Agent::Pi != agent
+    }
+  - |
+    // d. Agent::OpenCode 变体作匹配臂
+    fn route_opencode(agent: Agent) -> &'static str {
+        match agent {
+            Agent::OpenCode => "opencode",
+            _ => "other",
+        }
+    }
+  - |
+    // e. Agent::OpenCode 变体等值与不等比较
+    fn is_opencode(agent: Agent) -> bool {
+        agent == Agent::OpenCode || Agent::OpenCode != agent
     }
   - |
     // d. Agent:: 变体作匹配臂（消费方按应用名分支）
@@ -321,6 +337,11 @@ invalid:
         Antigravity,
         Codex,
     }
+  - |
+    // a. OpenCode 变体在单源外重定义
+    pub enum HostAgent {
+        OpenCode,
+    }
 ---
 id: forge-agent-single-source-prefix-literal
 valid:
@@ -346,3 +367,6 @@ invalid:
   - |
     // c. pi: 前缀字面量
     pub const PI_SESSION: &str = "pi:abc";
+  - |
+    // c. opencode: 前缀字面量
+    pub const OPENCODE_SESSION: &str = "opencode:abc";
