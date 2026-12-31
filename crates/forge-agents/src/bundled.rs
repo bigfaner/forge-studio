@@ -1,12 +1,13 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use chrono::NaiveDate;
 use thiserror::Error;
 use toml_edit::{DocumentMut, Table};
 
-use crate::definition::AgentDefinition;
+use crate::definition::{AGENTS, AgentDefinition};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltinTable {
@@ -294,13 +295,16 @@ pub struct BuiltinItem {
 impl BuiltinItem {
     #[must_use]
     pub fn source_detail(&self) -> String {
-        match self.origin {
-            BuiltinOrigin::System => "系统".to_owned(),
-            BuiltinOrigin::Compiled => "编译内置".to_owned(),
-            BuiltinOrigin::Plugin => {
-                format!("插件 · {}", self.plugin.as_deref().unwrap_or_default())
-            }
-        }
+        source_detail(self.origin, self.plugin.as_deref())
+    }
+}
+
+fn source_detail(origin: BuiltinOrigin, plugin: Option<&str>) -> String {
+    match (origin, plugin) {
+        (BuiltinOrigin::System, _) => "系统".to_owned(),
+        (BuiltinOrigin::Compiled, _) => "编译内置".to_owned(),
+        (BuiltinOrigin::Plugin, Some(plugin)) => format!("插件 · {plugin}"),
+        (BuiltinOrigin::Plugin, None) => "插件".to_owned(),
     }
 }
 
@@ -308,6 +312,7 @@ impl BuiltinItem {
 pub struct BuiltinProbe {
     pub items: Vec<BuiltinItem>,
     pub errors: Vec<BuiltinProbeError>,
+    pub verified: Option<BuiltinVerification>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -315,15 +320,39 @@ pub enum BuiltinProbeError {
     #[error("builtin static table is invalid: {0}")]
     StaticTable(#[from] BuiltinTableError),
     #[error("builtin directory is unreadable: {path}")]
-    DirectoryUnreadable { path: PathBuf },
+    DirectoryUnreadable {
+        origin: BuiltinOrigin,
+        plugin: Option<String>,
+        path: PathBuf,
+    },
     #[error("builtin manifest is missing: {path}")]
-    ManifestMissing { path: PathBuf },
+    ManifestMissing { plugin: String, path: PathBuf },
     #[error("builtin manifest is corrupt: {path}")]
-    ManifestCorrupt { path: PathBuf },
+    ManifestCorrupt { plugin: String, path: PathBuf },
     #[error("builtin plugin version is not SemVer: {path}")]
-    VersionNotSemVer { path: PathBuf },
+    VersionNotSemVer { plugin: String, path: PathBuf },
     #[error("builtin plugin config is corrupt: {path}")]
-    ConfigCorrupt { path: PathBuf },
+    ConfigCorrupt {
+        plugin: Option<String>,
+        path: PathBuf,
+    },
+}
+
+impl BuiltinProbeError {
+    #[must_use]
+    pub fn source_detail(&self) -> String {
+        let (origin, plugin) = match self {
+            Self::StaticTable(_) => (BuiltinOrigin::Compiled, None),
+            Self::DirectoryUnreadable { origin, plugin, .. } => (*origin, plugin.as_deref()),
+            Self::ConfigCorrupt { plugin, .. } => (BuiltinOrigin::Plugin, plugin.as_deref()),
+            Self::ManifestMissing { plugin, .. }
+            | Self::ManifestCorrupt { plugin, .. }
+            | Self::VersionNotSemVer { plugin, .. } => {
+                (BuiltinOrigin::Plugin, Some(plugin.as_str()))
+            }
+        };
+        source_detail(origin, plugin)
+    }
 }
 
 #[must_use]
@@ -350,17 +379,48 @@ pub fn probe_builtin(agent: &AgentDefinition, user_root: &Path) -> BuiltinProbe 
     probe
 }
 
+type StaticTableKey = (&'static str, &'static str);
+type StaticTables = HashMap<StaticTableKey, Result<BuiltinTable, BuiltinTableError>>;
+
+fn embedded_static_tables() -> &'static StaticTables {
+    static TABLES: OnceLock<StaticTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        AGENTS
+            .iter()
+            .filter_map(|agent| {
+                let definition = agent.definition();
+                let text = definition.builtin.static_table?;
+                Some((
+                    (text, definition.identity.cli_name),
+                    parse_builtin_table(definition, text),
+                ))
+            })
+            .collect()
+    })
+}
+
+fn parse_static_table(
+    agent: &AgentDefinition,
+    text: &'static str,
+) -> Result<BuiltinTable, BuiltinTableError> {
+    embedded_static_tables()
+        .get(&(text, agent.identity.cli_name))
+        .cloned()
+        .unwrap_or_else(|| parse_builtin_table(agent, text))
+}
+
 fn add_static_entries(agent: &AgentDefinition, probe: &mut BuiltinProbe) {
     let Some(text) = agent.builtin.static_table else {
         return;
     };
-    let table = match parse_builtin_table(agent, text) {
+    let table = match parse_static_table(agent, text) {
         Ok(table) => table,
         Err(error) => {
             probe.errors.push(BuiltinProbeError::StaticTable(error));
             return;
         }
     };
+    probe.verified = Some(table.verified.clone());
     for (kind, entries) in [
         (BuiltinKind::Skill, table.skills),
         (BuiltinKind::Subagent, table.subagents),
@@ -386,7 +446,7 @@ fn scan_system_skills(agent: &AgentDefinition, user_root: &Path, probe: &mut Bui
         return;
     };
     let root = join_relative(user_root, relative);
-    let Some(children) = read_child_dirs(&root, probe) else {
+    let Some(children) = read_child_dirs(&root, BuiltinOrigin::System, None, probe) else {
         return;
     };
     for (name, path) in children {
@@ -416,25 +476,27 @@ fn scan_codex_plugins(
     probe: &mut BuiltinProbe,
 ) {
     let root = join_relative(user_root, layout.root);
-    let Some(marketplaces) = read_child_dirs(&root, probe) else {
+    let Some(marketplaces) = read_child_dirs(&root, BuiltinOrigin::Plugin, None, probe) else {
         return;
     };
     for (marketplace, marketplace_path) in marketplaces {
-        let Some(plugins) = read_child_dirs(&marketplace_path, probe) else {
+        let Some(plugins) = read_child_dirs(&marketplace_path, BuiltinOrigin::Plugin, None, probe)
+        else {
             continue;
         };
         for (plugin, plugin_path) in plugins {
-            let Some((version, version_path)) = highest_semver(&plugin_path, probe) else {
+            let Some((version, version_path)) = highest_semver(&plugin_path, &plugin, probe) else {
                 continue;
             };
             let manifest_path =
                 version_path.join(layout.manifest.replace('/', std::path::MAIN_SEPARATOR_STR));
-            let Ok(manifest) = read_manifest(&manifest_path, probe) else {
+            let Ok(manifest) = read_manifest(&manifest_path, &plugin, probe) else {
                 continue;
             };
             let skill_dirs = manifest_skill_dirs(manifest.get("skills"), &[]);
             let Ok(skill_dirs) = skill_dirs else {
                 probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+                    plugin: plugin.clone(),
                     path: manifest_path.clone(),
                 });
                 continue;
@@ -454,23 +516,25 @@ fn scan_codex_plugins(
 
 fn scan_flat_plugins(user_root: &Path, layout: PluginLayoutDefinition, probe: &mut BuiltinProbe) {
     let root = join_relative(user_root, layout.root);
-    let Some(plugins) = read_child_dirs(&root, probe) else {
+    let Some(plugins) = read_child_dirs(&root, BuiltinOrigin::Plugin, None, probe) else {
         return;
     };
     for (plugin, plugin_path) in plugins {
         let manifest_path =
             plugin_path.join(layout.manifest.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let Ok(manifest) = read_manifest(&manifest_path, probe) else {
+        let Ok(manifest) = read_manifest(&manifest_path, &plugin, probe) else {
             continue;
         };
         let Ok(skill_dirs) = manifest_skill_dirs(manifest.get("skills"), layout.skills) else {
             probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+                plugin: plugin.clone(),
                 path: manifest_path.clone(),
             });
             continue;
         };
         let Ok(agent_names) = manifest_agents(manifest.get("agents")) else {
             probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+                plugin: plugin.clone(),
                 path: manifest_path.clone(),
             });
             continue;
@@ -491,14 +555,22 @@ fn scan_flat_plugins(user_root: &Path, layout: PluginLayoutDefinition, probe: &m
     }
 }
 
-fn read_child_dirs(root: &Path, probe: &mut BuiltinProbe) -> Option<Vec<(String, PathBuf)>> {
+fn read_child_dirs(
+    root: &Path,
+    origin: BuiltinOrigin,
+    plugin: Option<&str>,
+    probe: &mut BuiltinProbe,
+) -> Option<Vec<(String, PathBuf)>> {
+    let unreadable = |path: PathBuf| BuiltinProbeError::DirectoryUnreadable {
+        origin,
+        plugin: plugin.map(str::to_owned),
+        path,
+    };
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
         Err(_) => {
-            probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
-                path: root.to_path_buf(),
-            });
+            probe.errors.push(unreadable(root.to_path_buf()));
             return None;
         }
     };
@@ -506,15 +578,11 @@ fn read_child_dirs(root: &Path, probe: &mut BuiltinProbe) -> Option<Vec<(String,
     let mut children = Vec::new();
     for entry in entries {
         let Ok(entry) = entry else {
-            probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
-                path: root.to_path_buf(),
-            });
+            probe.errors.push(unreadable(root.to_path_buf()));
             continue;
         };
         let Ok(file_type) = entry.file_type() else {
-            probe
-                .errors
-                .push(BuiltinProbeError::DirectoryUnreadable { path: entry.path() });
+            probe.errors.push(unreadable(entry.path()));
             continue;
         };
         if file_type.is_dir() {
@@ -528,14 +596,19 @@ fn read_child_dirs(root: &Path, probe: &mut BuiltinProbe) -> Option<Vec<(String,
     Some(children)
 }
 
-fn highest_semver(plugin_path: &Path, probe: &mut BuiltinProbe) -> Option<(String, PathBuf)> {
-    let versions = read_child_dirs(plugin_path, probe)?;
+fn highest_semver(
+    plugin_path: &Path,
+    plugin: &str,
+    probe: &mut BuiltinProbe,
+) -> Option<(String, PathBuf)> {
+    let versions = read_child_dirs(plugin_path, BuiltinOrigin::Plugin, Some(plugin), probe)?;
     let mut selected: Option<(SemVer, PathBuf, String)> = None;
     for (name, path) in versions {
         let Some(version) = parse_semver(&name) else {
-            probe
-                .errors
-                .push(BuiltinProbeError::VersionNotSemVer { path });
+            probe.errors.push(BuiltinProbeError::VersionNotSemVer {
+                plugin: plugin.to_owned(),
+                path,
+            });
             continue;
         };
         let newer = selected
@@ -548,36 +621,46 @@ fn highest_semver(plugin_path: &Path, probe: &mut BuiltinProbe) -> Option<(Strin
     selected.map(|(_, path, version)| (version, path))
 }
 
-fn read_manifest(path: &Path, probe: &mut BuiltinProbe) -> Result<serde_json::Value, ()> {
+fn read_manifest(
+    path: &Path,
+    plugin: &str,
+    probe: &mut BuiltinProbe,
+) -> Result<serde_json::Value, ()> {
+    let unreadable = |probe: &mut BuiltinProbe| {
+        probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
+            origin: BuiltinOrigin::Plugin,
+            plugin: Some(plugin.to_owned()),
+            path: path.to_path_buf(),
+        });
+    };
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             probe.errors.push(BuiltinProbeError::ManifestMissing {
+                plugin: plugin.to_owned(),
                 path: path.to_path_buf(),
             });
             return Err(());
         }
         Err(_) => {
-            probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
-                path: path.to_path_buf(),
-            });
+            unreadable(probe);
             return Err(());
         }
     };
     if !metadata.is_file() {
         probe.errors.push(BuiltinProbeError::ManifestMissing {
+            plugin: plugin.to_owned(),
             path: path.to_path_buf(),
         });
         return Err(());
     }
     let Ok(text) = fs::read_to_string(path) else {
-        probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
-            path: path.to_path_buf(),
-        });
+        unreadable(probe);
         return Err(());
     };
     serde_json::from_str(&text).map_err(|_| {
         probe.errors.push(BuiltinProbeError::ManifestCorrupt {
+            plugin: plugin.to_owned(),
             path: path.to_path_buf(),
         });
     })
@@ -673,7 +756,8 @@ fn add_plugin_skills(
 ) {
     for directory in directories {
         let root = plugin_path.join(directory);
-        let Some(children) = read_child_dirs(&root, probe) else {
+        let Some(children) = read_child_dirs(&root, BuiltinOrigin::Plugin, Some(plugin), probe)
+        else {
             continue;
         };
         for (name, path) in children {
@@ -750,25 +834,29 @@ fn codex_enabled(
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
         Err(_) => {
-            probe
-                .errors
-                .push(BuiltinProbeError::DirectoryUnreadable { path: config_path });
+            probe.errors.push(BuiltinProbeError::DirectoryUnreadable {
+                origin: BuiltinOrigin::Plugin,
+                plugin: None,
+                path: config_path,
+            });
             return true;
         }
     };
     let Ok(document) = text.parse::<DocumentMut>() else {
-        probe
-            .errors
-            .push(BuiltinProbeError::ConfigCorrupt { path: config_path });
+        probe.errors.push(BuiltinProbeError::ConfigCorrupt {
+            plugin: None,
+            path: config_path,
+        });
         return true;
     };
     let Some(plugins) = document.as_table().get("plugins") else {
         return true;
     };
     let Some(plugins) = plugins.as_table() else {
-        probe
-            .errors
-            .push(BuiltinProbeError::ConfigCorrupt { path: config_path });
+        probe.errors.push(BuiltinProbeError::ConfigCorrupt {
+            plugin: None,
+            path: config_path,
+        });
         return true;
     };
     let Some(entry) = plugins.get(&format!("{plugin}@{marketplace}")) else {
@@ -777,9 +865,10 @@ fn codex_enabled(
     if let Some(enabled) = entry.get("enabled").and_then(toml_edit::Item::as_bool) {
         enabled
     } else {
-        probe
-            .errors
-            .push(BuiltinProbeError::ConfigCorrupt { path: config_path });
+        probe.errors.push(BuiltinProbeError::ConfigCorrupt {
+            plugin: Some(plugin.to_owned()),
+            path: config_path,
+        });
         true
     }
 }

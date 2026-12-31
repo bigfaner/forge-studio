@@ -118,7 +118,6 @@ pub struct NavEvent {
     pub selection: Option<String>,
 }
 
-/// 左树行键 → 跨页导航目标（透视页与里程碑页同形单源）。
 #[must_use]
 pub fn readonly_skill(nav: Option<&NavTarget>) -> Option<BuiltinSkillSeed> {
     match nav {
@@ -127,6 +126,7 @@ pub fn readonly_skill(nav: Option<&NavTarget>) -> Option<BuiltinSkillSeed> {
     }
 }
 
+/// 左树行键 → 跨页导航目标（透视页与里程碑页同形单源）。
 #[must_use]
 pub fn nav_target(key: &TreeRowKey) -> NavTarget {
     match key {

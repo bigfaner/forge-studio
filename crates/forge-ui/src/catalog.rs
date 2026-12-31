@@ -3,9 +3,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
-    AGENTS, Agent, AgentDefinition, BuiltinItem, BuiltinKind, CapabilityKind, EXPERTS, EntryStatus,
-    HintScope, McpRegistered, McpTarget, SKILLS, Scope, ViewStatus, agents_dir, builtin_status,
-    capabilities, expert_file, external_hooks, external_mcps, probe_builtin, validate_name,
+    AGENTS, Agent, AgentDefinition, BuiltinItem, BuiltinKind, BuiltinProbe, BuiltinProbeError,
+    CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered, McpTarget, SKILLS, Scope,
+    ViewStatus, agents_dir, builtin_status, capabilities, expert_file, external_hooks,
+    external_mcps, probe_builtin, validate_name,
 };
 pub use forge_agents::{EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX};
 
@@ -1286,6 +1287,7 @@ pub enum CellState {
     Absent,
     NoProject,
     AppBuiltin,
+    AppBuiltinDisabled,
     NameConflict { source: NameConflictSource },
 }
 
@@ -1566,6 +1568,14 @@ impl StatusFilter {
 pub struct IntegrationSnapshot {
     pub rows: Vec<IntegrationRow>,
     pub custom_error: Option<String>,
+    pub builtin_panel: Option<BuiltinPanel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltinPanel {
+    pub header: Option<String>,
+    pub warning: Option<String>,
+    pub plugin_versions: BTreeMap<(IntegrationKind, String), String>,
 }
 
 #[must_use]
@@ -1642,7 +1652,7 @@ pub fn scan_integration_rows(
         &mut rows,
         &mut errors,
     );
-    collect_builtin_rows(definition, user_root, &mut rows);
+    let builtin_panel = collect_builtin_rows(definition, user_root, &mut rows);
     collect_external_hook_rows(
         agent,
         definition,
@@ -1661,16 +1671,21 @@ pub fn scan_integration_rows(
     );
 
     let custom_error = (!errors.is_empty()).then(|| errors.join("；"));
-    IntegrationSnapshot { rows, custom_error }
+    IntegrationSnapshot {
+        rows,
+        custom_error,
+        builtin_panel,
+    }
 }
 
 fn builtin_placement(item: &BuiltinItem, user_root: &Path) -> ScopeCell {
+    let state = if item.disabled {
+        CellState::AppBuiltinDisabled
+    } else {
+        CellState::AppBuiltin
+    };
     ScopeCell {
-        state: if item.disabled {
-            CellState::Disabled
-        } else {
-            CellState::AppBuiltin
-        },
+        state,
         path: item.path.clone(),
         rel_path: item
             .path
@@ -1728,16 +1743,20 @@ fn placement_has_existing_file(state: &CellState) -> bool {
     )
 }
 
+fn builtin_row_kind(kind: BuiltinKind) -> IntegrationKind {
+    match kind {
+        BuiltinKind::Skill => IntegrationKind::Skill,
+        BuiltinKind::Subagent => IntegrationKind::Subagent,
+    }
+}
+
 fn builtin_row(
     item: &BuiltinItem,
     app_display: &str,
     user_root: &Path,
     conflicts: &[IntegrationPlacement],
 ) -> IntegrationRow {
-    let kind = match item.kind {
-        BuiltinKind::Skill => IntegrationKind::Skill,
-        BuiltinKind::Subagent => IntegrationKind::Subagent,
-    };
+    let kind = builtin_row_kind(item.kind);
     let mut placements = vec![IntegrationPlacement {
         scope: PlacementScope::Builtin,
         cell: builtin_placement(item, user_root),
@@ -1761,22 +1780,18 @@ fn collect_builtin_rows(
     definition: &AgentDefinition,
     user_root: &Path,
     rows: &mut Vec<IntegrationRow>,
-) {
+) -> Option<BuiltinPanel> {
     if definition.builtin.is_empty() {
-        return;
+        return None;
     }
+    let app_display = definition.identity.display_name;
     let probe = probe_builtin(definition, user_root);
     let mut builtins = probe
         .items
         .iter()
         .map(|item| {
-            let conflicts = builtin_conflict_cells(item, rows, definition.identity.display_name);
-            builtin_row(
-                item,
-                definition.identity.display_name,
-                user_root,
-                &conflicts,
-            )
+            let conflicts = builtin_conflict_cells(item, rows, app_display);
+            builtin_row(item, app_display, user_root, &conflicts)
         })
         .collect::<Vec<_>>();
     builtins.sort_by(|left, right| {
@@ -1785,6 +1800,57 @@ fn collect_builtin_rows(
             .then_with(|| left.name.cmp(&right.name))
     });
     rows.extend(builtins);
+    Some(builtin_panel(app_display, &probe))
+}
+
+fn builtin_panel(app_display: &str, probe: &BuiltinProbe) -> BuiltinPanel {
+    let header = probe.verified.as_ref().map(|verified| {
+        format!(
+            "{} · 取证 {} · {}",
+            crate::common::labels::app_builtin_label(app_display),
+            verified.version,
+            verified.date
+        )
+    });
+    let mut failures = BTreeMap::<String, Vec<&'static str>>::new();
+    for error in &probe.errors {
+        failures
+            .entry(error.source_detail())
+            .or_default()
+            .push(builtin_error_message(error));
+    }
+    let warning = (!failures.is_empty()).then(|| {
+        failures
+            .into_iter()
+            .map(|(source, messages)| format!("{source}：{}", messages.join("；")))
+            .collect::<Vec<_>>()
+            .join("；")
+    });
+    let plugin_versions = probe
+        .items
+        .iter()
+        .filter_map(|item| {
+            let version = item.version.clone()?;
+            (!version.is_empty())
+                .then(|| ((builtin_row_kind(item.kind), item.name.clone()), version))
+        })
+        .collect();
+    BuiltinPanel {
+        header,
+        warning,
+        plugin_versions,
+    }
+}
+
+fn builtin_error_message(error: &BuiltinProbeError) -> &'static str {
+    match error {
+        BuiltinProbeError::StaticTable(_) => "静态表解析失败",
+        BuiltinProbeError::DirectoryUnreadable { .. } => "目录读取失败",
+        BuiltinProbeError::ManifestMissing { .. } => "清单缺失",
+        BuiltinProbeError::ManifestCorrupt { .. } => "清单损坏",
+        BuiltinProbeError::VersionNotSemVer { .. } => "版本目录不是 SemVer",
+        BuiltinProbeError::ConfigCorrupt { .. } => "插件配置损坏",
+    }
 }
 
 fn relative_display(path: &Path, root: &Path) -> String {
@@ -4149,7 +4215,7 @@ mod integration_scan_tests {
 
     use super::{
         IntegrationPlacement, IntegrationRow, NameConflictSource, NameConflictTarget,
-        PlacementScope, ScopeCell,
+        PlacementScope, ScopeCell, probe_builtin,
     };
 
     fn builtin_item(name: &str, kind: BuiltinKind, path: Option<&Path>) -> BuiltinItem {
@@ -4718,5 +4784,90 @@ mod integration_scan_tests {
                 .iter()
                 .all(|row| row.origin != IntegrationOrigin::AppBuiltin)
         );
+        assert_eq!(snap.builtin_panel, None);
+    }
+
+    #[test]
+    fn disabled_plugin_builtin_rows_keep_their_path() {
+        let root = tempdir().expect("root");
+        let manifest = root
+            .path()
+            .join("plugin")
+            .join("skills")
+            .join("demo")
+            .join("SKILL.md");
+        fs::create_dir_all(manifest.parent().expect("skill dir")).expect("dir");
+        fs::write(&manifest, "").expect("manifest");
+        let row = super::builtin_row(
+            &BuiltinItem {
+                kind: BuiltinKind::Skill,
+                origin: BuiltinOrigin::Plugin,
+                name: "demo".to_owned(),
+                summary: "首句简介".to_owned(),
+                description: "首句简介。完整描述".to_owned(),
+                path: Some(manifest.clone()),
+                plugin: Some("fixture".to_owned()),
+                version: None,
+                disabled: true,
+            },
+            "Codex",
+            root.path(),
+            &[],
+        );
+        let cell = row.cell(PlacementScope::Builtin).expect("builtin cell");
+        assert_eq!(cell.state, CellState::AppBuiltinDisabled);
+        assert_eq!(cell.path.as_deref(), Some(manifest.as_path()));
+        assert_eq!(
+            cell.rel_path.as_deref(),
+            manifest
+                .strip_prefix(root.path())
+                .expect("relative")
+                .to_str()
+        );
+        assert!(!row.is_batch_selectable());
+    }
+
+    #[test]
+    fn builtin_panel_names_each_failure_after_its_source() {
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        let codex = user_root.path().join(".codex");
+        fs::create_dir_all(codex.join("skills")).expect("skills dir");
+        fs::write(codex.join("skills").join(".system"), "").expect("system dir as file");
+        let broken = codex
+            .join("plugins")
+            .join("cache")
+            .join("market")
+            .join("broken")
+            .join("1.0.0")
+            .join(".codex-plugin");
+        fs::create_dir_all(&broken).expect("broken plugin dir");
+        fs::write(broken.join("plugin.json"), "{\"skills\": ").expect("corrupt manifest");
+        let codex_ix = AGENTS
+            .iter()
+            .position(|agent| *agent == Agent::Codex)
+            .expect("codex");
+        let snap = scan_integration_rows(codex_ix, home.path(), user_root.path(), None, None);
+        let panel = snap.builtin_panel.expect("builtin panel");
+        assert_eq!(
+            panel.header.as_deref(),
+            Some("Codex内置 · 取证 0.180.0 · 2026-12-29")
+        );
+        assert_eq!(
+            panel.warning.as_deref(),
+            Some("插件 · broken：清单损坏；系统：目录读取失败")
+        );
+    }
+
+    #[test]
+    fn static_table_failure_is_attributed_to_compiled_source() {
+        let root = tempdir().expect("root");
+        let mut agent = *Agent::Codex.definition();
+        agent.builtin.static_table = Some("[verified\n");
+        let probe = probe_builtin(&agent, root.path());
+        let panel = super::builtin_panel("Codex", &probe);
+        assert_eq!(panel.header, None);
+        assert_eq!(panel.warning.as_deref(), Some("编译内置：静态表解析失败"));
+        assert_eq!(panel.plugin_versions, std::collections::BTreeMap::new());
     }
 }

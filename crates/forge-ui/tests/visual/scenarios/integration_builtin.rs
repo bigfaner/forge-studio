@@ -469,10 +469,11 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             "启用内置行带「随应用」胶囊：{cells:?}"
                         );
                         assert!(
-                            cells.iter().any(|cell| cell == "Codex内置|已禁用"),
-                            "停用插件内置行以「已禁用」替换「随应用」：{cells:?}"
+                            cells.iter().any(|cell| cell.starts_with("Codex内置|已禁用|") && cell.ends_with("SKILL.md")),
+                            "停用插件内置行以「已禁用」替换「随应用」且照常显示路径：{cells:?}"
                         );
                     })),
+                    Step::Snapshot("builtin-codex-rows"),
                 ])
                 .chain(pick_agent("Claude Code"))
                 .chain([
@@ -497,7 +498,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             "筛片回「全部」后恢复渲染非内置行：{rendered:?}"
                         );
                     })),
-                    Step::Snapshot("builtin-codex-rows"),
+                    Step::Snapshot("builtin-codex-rows-claude-code"),
                 ])
                 .collect(),
             ),
@@ -562,8 +563,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             "agy 启用插件行带「随应用」胶囊：{cells:?}"
                         );
                         assert!(
-                            cells.iter().any(|cell| cell == "Antigravity内置|已禁用"),
-                            "agy 停用插件行显示「已禁用」：{cells:?}"
+                            cells.iter().any(|cell| cell.starts_with("Antigravity内置|已禁用|") && cell.ends_with("SKILL.md")),
+                            "agy 停用插件行显示「已禁用」且照常显示路径：{cells:?}"
                         );
                         assert!(
                             texts(window)
@@ -657,6 +658,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                             "内置行不显示正本快捷位"
                         );
                     })),
+                    Step::Snapshot("builtin-conflict-jump"),
                     click_rendered_row(
                         "点击撞名提示行",
                         "grilling",
@@ -702,6 +704,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                                 )
                         })
                     }),
+                    Step::Snapshot("builtin-conflict-jump-popover"),
                 ])
                 .collect()
             }),
