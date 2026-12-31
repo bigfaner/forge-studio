@@ -124,21 +124,31 @@ pub(super) fn store_saved_path(path: Option<&Path>) {
 fn write_walk_bin(name: &str, executable: bool) -> PathBuf {
     let path = catalog::forge_home().join("walk-bin").join(name);
     std::fs::create_dir_all(path.parent().expect("替身目录")).expect("创建替身目录");
-    let bytes = if executable && !cfg!(windows) {
-        &b"#!/bin/sh\nexit 1\n"[..]
-    } else if executable {
-        &b"MZ"[..]
-    } else {
-        &b"not executable"[..]
-    };
-    std::fs::write(&path, bytes).expect("写入替身 CLI");
-    #[cfg(unix)]
     if executable {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("替身 CLI 可执行");
+        write_executable_stub(&path);
+    } else {
+        std::fs::write(&path, b"not executable").expect("写入替身 CLI");
     }
     path
+}
+
+#[cfg(unix)]
+fn write_executable_stub(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, b"#!/bin/sh\nexit 1\n").expect("写入替身 CLI");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("替身 CLI 可执行");
+}
+
+/// 替身必须是合法 PE：身份探针会真的执行它，非 PE 文件会弹系统硬错误框并阻塞 CreateProcess。
+/// `hostname.exe` 是只读工具，带 `version` 参数即以退出码 1 退出且无输出，与 Unix 分支等价。
+#[cfg(windows)]
+fn write_executable_stub(path: &Path) {
+    let source = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"))
+        .join("System32")
+        .join("hostname.exe");
+    std::fs::copy(&source, path)
+        .unwrap_or_else(|e| panic!("复制替身 CLI {} 失败：{e}", source.display()));
 }
 
 /// 存在且可执行的替身 CLI（同一临时根内），供「已保存路径」与 MCP 过期比对使用。
