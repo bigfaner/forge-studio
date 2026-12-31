@@ -139,6 +139,7 @@ pub enum EventType {
     AttemptClaimed,
     AttemptExpectedType,
     AttemptWorkerStarted,
+    AttemptInputIgnored,
     AttemptAgentTypeMismatch,
     AttemptSubmitReminded,
     AttemptWorkerStopped,
@@ -171,6 +172,7 @@ impl EventType {
             Self::AttemptClaimed => "attempt.claimed",
             Self::AttemptExpectedType => "attempt.expected_type",
             Self::AttemptWorkerStarted => "attempt.worker_started",
+            Self::AttemptInputIgnored => "attempt.input_ignored",
             Self::AttemptAgentTypeMismatch => "attempt.agent_type_mismatch",
             Self::AttemptSubmitReminded => "attempt.submit_reminded",
             Self::AttemptWorkerStopped => "attempt.worker_stopped",
@@ -206,6 +208,7 @@ impl EventType {
             "attempt.claimed" => Some(Self::AttemptClaimed),
             "attempt.expected_type" => Some(Self::AttemptExpectedType),
             "attempt.worker_started" => Some(Self::AttemptWorkerStarted),
+            "attempt.input_ignored" => Some(Self::AttemptInputIgnored),
             "attempt.agent_type_mismatch" => Some(Self::AttemptAgentTypeMismatch),
             "attempt.submit_reminded" => Some(Self::AttemptSubmitReminded),
             "attempt.worker_stopped" => Some(Self::AttemptWorkerStopped),
@@ -238,6 +241,7 @@ impl EventType {
             Self::AttemptClaimed
             | Self::AttemptExpectedType
             | Self::AttemptWorkerStarted
+            | Self::AttemptInputIgnored
             | Self::AttemptAgentTypeMismatch
             | Self::AttemptSubmitReminded
             | Self::AttemptWorkerStopped

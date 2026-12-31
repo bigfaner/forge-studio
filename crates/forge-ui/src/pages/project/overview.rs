@@ -184,6 +184,15 @@ pub enum OverviewEvent {
     InterruptDecision {
         key: String,
     },
+    IgnoreDispatchDecision {
+        key: String,
+    },
+    ToPendingDispatchDecision {
+        key: String,
+    },
+    InterruptDispatchDecision {
+        key: String,
+    },
 }
 
 /// 事件 → 跨页导航目标（`None` = 页内消化）。
@@ -205,7 +214,10 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
         | OverviewEvent::TransitionRequested { .. }
         | OverviewEvent::AcceptDecision { .. }
         | OverviewEvent::DeriveFix { .. }
-        | OverviewEvent::InterruptDecision { .. } => None,
+        | OverviewEvent::InterruptDecision { .. }
+        | OverviewEvent::IgnoreDispatchDecision { .. }
+        | OverviewEvent::ToPendingDispatchDecision { .. }
+        | OverviewEvent::InterruptDispatchDecision { .. } => None,
     }
 }
 
@@ -241,6 +253,9 @@ enum DecisionAction {
     Reject { slug: String },
     DeriveFix,
     Interrupt,
+    IgnoreDispatch,
+    ToPendingDispatch,
+    InterruptDispatch,
 }
 
 #[must_use]
@@ -267,6 +282,11 @@ fn action_plan(item: &DecisionItem) -> Vec<DecisionAction> {
         }
         "blocked" => vec![DecisionAction::DeriveFix, DecisionAction::Interrupt],
         "branch_check" | "escalation" => vec![DecisionAction::Interrupt],
+        "dispatch" => vec![
+            DecisionAction::IgnoreDispatch,
+            DecisionAction::ToPendingDispatch,
+            DecisionAction::InterruptDispatch,
+        ],
         _ => Vec::new(),
     }
 }
@@ -437,11 +457,39 @@ enum DecisionWriteJob {
         task_id: String,
         title: String,
     },
+    IgnoreDispatch {
+        attempt_id: String,
+        title: String,
+    },
+    ToPendingDispatch {
+        attempt_id: String,
+        title: String,
+    },
+    InterruptDispatch {
+        attempt_id: String,
+        title: String,
+    },
     TransitionSpec {
         slug: String,
         to: SpecStatus,
         note: String,
     },
+}
+
+fn simple_task_outcome(
+    action: &'static str,
+    done_prefix: &'static str,
+    title: &str,
+    result: Result<(), WriteFailure>,
+) -> DecisionWriteOutcome {
+    match result {
+        Ok(()) => DecisionWriteOutcome::Done {
+            toast: format!("{done_prefix} {title}"),
+            reload_specs: false,
+            spec_slug: None,
+        },
+        Err(failure) => DecisionWriteOutcome::Failed { action, failure },
+    }
 }
 
 /// 写径结算：成功只带 toast 文案（结果走 toast，不落报告行），失败带动作名与 typed 失败。
@@ -470,7 +518,11 @@ fn action_inflight_key(action: &DecisionAction, item: &DecisionItem) -> Option<D
         DecisionAction::CheckAc { .. } | DecisionAction::Review { .. } => None,
         DecisionAction::Accept { slug } => Some(DecisionActionKey::new("dec-accept", slug)),
         DecisionAction::Reject { slug } => Some(DecisionActionKey::new("dec-reject", slug)),
-        DecisionAction::DeriveFix | DecisionAction::Interrupt => Some(DecisionActionKey::new(
+        DecisionAction::DeriveFix
+        | DecisionAction::Interrupt
+        | DecisionAction::IgnoreDispatch
+        | DecisionAction::ToPendingDispatch
+        | DecisionAction::InterruptDispatch => Some(DecisionActionKey::new(
             decision_write_stem(action),
             &item.key,
         )),
@@ -481,7 +533,9 @@ fn action_inflight_key(action: &DecisionAction, item: &DecisionItem) -> Option<D
 fn decision_write_stem(action: &DecisionAction) -> &'static str {
     match action {
         DecisionAction::DeriveFix => "dec-fix",
-        DecisionAction::Interrupt => "dec-interrupt",
+        DecisionAction::Interrupt | DecisionAction::InterruptDispatch => "dec-interrupt",
+        DecisionAction::IgnoreDispatch => "dec-ignore",
+        DecisionAction::ToPendingDispatch => "dec-to-pending",
         DecisionAction::Accept { .. } => "dec-accept",
         DecisionAction::Reject { .. } => "dec-reject",
         DecisionAction::CheckAc { .. } => "dec-check-ac",
@@ -528,7 +582,17 @@ impl DecisionWriteJob {
             Self::Accept { slug, .. } => DecisionActionKey::new("dec-accept", slug),
             Self::Reject { slug, .. } => DecisionActionKey::new("dec-reject", slug),
             Self::DeriveFix { task_id, .. } => DecisionActionKey::new("dec-fix", task_id),
-            Self::Interrupt { task_id, .. } => DecisionActionKey::new("dec-interrupt", task_id),
+            Self::Interrupt { task_id, .. }
+            | Self::InterruptDispatch {
+                attempt_id: task_id,
+                ..
+            } => DecisionActionKey::new("dec-interrupt", task_id),
+            Self::IgnoreDispatch { attempt_id, .. } => {
+                DecisionActionKey::new("dec-ignore", attempt_id)
+            }
+            Self::ToPendingDispatch { attempt_id, .. } => {
+                DecisionActionKey::new("dec-to-pending", attempt_id)
+            }
             Self::TransitionSpec { slug, .. } => DecisionActionKey::new("spec-transition", slug),
         }
     }
@@ -571,19 +635,30 @@ impl DecisionWriteJob {
                     },
                 }
             }
-            Self::Interrupt { task_id, title } => {
-                match write.interrupt_task(project_key, &task_id, "待裁决：转中断") {
-                    Ok(()) => DecisionWriteOutcome::Done {
-                        toast: format!("已转中断 {title}"),
-                        reload_specs: false,
-                        spec_slug: None,
-                    },
-                    Err(failure) => DecisionWriteOutcome::Failed {
-                        action: "转中断",
-                        failure,
-                    },
-                }
-            }
+            Self::Interrupt { task_id, title } => simple_task_outcome(
+                "转中断",
+                "已转中断",
+                &title,
+                write.interrupt_task(project_key, &task_id, "待裁决：转中断"),
+            ),
+            Self::IgnoreDispatch { attempt_id, title } => simple_task_outcome(
+                "忽略",
+                "已忽略",
+                &title,
+                write.ignore_undelivered(project_key, &attempt_id),
+            ),
+            Self::ToPendingDispatch { attempt_id, title } => simple_task_outcome(
+                "转待处理",
+                "已转待处理",
+                &title,
+                write.requeue_undelivered(project_key, &attempt_id),
+            ),
+            Self::InterruptDispatch { attempt_id, title } => simple_task_outcome(
+                "转中断",
+                "已转中断",
+                &title,
+                write.interrupt_undelivered(project_key, &attempt_id),
+            ),
             Self::TransitionSpec { slug, to, note } => {
                 match write.transition_spec(project_key, &slug, to, &note) {
                     Ok(()) => DecisionWriteOutcome::Done {
@@ -2104,6 +2179,33 @@ impl OverviewPage {
                 let (title, task_id) = (row.title.clone(), row.key.clone());
                 self.run_decision_write(DecisionWriteJob::Interrupt { task_id, title }, cx);
             }
+            OverviewEvent::IgnoreDispatchDecision { key } => {
+                let Some(row) = self.decision_row(key) else {
+                    return;
+                };
+                let (title, attempt_id) = (row.title.clone(), row.key.clone());
+                self.run_decision_write(DecisionWriteJob::IgnoreDispatch { attempt_id, title }, cx);
+            }
+            OverviewEvent::ToPendingDispatchDecision { key } => {
+                let Some(row) = self.decision_row(key) else {
+                    return;
+                };
+                let (title, attempt_id) = (row.title.clone(), row.key.clone());
+                self.run_decision_write(
+                    DecisionWriteJob::ToPendingDispatch { attempt_id, title },
+                    cx,
+                );
+            }
+            OverviewEvent::InterruptDispatchDecision { key } => {
+                let Some(row) = self.decision_row(key) else {
+                    return;
+                };
+                let (title, attempt_id) = (row.title.clone(), row.key.clone());
+                self.run_decision_write(
+                    DecisionWriteJob::InterruptDispatch { attempt_id, title },
+                    cx,
+                );
+            }
             // 各区块卡落地前的预留宿主：事件词汇先行定全，宿主卡逐张接线。
             OverviewEvent::SelectWorker { session_id } => {
                 self.selected_worker = Some(session_id.clone());
@@ -2689,7 +2791,21 @@ fn decision_action_spec(action: &DecisionAction) -> (&'static str, &'static str)
         DecisionAction::Accept { .. } => ("dec-accept", "✓ 验收通过"),
         DecisionAction::Reject { .. } => ("dec-reject", "打回"),
         DecisionAction::DeriveFix => ("dec-fix", "手动派生修复卡"),
-        DecisionAction::Interrupt => ("dec-interrupt", "转中断"),
+        DecisionAction::Interrupt | DecisionAction::InterruptDispatch => {
+            ("dec-interrupt", "转中断")
+        }
+        DecisionAction::IgnoreDispatch => ("dec-ignore", "忽略"),
+        DecisionAction::ToPendingDispatch => ("dec-to-pending", "转待处理"),
+    }
+}
+
+#[must_use]
+fn decision_action_tooltip(action: &DecisionAction) -> Option<&'static str> {
+    match action {
+        DecisionAction::IgnoreDispatch => Some("确认外部 Worker 正在执行，仅从待裁决移除此提示"),
+        DecisionAction::ToPendingDispatch => Some("确认 Worker 未启动，将任务退回待处理并释放占用"),
+        DecisionAction::InterruptDispatch => Some("中止本次尝试，将任务转为已中断"),
+        _ => None,
     }
 }
 
@@ -2719,6 +2835,15 @@ fn decision_action_button(
         DecisionAction::Interrupt => OverviewEvent::InterruptDecision {
             key: item.key.clone(),
         },
+        DecisionAction::IgnoreDispatch => OverviewEvent::IgnoreDispatchDecision {
+            key: item.key.clone(),
+        },
+        DecisionAction::ToPendingDispatch => OverviewEvent::ToPendingDispatchDecision {
+            key: item.key.clone(),
+        },
+        DecisionAction::InterruptDispatch => OverviewEvent::InterruptDispatchDecision {
+            key: item.key.clone(),
+        },
     };
     let button_id = SharedString::from(format!("{stem}-{}", item.key));
     let page = page.clone();
@@ -2734,6 +2859,9 @@ fn decision_action_button(
         DecisionAction::Reject { .. } => button = button.danger(),
         DecisionAction::DeriveFix => button = button.warning(),
         _ => button = button.outline(),
+    }
+    if let Some(tip) = decision_action_tooltip(action) {
+        button = button.tooltip(tip);
     }
     button
         .label(label)
@@ -5747,8 +5875,9 @@ mod tests {
         DecisionWriteJob, DecisionWriteOutcome, LoadFailure, OpenScheduleView, OverviewBlock,
         OverviewEvent, OverviewPage, PagerState, ProjectScheduleView, SchedulableSpecRow,
         ScheduleWrite, ScrollHandle, SharedDecisionWrite, SharedReader, SharedScheduleWrite,
-        SpecCard, WriteFailure, action_inflight_key, action_plan, block_index, event_nav_target,
-        failure_toast, is_completed, new_detail_cache, px, union_width,
+        SpecCard, WriteFailure, action_inflight_key, action_plan, block_index,
+        decision_action_tooltip, event_nav_target, failure_toast, is_completed, new_detail_cache,
+        px, union_width,
     };
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
@@ -5899,8 +6028,24 @@ mod tests {
         );
         assert_eq!(
             action_plan(&item("dispatch", &[])),
-            Vec::<DecisionAction>::new(),
-            "输入未送达行：内核「重试」无 UI 写缝背书，不渲染"
+            vec![
+                DecisionAction::IgnoreDispatch,
+                DecisionAction::ToPendingDispatch,
+                DecisionAction::InterruptDispatch,
+            ],
+            "输入未送达行：提供忽略 / 转待处理 / 转中断"
+        );
+        assert_eq!(
+            decision_action_tooltip(&DecisionAction::IgnoreDispatch),
+            Some("确认外部 Worker 正在执行，仅从待裁决移除此提示")
+        );
+        assert_eq!(
+            decision_action_tooltip(&DecisionAction::ToPendingDispatch),
+            Some("确认 Worker 未启动，将任务退回待处理并释放占用")
+        );
+        assert_eq!(
+            decision_action_tooltip(&DecisionAction::InterruptDispatch),
+            Some("中止本次尝试，将任务转为已中断")
         );
         assert_eq!(
             decision_action_spec(&DecisionAction::DeriveFix),
@@ -6024,6 +6169,54 @@ mod tests {
                 .lock()
                 .expect("decisions 锁")
                 .retain(|row| row.key != task_id);
+            Ok(())
+        }
+
+        fn ignore_undelivered(
+            &self,
+            project_key: &str,
+            attempt_id: &str,
+        ) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("ignore_undelivered {project_key}:{attempt_id}"));
+            self.decisions
+                .lock()
+                .expect("decisions 锁")
+                .retain(|row| row.key != attempt_id);
+            Ok(())
+        }
+
+        fn requeue_undelivered(
+            &self,
+            project_key: &str,
+            attempt_id: &str,
+        ) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("requeue_undelivered {project_key}:{attempt_id}"));
+            self.decisions
+                .lock()
+                .expect("decisions 锁")
+                .retain(|row| row.key != attempt_id);
+            Ok(())
+        }
+
+        fn interrupt_undelivered(
+            &self,
+            project_key: &str,
+            attempt_id: &str,
+        ) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("interrupt_undelivered {project_key}:{attempt_id}"));
+            self.decisions
+                .lock()
+                .expect("decisions 锁")
+                .retain(|row| row.key != attempt_id);
             Ok(())
         }
 

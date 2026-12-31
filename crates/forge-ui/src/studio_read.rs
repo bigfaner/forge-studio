@@ -394,6 +394,13 @@ pub trait DecisionWrite: Send + Sync {
         task_id: &str,
         note: &str,
     ) -> Result<(), WriteFailure>;
+    fn ignore_undelivered(&self, project_key: &str, attempt_id: &str) -> Result<(), WriteFailure>;
+    fn requeue_undelivered(&self, project_key: &str, attempt_id: &str) -> Result<(), WriteFailure>;
+    fn interrupt_undelivered(
+        &self,
+        project_key: &str,
+        attempt_id: &str,
+    ) -> Result<(), WriteFailure>;
     /// 规格状态流转（任意状态机边）：状态 pill 弹窗确认落点；`note` 空串按无说明边。
     fn transition_spec(
         &self,
@@ -1596,6 +1603,56 @@ impl DecisionWrite for StudioDecisionFaces {
         write(project_key, task_id, note)
     }
 
+    fn ignore_undelivered(&self, project_key: &str, attempt_id: &str) -> Result<(), WriteFailure> {
+        let Some(dispatch) = self.schedule_dispatch.as_ref() else {
+            return Err(self.write_unavailable());
+        };
+        map_dispatch_err(dispatch.with_event_log(|conn, clock| {
+            forge_dispatch::pending::ignore_undelivered_attempt(
+                conn,
+                clock,
+                project_key,
+                attempt_id,
+            )
+        }))
+    }
+
+    fn requeue_undelivered(&self, project_key: &str, attempt_id: &str) -> Result<(), WriteFailure> {
+        let Some(dispatch) = self.schedule_dispatch.as_ref() else {
+            return Err(self.write_unavailable());
+        };
+        map_dispatch_err(dispatch.with_event_log(|conn, clock| {
+            forge_dispatch::pending::settle_undelivered_attempt(
+                conn,
+                clock,
+                project_key,
+                attempt_id,
+                TaskStatus::Pending,
+                "待裁决：未收到启动信号，转待处理",
+            )
+        }))
+    }
+
+    fn interrupt_undelivered(
+        &self,
+        project_key: &str,
+        attempt_id: &str,
+    ) -> Result<(), WriteFailure> {
+        let Some(dispatch) = self.schedule_dispatch.as_ref() else {
+            return Err(self.write_unavailable());
+        };
+        map_dispatch_err(dispatch.with_event_log(|conn, clock| {
+            forge_dispatch::pending::settle_undelivered_attempt(
+                conn,
+                clock,
+                project_key,
+                attempt_id,
+                TaskStatus::Interrupted,
+                "待裁决：未收到启动信号，转中断",
+            )
+        }))
+    }
+
     fn transition_spec(
         &self,
         project_key: &str,
@@ -1626,6 +1683,13 @@ impl DecisionWrite for StudioDecisionFaces {
     }
 }
 
+fn map_dispatch_err<T>(result: Result<T, DispatchError>) -> Result<T, WriteFailure> {
+    result.map_err(|error| WriteFailure {
+        code: error.code().to_owned(),
+        detail: error.to_string(),
+    })
+}
+
 impl StudioDecisionFaces {
     fn with_schedule_log<T>(
         &self,
@@ -1634,12 +1698,7 @@ impl StudioDecisionFaces {
         let Some(dispatch) = self.schedule_dispatch.as_ref() else {
             return Err(self.write_unavailable());
         };
-        dispatch
-            .with_event_log(|conn, clock| op(&ScheduleLog::new(conn, clock)))
-            .map_err(|error| WriteFailure {
-                code: error.code().to_owned(),
-                detail: error.to_string(),
-            })
+        map_dispatch_err(dispatch.with_event_log(|conn, clock| op(&ScheduleLog::new(conn, clock))))
     }
 }
 
