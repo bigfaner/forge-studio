@@ -34,6 +34,7 @@ interface OpenCodeToolHookInput {
   id?: string;
   sessionID?: string;
   input: Record<string, unknown>;
+  result?: unknown;
 }
 
 export interface OpenCodePluginContext {
@@ -63,6 +64,11 @@ interface StartedWorker {
   sessionId: string;
   cwd: string;
   agentType?: string;
+}
+
+interface PendingBackgroundWorker {
+  callId: string;
+  worker: StartedWorker;
 }
 
 const BEGIN_MARKER = "/* forge-studio:managed-hook:begin";
@@ -276,9 +282,39 @@ function stopSubagentWorker(exe: string, callId: string, worker: StartedWorker):
   }
 }
 
+function readRunningSessionId(candidate: unknown): string {
+  if (!isPlainObject(candidate)) {
+    return "";
+  }
+  if (
+    candidate.status === "running" &&
+    typeof candidate.sessionID === "string" &&
+    candidate.sessionID.length > 0
+  ) {
+    return candidate.sessionID;
+  }
+  return "";
+}
+
+function extractBackgroundSubagentSessionId(input: OpenCodeToolHookInput): string {
+  if (!isPlainObject(input.result)) {
+    return "";
+  }
+  return (
+    readRunningSessionId(input.result.metadata) || readRunningSessionId(input.result.output)
+  );
+}
+
 function extractEventSessionId(ev: Record<string, unknown>): string {
   if (typeof ev.sessionID === "string" && ev.sessionID.length > 0) {
     return ev.sessionID;
+  }
+  if (
+    isPlainObject(ev.data) &&
+    typeof ev.data.sessionID === "string" &&
+    ev.data.sessionID.length > 0
+  ) {
+    return ev.data.sessionID;
   }
   if (
     isPlainObject(ev.properties) &&
@@ -287,26 +323,54 @@ function extractEventSessionId(ev: Record<string, unknown>): string {
   ) {
     return ev.properties.sessionID;
   }
+  if (
+    isPlainObject(ev.durable) &&
+    typeof ev.durable.aggregateID === "string" &&
+    ev.durable.aggregateID.length > 0
+  ) {
+    return ev.durable.aggregateID;
+  }
   return "";
 }
 
-async function handleStopEvent(
+function isWorkerTerminalEvent(type: unknown): boolean {
+  return (
+    type === "session.execution.succeeded" ||
+    type === "session.execution.failed" ||
+    type === "session.execution.aborted" ||
+    type === "session.execution.cancelled"
+  );
+}
+
+async function handleEvent(
   ctx: OpenCodePluginContext,
-  exe: string,
+  config: ManagedConfig,
   ev: Record<string, unknown>,
+  pendingBackgroundWorkers: Map<string, PendingBackgroundWorker>,
 ): Promise<void> {
-  if (ev.type !== "session.execution.succeeded") {
+  if (!isWorkerTerminalEvent(ev.type)) {
     return;
   }
   const sessionID = extractEventSessionId(ev);
   if (!sessionID) {
     return;
   }
+  const pending = pendingBackgroundWorkers.get(sessionID);
+  if (pending) {
+    pendingBackgroundWorkers.delete(sessionID);
+    if (config.hooks["worker-stop"]) {
+      stopSubagentWorker(config.exe, pending.callId, pending.worker);
+    }
+    return;
+  }
+  if (!config.hooks.stop || ev.type !== "session.execution.succeeded") {
+    return;
+  }
   const meta = await fetchSessionMeta(ctx, sessionID);
   if (meta?.parentID) {
     return;
   }
-  const out = runForgeHook(exe, "stop", {
+  const out = runForgeHook(config.exe, "stop", {
     session_id: sessionID,
     cwd: resolveCwd(meta),
   });
@@ -315,7 +379,11 @@ async function handleStopEvent(
   }
 }
 
-async function consumeEvents(ctx: OpenCodePluginContext, exe: string): Promise<void> {
+async function consumeEvents(
+  ctx: OpenCodePluginContext,
+  config: ManagedConfig,
+  pendingBackgroundWorkers: Map<string, PendingBackgroundWorker>,
+): Promise<void> {
   if (!ctx.event?.subscribe) {
     return;
   }
@@ -325,7 +393,7 @@ async function consumeEvents(ctx: OpenCodePluginContext, exe: string): Promise<v
         continue;
       }
       try {
-        await handleStopEvent(ctx, exe, ev);
+        await handleEvent(ctx, config, ev, pendingBackgroundWorkers);
       } catch {
       }
     }
@@ -342,6 +410,7 @@ export default {
     }
 
     const startedWorkers = new Map<string, StartedWorker>();
+    const pendingBackgroundWorkers = new Map<string, PendingBackgroundWorker>();
 
     ctx.tool.hook("execute.before", async (input: OpenCodeToolHookInput) => {
       const isForgeTool = input.tool.startsWith("forge_");
@@ -387,11 +456,16 @@ export default {
       if (!config.hooks["worker-stop"]) {
         return;
       }
+      const childSessionID = extractBackgroundSubagentSessionId(input);
+      if (childSessionID) {
+        pendingBackgroundWorkers.set(childSessionID, { callId, worker });
+        return;
+      }
       stopSubagentWorker(config.exe, callId, worker);
     });
 
-    if (config.hooks.stop && ctx.event?.subscribe) {
-      void consumeEvents(ctx, config.exe);
+    if ((config.hooks.stop || config.hooks["worker-stop"]) && ctx.event?.subscribe) {
+      void consumeEvents(ctx, config, pendingBackgroundWorkers);
     }
   },
 };

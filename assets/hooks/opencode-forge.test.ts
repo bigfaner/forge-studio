@@ -33,6 +33,7 @@ interface ToolHookInput {
   id: string;
   sessionID: string;
   input: Record<string, unknown>;
+  result?: unknown;
 }
 
 type ToolHookHandler = (input: ToolHookInput) => Promise<void> | void;
@@ -879,5 +880,179 @@ describe("opencode-forge plugin", () => {
       sessionID: "ses_main_01",
       text: "RECOVERED_PROMPT",
     });
+  });
+
+  test("extracts sessionID from v2.7.0 data.sessionID on session.execution.succeeded", async () => {
+    const fakeForge = createFakeForge(tmpDir);
+    fakeForge.setResponses({
+      stop: { decision: "block", reason: "CONTINUE_FROM_DATA_SID" },
+    });
+
+    const mock = createMockOpenCodeCtx({
+      ses_main_v27: {
+        id: "ses_main_v27",
+        parentID: null,
+        location: { directory: "/repo/project" },
+      },
+    });
+
+    const plugin = await loadPluginWithConfig(tmpDir, {
+      exe: fakeForge.exe,
+      hooks: {
+        "pre-tool-use": false,
+        "worker-start": false,
+        "worker-stop": false,
+        stop: true,
+      },
+    });
+    await plugin.setup(mock.ctx);
+
+    mock.pushEvent({
+      type: "session.execution.succeeded",
+      durable: { aggregateID: "ses_main_v27", seq: 13, version: 1 },
+      data: { sessionID: "ses_main_v27" },
+    });
+    await mock.closeEventsAndWait();
+
+    const stopCalls = fakeForge
+      .readCalls()
+      .filter((c) => c.argv[0] === "hook" && c.argv[1] === "stop");
+    expect(stopCalls).toHaveLength(1);
+    expect(stopCalls[0]?.stdinJson).toEqual({
+      session_id: "ses_main_v27",
+      cwd: "/repo/project",
+    });
+    expect(mock.prompts).toEqual([
+      { sessionID: "ses_main_v27", text: "CONTINUE_FROM_DATA_SID" },
+    ]);
+  });
+
+  test("defers worker-stop until background subagent session completes when execute.after returns running handle", async () => {
+    const fakeForge = createFakeForge(tmpDir);
+    fakeForge.setResponses({
+      "worker-start": { hookSpecificOutput: { additionalContext: "CORE" } },
+      "worker-stop": "",
+    });
+
+    const mock = createMockOpenCodeCtx({
+      ses_main_01: {
+        id: "ses_main_01",
+        parentID: null,
+        location: { directory: "/repo/project" },
+      },
+      ses_bg_worker: {
+        id: "ses_bg_worker",
+        parentID: "ses_main_01",
+        agent: "feature-builder",
+        location: { directory: "/repo/project" },
+      },
+    });
+
+    const plugin = await loadPluginWithConfig(tmpDir, {
+      exe: fakeForge.exe,
+      hooks: {
+        "pre-tool-use": false,
+        "worker-start": true,
+        "worker-stop": true,
+        stop: false,
+      },
+    });
+    await plugin.setup(mock.ctx);
+
+    await mock.runBefore({
+      tool: "subagent",
+      id: "call_bg_1",
+      sessionID: "ses_main_01",
+      input: { agent: "feature-builder", prompt: "task 1.1" },
+    });
+
+    await mock.runAfter({
+      tool: "subagent",
+      id: "call_bg_1",
+      sessionID: "ses_main_01",
+      input: { agent: "feature-builder", prompt: "task 1.1" },
+      result: {
+        output: { sessionID: "ses_bg_worker", status: "running" },
+        metadata: { sessionID: "ses_bg_worker", status: "running" },
+      },
+    });
+
+    expect(
+      fakeForge.readCalls().filter((c) => c.argv[0] === "hook" && c.argv[1] === "worker-stop"),
+    ).toHaveLength(0);
+
+    mock.pushEvent({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses_bg_worker" },
+    });
+    await mock.closeEventsAndWait();
+
+    const calls = fakeForge.readCalls();
+    const workerStopCalls = calls.filter(
+      (c) => c.argv[0] === "hook" && c.argv[1] === "worker-stop",
+    );
+    const stopCalls = calls.filter((c) => c.argv[0] === "hook" && c.argv[1] === "stop");
+    expect(workerStopCalls).toHaveLength(1);
+    expect(workerStopCalls[0]?.stdinJson).toEqual({
+      session_id: "ses_main_01",
+      cwd: "/repo/project",
+      agent_id: "call_bg_1",
+      agent_type: "feature-builder",
+    });
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("releases background subagent slot on session.execution.failed", async () => {
+    const fakeForge = createFakeForge(tmpDir);
+    fakeForge.setResponses({
+      "worker-stop": [{ decision: "block", reason: "REMIND" }, ""],
+    });
+
+    const mock = createMockOpenCodeCtx({
+      ses_main_01: {
+        id: "ses_main_01",
+        parentID: null,
+        location: { directory: "/repo/project" },
+      },
+    });
+
+    const plugin = await loadPluginWithConfig(tmpDir, {
+      exe: fakeForge.exe,
+      hooks: {
+        "pre-tool-use": false,
+        "worker-start": true,
+        "worker-stop": true,
+        stop: true,
+      },
+    });
+    await plugin.setup(mock.ctx);
+
+    await mock.runBefore({
+      tool: "subagent",
+      id: "call_bg_fail",
+      sessionID: "ses_main_01",
+      input: { agent: "feature-builder", prompt: "task 1.1" },
+    });
+    await mock.runAfter({
+      tool: "subagent",
+      id: "call_bg_fail",
+      sessionID: "ses_main_01",
+      input: { agent: "feature-builder", prompt: "task 1.1" },
+      result: {
+        metadata: { sessionID: "ses_bg_fail", status: "running" },
+      },
+    });
+
+    mock.pushEvent({
+      type: "session.execution.failed",
+      data: { sessionID: "ses_bg_fail" },
+    });
+    await mock.closeEventsAndWait();
+
+    const workerStopCalls = fakeForge
+      .readCalls()
+      .filter((c) => c.argv[0] === "hook" && c.argv[1] === "worker-stop");
+    expect(workerStopCalls).toHaveLength(2);
+    expect(mock.prompts).toHaveLength(0);
   });
 });
