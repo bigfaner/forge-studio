@@ -7,13 +7,15 @@ pub enum Agent {
     Antigravity,
     Codex,
     Pi,
+    OpenCode,
 }
 
-pub const AGENTS: [Agent; 4] = [
+pub const AGENTS: [Agent; 5] = [
     Agent::ClaudeCode,
     Agent::Antigravity,
     Agent::Codex,
     Agent::Pi,
+    Agent::OpenCode,
 ];
 
 const _: () = assert!(
@@ -21,6 +23,7 @@ const _: () = assert!(
         && Agent::Antigravity as usize == 1
         && Agent::Codex as usize == 2
         && Agent::Pi as usize == 3
+        && Agent::OpenCode as usize == 4
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,12 +250,13 @@ impl InstallDefinition {
 impl Agent {
     #[must_use]
     pub const fn definition(self) -> &'static AgentDefinition {
-        use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX, PI};
+        use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX, OPENCODE, PI};
         match self {
             Self::ClaudeCode => &CLAUDE_CODE,
             Self::Antigravity => &ANTIGRAVITY,
             Self::Codex => &CODEX,
             Self::Pi => &PI,
+            Self::OpenCode => &OPENCODE,
         }
     }
 }
@@ -263,14 +267,15 @@ mod tests {
     use crate::format::{DecisionTemplate, EnvelopeFill, MarkdownRules, McpFormat, TomlRules};
 
     #[test]
-    fn agents_holds_exactly_four_variants_in_declaration_order() {
+    fn agents_holds_exactly_five_variants_in_declaration_order() {
         assert_eq!(
             AGENTS,
             [
                 Agent::ClaudeCode,
                 Agent::Antigravity,
                 Agent::Codex,
-                Agent::Pi
+                Agent::Pi,
+                Agent::OpenCode
             ]
         );
     }
@@ -279,9 +284,9 @@ mod tests {
     fn definition_has_exactly_identity_install_hook() {
         for (((agent, cli_name), display_name), extension) in AGENTS
             .iter()
-            .zip(["claude", "agy", "codex", "pi"])
-            .zip(["Claude Code", "Antigravity", "Codex", "Pi"])
-            .zip(["md", "md", "toml", "md"])
+            .zip(["claude", "agy", "codex", "pi", "opencode"])
+            .zip(["Claude Code", "Antigravity", "Codex", "Pi", "OpenCode"])
+            .zip(["md", "md", "toml", "md", "md"])
         {
             let AgentDefinition {
                 identity,
@@ -509,6 +514,10 @@ mod tests {
             scopes(Agent::Pi),
             vec![HintScope::Always, HintScope::ProjectOnly]
         );
+        assert_eq!(
+            scopes(Agent::OpenCode),
+            vec![HintScope::Always, HintScope::Always]
+        );
     }
 
     #[test]
@@ -621,6 +630,10 @@ mod tests {
             Agent::Codex.definition().install.expert_tool_map.entries,
             &[] as &[(&str, &[&str])]
         );
+        assert_eq!(
+            Agent::OpenCode.definition().install.expert_tool_map.entries,
+            &[] as &[(&str, &[&str])]
+        );
         let pi = Agent::Pi.definition().install.expert_tool_map.entries;
         assert_eq!(
             pi,
@@ -657,6 +670,7 @@ mod tests {
         let agy = Agent::Antigravity.definition().install.expert_file;
         let codex = Agent::Codex.definition().install.expert_file;
         let pi = Agent::Pi.definition().install.expert_file;
+        let opencode = Agent::OpenCode.definition().install.expert_file;
         assert_eq!(
             claude,
             ExpertFileLayout {
@@ -685,6 +699,13 @@ mod tests {
                 nested_file: None
             }
         );
+        assert_eq!(
+            opencode,
+            ExpertFileLayout {
+                extension: "md",
+                nested_file: None
+            }
+        );
     }
 
     #[test]
@@ -706,6 +727,7 @@ mod tests {
                 ExpertFormat::Markdown(MarkdownRules {
                     tools_inline: _,
                     extra_fields: _,
+                    readonly_deny_actions: _,
                 })
                 | ExpertFormat::Toml(TomlRules {
                     readonly_sandbox_mode: _,

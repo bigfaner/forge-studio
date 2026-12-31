@@ -157,6 +157,7 @@ fn arg_of(agent: Agent) -> AgentArg {
         Agent::Antigravity => AgentArg::Antigravity,
         Agent::Codex => AgentArg::Codex,
         Agent::Pi => AgentArg::Pi,
+        Agent::OpenCode => unreachable!("opencode CLI 参数暂未接入"),
     }
 }
 
@@ -195,6 +196,7 @@ fn skill_dir_for(project: &Path, agent: Agent) -> PathBuf {
         Agent::ClaudeCode => project.join(".claude").join("skills"),
         Agent::Antigravity | Agent::Codex => project.join(".agents").join("skills"),
         Agent::Pi => project.join(".pi").join("skills"),
+        Agent::OpenCode => project.join(".opencode").join("skills"),
     }
 }
 

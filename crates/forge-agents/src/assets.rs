@@ -3,6 +3,7 @@
 
 pub const TENETS: &str = include_str!("../../../assets/prompts/tenets.md");
 pub(crate) const PI_EXTENSION: &str = include_str!("../../../assets/hooks/pi-forge.ts");
+pub(crate) const OPENCODE_PLUGIN: &str = include_str!("../../../assets/hooks/opencode-forge.ts");
 
 /// (技能名, 正本)；安装落到 agent 应用的 `skills/<技能名>/SKILL.md`。
 pub const SKILLS: &[(&str, &str)] = &[

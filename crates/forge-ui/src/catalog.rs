@@ -580,11 +580,12 @@ pub fn agent_display_names() -> Vec<&'static str> {
         .collect()
 }
 
-const AGENT_PICKER_ORDER: [Agent; 4] = [
+const AGENT_PICKER_ORDER: [Agent; 5] = [
     Agent::Antigravity,
     Agent::Codex,
     Agent::ClaudeCode,
     Agent::Pi,
+    Agent::OpenCode,
 ];
 
 #[must_use]
@@ -3062,7 +3063,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_picker_options_places_pi_last_with_root_hint() {
+    fn agent_picker_options_places_opencode_last_with_root_hint() {
         let options: Vec<(String, String)> = agent_picker_options()
             .into_iter()
             .map(|opt| (opt.display_name, opt.root_hint))
@@ -3074,6 +3075,7 @@ mod tests {
                 ("Codex".to_string(), "~/.codex".to_string()),
                 ("Claude Code".to_string(), "~/.claude".to_string()),
                 ("Pi".to_string(), "~/.pi/agent".to_string()),
+                ("OpenCode".to_string(), "~/.config/opencode".to_string()),
             ]
         );
     }

@@ -44,7 +44,7 @@ pub struct Layout {
 #[cfg(test)]
 mod tests {
     use super::{DuplicatePolicy, Layout, McpConfig, RelPath};
-    use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX, PI};
+    use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX, OPENCODE, PI};
     use crate::definition::AgentDefinition;
     use crate::format::McpFormat;
     use std::path::Path;
@@ -53,6 +53,7 @@ mod tests {
     const AGY: AgentDefinition = ANTIGRAVITY;
     const CODEX_DEF: AgentDefinition = CODEX;
     const PI_DEF: AgentDefinition = PI;
+    const OPENCODE_DEF: AgentDefinition = OPENCODE;
 
     const CLAUDE_MCP: McpConfig = McpConfig {
         format: McpFormat::Registry,
@@ -72,6 +73,10 @@ mod tests {
     };
     const PI_MCP: McpConfig = McpConfig {
         format: McpFormat::JsonEntryWithDirectExposure,
+        duplicate: DuplicatePolicy::Overwrite,
+    };
+    const OPENCODE_MCP: McpConfig = McpConfig {
+        format: McpFormat::OpenCodeJson,
         duplicate: DuplicatePolicy::Overwrite,
     };
 
@@ -225,8 +230,40 @@ mod tests {
     }
 
     #[test]
+    fn opencode_user_layout_matches_existing_targets() {
+        assert_eq!(
+            OPENCODE_DEF.install.user,
+            Layout {
+                mcp: OPENCODE_MCP,
+                mcp_file: Some(RelPath(".config/opencode/opencode.json")),
+                agents_md: Some(RelPath(".config/opencode/AGENTS.md")),
+                skill_dir: RelPath(".config/opencode/skills"),
+                agents_dir: RelPath(".config/opencode/agents"),
+                permissions: None,
+                hooks_file: RelPath(".config/opencode/plugins/forge.ts"),
+            }
+        );
+    }
+
+    #[test]
+    fn opencode_project_layout_matches_existing_targets() {
+        assert_eq!(
+            OPENCODE_DEF.install.project,
+            Layout {
+                mcp: OPENCODE_MCP,
+                mcp_file: Some(RelPath(".opencode/opencode.json")),
+                agents_md: None,
+                skill_dir: RelPath(".opencode/skills"),
+                agents_dir: RelPath(".opencode/agents"),
+                permissions: None,
+                hooks_file: RelPath(".opencode/plugins/forge.ts"),
+            }
+        );
+    }
+
+    #[test]
     fn each_agent_has_one_layout_per_scope() {
-        for def in [CLAUDE, AGY, CODEX_DEF, PI_DEF] {
+        for def in [CLAUDE, AGY, CODEX_DEF, PI_DEF, OPENCODE_DEF] {
             assert_ne!(def.install.user, def.install.project);
         }
     }

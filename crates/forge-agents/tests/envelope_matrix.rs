@@ -264,6 +264,7 @@ fn matrix() -> Vec<Row> {
     let mut rows = hookspec_rows(Agent::ClaudeCode);
     rows.extend(hookspec_rows(Agent::Codex));
     rows.extend(hookspec_rows(Agent::Pi));
+    rows.extend(hookspec_rows(Agent::OpenCode));
     rows.extend(decision_pre_and_start_rows());
     rows.extend(decision_stop_rows());
     rows
@@ -290,8 +291,8 @@ fn matrix_enumerates_all_format_entry_shape_cells() {
     let rows = matrix();
     assert_eq!(
         rows.len(),
-        96,
-        "矩阵应含 claude/codex/agy/pi × 4 入口 × 6 形状全格"
+        120,
+        "矩阵应含 claude/codex/agy/pi/opencode × 4 入口 × 6 形状全格"
     );
     for agent in AGENTS {
         let own: Vec<&Row> = rows.iter().filter(|(a, ..)| *a == agent).collect();

@@ -1024,3 +1024,144 @@ fn install_rejects_corrupted_hooks_file_without_writing() {
         "报错时落点文件零写入"
     );
 }
+
+#[test]
+fn opencode_user_install_uninstall_roundtrip() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let runner = FakeRunner::default();
+    let exe = home.path().join("bin").join("forge");
+    let env = Env {
+        home: home.path(),
+        project: project.path(),
+        exe: &exe,
+        runner: &runner,
+    };
+    let agent = Agent::OpenCode;
+    let layout = agent.definition().install.user;
+    let root = home.path();
+
+    let lines = env
+        .drive(agent, Scope::User, false, None)
+        .expect("OpenCode 用户级安装应成功");
+    let mut expected = vec![
+        (true, "opencode.json：已写入 forge 条目".to_owned()),
+        (true, "hook 配置已写入".to_owned()),
+    ];
+    expected.extend(hint_lines(agent, Scope::User));
+    assert_eq!(lines, expected);
+
+    assert_skills_installed(agent, Scope::User, root);
+    assert_experts_installed(agent, Scope::User, root);
+    let mcp_file = layout
+        .mcp_file
+        .expect("OpenCode 应有 opencode.json")
+        .resolve(root);
+    assert_eq!(
+        parse_json(&mcp_file),
+        json!({
+            "mcp": {
+                "forge": {
+                    "type": "local",
+                    "command": [exe.to_string_lossy(), "mcp"]
+                }
+            }
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(
+            layout
+                .agents_md
+                .expect("OpenCode 用户级应有 AGENTS.md")
+                .resolve(root)
+        )
+        .expect("AGENTS.md 应存在"),
+        managed_block_only(agent)
+    );
+    let hooks_file = layout.hooks_file.resolve(root);
+    let hooks_text = fs::read_to_string(&hooks_file).expect("plugins/forge.ts 应存在");
+    assert!(hooks_text.contains("forge-studio:managed-hook:begin"));
+
+    let lines = env
+        .drive(agent, Scope::User, true, None)
+        .expect("OpenCode 用户级卸载应成功");
+    assert_eq!(
+        lines,
+        vec![
+            (true, "opencode.json：已移除 forge 条目".to_owned()),
+            (true, "hook 配置已移除".to_owned()),
+        ]
+    );
+    assert_assets_cleaned(agent, Scope::User, root);
+    assert!(
+        !layout
+            .agents_md
+            .expect("OpenCode 用户级应有 AGENTS.md")
+            .resolve(root)
+            .exists()
+    );
+    assert!(!hooks_file.exists(), "全关后 plugins/forge.ts 应物理删除");
+    assert_eq!(parse_json(&mcp_file), json!({ "mcp": {} }));
+}
+
+#[test]
+fn opencode_project_install_uninstall_roundtrip() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let runner = FakeRunner::default();
+    let exe = home.path().join("bin").join("forge");
+    let env = Env {
+        home: home.path(),
+        project: project.path(),
+        exe: &exe,
+        runner: &runner,
+    };
+    let agent = Agent::OpenCode;
+    let layout = agent.definition().install.project;
+    let root = project.path();
+
+    let lines = env
+        .drive(agent, Scope::Project, false, None)
+        .expect("OpenCode 项目级安装应成功");
+    let mut expected = vec![
+        (true, "opencode.json：已写入 forge 条目".to_owned()),
+        (true, "hook 配置已写入".to_owned()),
+    ];
+    expected.extend(hint_lines(agent, Scope::Project));
+    assert_eq!(lines, expected);
+
+    assert_skills_installed(agent, Scope::Project, root);
+    assert_experts_installed(agent, Scope::Project, root);
+    let mcp_file = layout
+        .mcp_file
+        .expect("OpenCode 应有 opencode.json")
+        .resolve(root);
+    assert_eq!(
+        parse_json(&mcp_file),
+        json!({
+            "mcp": {
+                "forge": {
+                    "type": "local",
+                    "command": [exe.to_string_lossy(), "mcp"]
+                }
+            }
+        })
+    );
+    assert!(layout.agents_md.is_none());
+    let hooks_file = layout.hooks_file.resolve(root);
+    assert!(hooks_file.exists());
+
+    let lines = env
+        .drive(agent, Scope::Project, true, None)
+        .expect("OpenCode 项目级卸载应成功");
+    assert_eq!(
+        lines,
+        vec![
+            (true, "opencode.json：已移除 forge 条目".to_owned()),
+            (true, "hook 配置已移除".to_owned()),
+        ]
+    );
+    assert_assets_cleaned(agent, Scope::Project, root);
+    assert!(!hooks_file.exists());
+    assert_eq!(parse_json(&mcp_file), json!({ "mcp": {} }));
+}

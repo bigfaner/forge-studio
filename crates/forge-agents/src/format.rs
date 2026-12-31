@@ -8,6 +8,7 @@ pub enum ExpertFormat {
 pub struct MarkdownRules {
     pub tools_inline: bool,
     pub extra_fields: &'static [(&'static str, &'static str)],
+    pub readonly_deny_actions: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
