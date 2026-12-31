@@ -1,20 +1,23 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 
 use chrono::Utc;
 use gpui_kit::base::test_support;
+use gpui_kit::component::theme::Theme;
+use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, ElementId, SharedString, Window, point, px};
 
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::integration_page::IntegrationPage;
-use forge_ui::pages::PageId;
+use forge_ui::pages::{BuiltinSkillSeed, PageId};
+use forge_ui::skills_page::{SkillView, SkillsPage};
 
-use super::support::{click, pick_agent, scenario, scenarios_on};
-use crate::harness::{Anchor, Scenario, Step, click as click_at, settle_when};
+use super::support::{click, pick_agent, scenario, scenarios_on, skills_state};
+use crate::harness::{Anchor, Scenario, Step, click as click_at, id, settle_when};
 
 const FILTER_BAR: &str = "integration-filter";
 
@@ -274,6 +277,89 @@ fn highlighted_entry_name(studio: &Studio, cx: &App) -> Option<String> {
     page.read(cx)
         .highlighted_entry_name()
         .map(ToOwned::to_owned)
+}
+
+fn readonly_skill_path() -> std::path::PathBuf {
+    catalog::user_root()
+        .join(".codex")
+        .join("skills")
+        .join(".system")
+        .join("grilling")
+        .join("SKILL.md")
+}
+
+fn readonly_seed(studio: &Studio, cx: &App) -> Option<BuiltinSkillSeed> {
+    let view = studio.page_view(PageId::Skills)?;
+    let page = view.downcast::<SkillsPage>().ok()?;
+    page.read(cx).readonly_skill().cloned()
+}
+
+fn readonly_body(studio: &Studio, cx: &App) -> Option<String> {
+    let view = studio.page_view(PageId::Skills)?;
+    let page = view.downcast::<SkillsPage>().ok()?;
+    page.read(cx)
+        .readonly_body_source()
+        .map(ToOwned::to_owned)
+}
+
+fn skills_page_ready(studio: &Studio, cx: &App) -> bool {
+    studio
+        .page_view(PageId::Skills)
+        .and_then(|view| view.downcast::<SkillsPage>().ok())
+        .is_some_and(|page| page.read(cx).scan_is_ready())
+}
+
+fn readonly_body_ready(marker: &'static str) -> Step {
+    settle_when("只读正文加载完成", move |studio, window, cx| {
+        readonly_body(studio, cx).is_some_and(|source| source.contains(marker))
+            && window.find("skill-ro-body").visible()
+    })
+}
+
+fn click_rendered_view(row_name: &'static str) -> Step {
+    Step::Act {
+        describe: "点击内置行查看快捷位",
+        action: Box::new(move |_, window, cx| {
+            let ix = rendered_row_ix(window, row_name)
+                .unwrap_or_else(|| panic!("内置行 {row_name} 应已在表内渲染"));
+            let key = SharedString::from(format!("goto-{ix}"));
+            click_at(window, &Anchor::By(ElementId::Name(key)), cx);
+        }),
+    }
+}
+
+fn skill_card_ix(studio: &Studio, cx: &App, name: &str) -> Option<usize> {
+    let view = studio.page_view(PageId::Skills)?;
+    let page = view.downcast::<SkillsPage>().ok()?;
+    let page = page.read(cx);
+    let entries = page.scan_entries();
+    page.state()
+        .visible(&entries)
+        .iter()
+        .position(|entry| entry.name == name)
+}
+
+fn skill_card_active(window: &Window, ix: usize) -> bool {
+    window
+        .try_find(ElementId::Name(SharedString::from(format!(
+            "entry-card-active-{ix}"
+        ))))
+        .is_some_and(|element| element.visible())
+}
+
+fn click_skill_card(name: &'static str) -> Step {
+    Step::Act {
+        describe: "点击正本技能卡片",
+        action: Box::new(move |studio, window, cx| {
+            let ix = skill_card_ix(studio.read(cx), cx, name)
+                .unwrap_or_else(|| panic!("正本技能 {name} 应已在列表内"));
+            click_at(
+                window,
+                &Anchor::By(ElementId::Name(SharedString::from(format!("entry-card-{ix}")))),
+                cx,
+            );
+        }),
+    }
 }
 
 fn click_rendered_row(
@@ -603,6 +689,147 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                                     "Conflict first sentence. This complete description stays in the popover.",
                                 )
                         })
+                    }),
+                ])
+                .collect()
+            }),
+            scenario("builtin-readonly-view", {
+                let bytes = Rc::new(RefCell::new(Vec::new()));
+                let saved_check = Rc::clone(&bytes);
+                let fixture_bytes = Rc::clone(&bytes);
+                vec![
+                    Step::Act {
+                        describe: "预置同名只读目标与 Forge 正本夹具",
+                        action: Box::new(move |_, _, _| {
+                            seed_codex_conflict_fixtures();
+                            *fixture_bytes.borrow_mut() = fs::read(readonly_skill_path()).expect("读取只读夹具");
+                        }),
+                    },
+                ]
+                .into_iter()
+                .chain(pick_agent("Codex"))
+                .chain([
+                    click(
+                        "切到 Codex 内置筛片",
+                        Anchor::Segment {
+                            bar: FILTER_BAR,
+                            index: 3,
+                        },
+                    ),
+                    expect_builtin_rows_only(&CODEX_BUILTIN_ROWS),
+                    click_rendered_view("grilling"),
+                    Step::ExpectState(Box::new(|studio, _, _| {
+                        assert_eq!(studio.current_page(), PageId::Skills);
+                    })),
+                    readonly_body_ready("Conflict first sentence"),
+                    Step::Snapshot("builtin-readonly-view"),
+                    Step::Act {
+                        describe: "切暗主题",
+                        action: Box::new(|_, _, cx| Theme::change(ThemeMode::Dark, None, cx)),
+                    },
+                    settle_when("暗主题生效", |_, _, cx| cx.theme().mode.is_dark()),
+                    Step::Snapshot("builtin-readonly-view-dark"),
+                    Step::Act {
+                        describe: "切回 Studio Light",
+                        action: Box::new(|_, _, cx| {
+                            Theme::change(ThemeMode::Light, None, cx);
+                            forge_ui::apply_studio_theme(cx);
+                        }),
+                    },
+                    settle_when("亮主题恢复", |_, _, cx| !cx.theme().mode.is_dark()),
+                    click(
+                        "切到 Markdown 预览",
+                        Anchor::Segment {
+                            bar: "skill-readonly-seg",
+                            index: 1,
+                        },
+                    ),
+                    settle_when("只读 Markdown 预览收敛", |studio, window, cx| {
+                        skills_state(studio, cx).view == SkillView::MarkdownPreview
+                            && readonly_body(studio, cx)
+                                .is_some_and(|source| source.contains("Conflict first sentence"))
+                            && window.find("skill-ro-body").visible()
+                    }),
+                    Step::Snapshot("builtin-readonly-view-preview"),
+                    Step::ExpectState(Box::new(move |studio, window, cx| {
+                        let path = readonly_skill_path();
+                        let before = saved_check.borrow().clone();
+                        let editing = studio
+                            .page_view(PageId::Skills)
+                            .and_then(|view| view.downcast::<SkillsPage>().ok())
+                            .is_some_and(|page| page.read(cx).is_editing());
+                        assert!(!editing, "只读正文不进入编辑草稿");
+                        assert!(
+                            window.try_find("entry-card-active-0").is_none(),
+                            "只读态列表不高亮任何正本"
+                        );
+                        assert_eq!(
+                            fs::read(&path).expect("保存后读取只读夹具"),
+                            before,
+                            "只读态 Ctrl+S 不得改写目标文件"
+                        );
+                    })),
+                    click_skill_card("to-spec"),
+                    settle_when("点击正本卡片退出只读态", |studio, window, cx| {
+                        readonly_seed(studio, cx).is_none()
+                            && skills_state(studio, cx).selected.as_deref() == Some("to-spec")
+                            && skill_card_ix(studio, cx, "to-spec")
+                                .is_some_and(|ix| skill_card_active(window, ix))
+                            && window.try_find("skill-readonly-title").is_none()
+                            && window.try_find("skill-ro-body").is_none()
+                            && window.try_find("unsaved-guard-discard").is_none()
+                    }),
+                    click(
+                        "换页到集成总览",
+                        Anchor::Segment {
+                            bar: "agent-subnav",
+                            index: 0,
+                        },
+                    ),
+                    settle_when("换页到达集成总览", |studio, _, _| {
+                        studio.current_page() == PageId::Integration
+                    }),
+                    click("历史后退恢复只读态", id("nav-back")),
+                    readonly_body_ready("Conflict first sentence"),
+                    click(
+                        "换页退出恢复的只读态",
+                        Anchor::Segment {
+                            bar: "agent-subnav",
+                            index: 0,
+                        },
+                    ),
+                    settle_when("换页卸载只读技能页", |studio, _, _| {
+                        studio.current_page() == PageId::Integration
+                            && studio.page_view(PageId::Skills).is_none()
+                    }),
+                    click(
+                        "回到技能页",
+                        Anchor::Segment {
+                            bar: "agent-subnav",
+                            index: 1,
+                        },
+                    ),
+                    settle_when("技能页重建后不恢复一次性只读态", |studio, _, cx| {
+                        studio.current_page() == PageId::Skills
+                            && readonly_seed(studio, cx).is_none()
+                            && skills_page_ready(studio, cx)
+                    }),
+                    Step::Act {
+                        describe: "移除只读目标文件",
+                        action: Box::new(|_, _, _| {
+                            fs::remove_file(readonly_skill_path())
+                                .expect("移除只读目标文件");
+                        }),
+                    },
+                    click("后退到集成总览", id("nav-back")),
+                    click("后退到缺失只读目标", id("nav-back")),
+                    settle_when("缺失目标显示既有错误锚", |studio, window, cx| {
+                        studio.current_page() == PageId::Skills
+                            && readonly_seed(studio, cx).is_some()
+                            && window
+                                .try_find("skill-source-error")
+                                .is_some_and(|element| element.visible())
+                            && window.try_find("skill-ro-body").is_none()
                     }),
                 ])
                 .collect()

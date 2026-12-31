@@ -620,9 +620,16 @@ pub type ProjectCountsLoader = Arc<dyn Fn(&SharedReader, &str) -> ProjectCounts 
 pub type TreeRailLoader =
     Arc<dyn Fn(&SharedReader, &str) -> Result<TreeRailModel, ReadError> + Send + Sync>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageReadonly {
+    No,
+    Skills,
+}
+
 pub struct Studio {
     current: PageId,
     nav_stack: Vec<NavTarget>,
+    page_readonly: PageReadonly,
     /// 里程碑页回填的面包屑标签（里程碑 id → `M{seq} · 标题`）。
     milestone_crumb_labels: HashMap<String, String>,
     views: HashMap<PageId, AnyView>,
@@ -768,6 +775,7 @@ impl Studio {
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
+            page_readonly: PageReadonly::No,
             milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
             header_actions: HashMap::new(),
@@ -1751,6 +1759,19 @@ impl Studio {
     /// Root cause: open_page 等入口只改 current 不 park seed，Agent 页首访
     /// 经 view() 以 `PageSeed::default()` 挂载，页面与壳状态分叉。
     fn goto_page(&mut self, page: PageId, nav: Option<NavTarget>, selection: Option<String>) {
+        if self.page_readonly == PageReadonly::Skills
+            && self.current == PageId::Skills
+            && page != PageId::Skills
+        {
+            self.views.remove(&PageId::Skills);
+            self.header_actions.remove(&PageId::Skills);
+            self.subscriptions.remove(&PageId::Skills);
+        }
+        self.page_readonly = if crate::pages::readonly_skill(nav.as_ref()).is_some() {
+            PageReadonly::Skills
+        } else {
+            PageReadonly::No
+        };
         self.current = page;
         self.pending_seed = Some((page, self.current_seed(nav, selection)));
     }
@@ -3225,7 +3246,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
 
     use super::*;
-    use crate::pages::{SelectionKind, SpecView};
+    use crate::pages::{BuiltinSkillSeed, SelectionKind, SpecView};
 
     struct TestClock;
 
@@ -3239,6 +3260,7 @@ mod tests {
         Studio {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
+            page_readonly: PageReadonly::No,
             milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
             header_actions: HashMap::new(),
@@ -3298,6 +3320,68 @@ mod tests {
         let (_, seed) = studio.pending_seed.as_ref().expect("seed parked");
         assert_eq!(seed.selection.as_deref(), Some("grilling"));
         assert_eq!(seed.nav, Some(NavTarget::Selection(SelectionKind::Expert)));
+    }
+
+    #[test]
+    fn builtin_readonly_maps_without_new_crumb_and_history_restores_it() {
+        let mut studio = studio();
+        let seed = BuiltinSkillSeed {
+            app: forge_agents::Agent::Codex,
+            source_detail: "系统".into(),
+            entry_name: "system-skill".into(),
+            path: PathBuf::from("builtin/SKILL.md"),
+        };
+        let target = NavTarget::BuiltinSkill(seed.clone());
+        studio.navigate(target, None);
+        assert_eq!(studio.current, PageId::Skills);
+        let (_, parked) = studio.pending_seed.as_ref().expect("readonly seed parked");
+        assert_eq!(parked.readonly_skill.as_ref(), Some(&seed));
+        let labels: Vec<String> =
+            crumbs::crumbs(&crumb_nodes(&studio.nav_stack, PageId::Skills, |_| None))
+                .into_iter()
+                .map(|crumb| crumb.label)
+                .collect();
+        assert_eq!(labels, vec!["Agent", "技能"]);
+
+        studio.open_page(PageId::Experts);
+        assert!(
+            studio.page_view(PageId::Skills).is_none(),
+            "离开只读页卸载旧视图"
+        );
+        back(&mut studio);
+        assert_eq!(studio.current, PageId::Skills);
+        let (_, restored) = studio
+            .pending_seed
+            .as_ref()
+            .expect("history parks readonly");
+        assert_eq!(restored.readonly_skill.as_ref(), Some(&seed));
+    }
+
+    #[gpui_kit::test]
+    fn project_switch_resets_builtin_readonly_seed(cx: &mut gpui_kit::TestAppContext) {
+        let (_window, studio) = open_studio(cx, counting_loader(&Arc::new(AtomicU64::new(0))));
+        cx.run_until_parked();
+        let seed = BuiltinSkillSeed {
+            app: forge_agents::Agent::Codex,
+            source_detail: "系统".into(),
+            entry_name: "system-skill".into(),
+            path: PathBuf::from("builtin/SKILL.md"),
+        };
+        studio.update(cx, |studio, _| {
+            studio.navigate(NavTarget::BuiltinSkill(seed), None);
+            assert_eq!(studio.current_page(), PageId::Skills);
+        });
+        studio.update(cx, |studio, cx| {
+            studio.switch_project("proj-b", cx);
+            assert_eq!(studio.current_page(), PageId::Skills);
+            assert!(
+                studio
+                    .pending_seed
+                    .as_ref()
+                    .is_some_and(|(_, seed)| seed.readonly_skill.is_none()),
+                "切项目后技能页 seed 不携带只读目标"
+            );
+        });
     }
 
     #[test]

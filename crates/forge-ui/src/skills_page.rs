@@ -23,7 +23,7 @@ use gpui_kit::{
 use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
 use crate::catalog::{self, Entry};
 use crate::common::widgets::{self, CapabilityListKey, TreeState};
-use crate::pages::{NavEvent, PageSeed};
+use crate::pages::{BuiltinSkillSeed, NavEvent, PageSeed};
 use crate::shell::{EscapeExit, EscapeExitGuard, EscapeExits, EscapeLayer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,9 +371,33 @@ pub fn tree_nodes<V>(files: &BTreeMap<PathBuf, V>) -> Vec<widgets::FileNode> {
 }
 
 type SkillSourceCache = capability_ops::SkillSourceCache;
+type ReadonlySource = Option<Result<String, String>>;
+
+fn read_readonly_source(path: &Path) -> Result<String, String> {
+    let root = path
+        .parent()
+        .ok_or_else(|| format!("读取技能正本失败：{}", path.display()))?;
+    let rel_path = path
+        .file_name()
+        .ok_or_else(|| format!("读取技能正本失败：{}", path.display()))?
+        .to_string_lossy()
+        .into_owned();
+    crate::studio_read::read_doc_file(root, &rel_path)
+        .map(|(_, _, source, _, _)| source)
+        .map_err(|failure| {
+            let reason = match failure {
+                crate::common::dialogs::DocReadFailure::NotFound => "文件不存在",
+                crate::common::dialogs::DocReadFailure::UnsupportedEncoding => "编码不支持",
+                crate::common::dialogs::DocReadFailure::ReadDenied => "读取被拒",
+            };
+            format!("读取技能正本失败：{}：{reason}", path.display())
+        })
+}
 
 pub struct SkillsPage {
     state: SkillsState,
+    readonly_skill: Option<BuiltinSkillSeed>,
+    readonly_source: ReadonlySource,
     search: Entity<InputState>,
     name_input: Entity<InputState>,
     tree_input: Entity<InputState>,
@@ -512,6 +536,8 @@ pub fn build<W: 'static>(
         let escape_edit_exit = escape_edit_exit(cx);
         let mut page = SkillsPage {
             state,
+            readonly_skill: seed.readonly_skill.clone(),
+            readonly_source: None,
             search,
             name_input,
             tree_input,
@@ -540,11 +566,15 @@ pub fn build<W: 'static>(
             _escape_edit_exit: escape_edit_exit,
         };
         page.reload_scan(cx);
+        page.load_readonly_source(cx);
         page
     })
 }
 
 pub fn header_actions(page: &Entity<SkillsPage>, cx: &App) -> AnyElement {
+    if page.read(cx).readonly_skill.is_some() {
+        return div().into_any_element();
+    }
     let can_start = page.read(cx).can_start_action();
     let page_import = page.downgrade();
     let page_new = page.downgrade();
@@ -688,6 +718,54 @@ fn sync_file_tree(
 }
 
 impl SkillsPage {
+    #[must_use]
+    pub fn readonly_skill(&self) -> Option<&BuiltinSkillSeed> {
+        self.readonly_skill.as_ref()
+    }
+
+    fn selected_entry(&self) -> Option<&str> {
+        if self.readonly_skill.is_some() {
+            return None;
+        }
+        self.state.selected.as_deref()
+    }
+
+    #[must_use]
+    pub fn readonly_body_source(&self) -> Option<&str> {
+        self.readonly_source
+            .as_ref()
+            .and_then(|source| source.as_ref().ok().map(String::as_str))
+    }
+
+    fn load_readonly_source(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.readonly_skill.as_ref().map(|seed| seed.path.clone()) else {
+            return;
+        };
+        cx.spawn(async move |page, cx| {
+            let read_path = path.clone();
+            let source = cx
+                .background_spawn(async move { read_readonly_source(&read_path) })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                if page
+                    .readonly_skill
+                    .as_ref()
+                    .is_some_and(|seed| seed.path == path)
+                {
+                    page.readonly_source = Some(source);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn exit_readonly(&mut self, cx: &mut Context<Self>) {
+        self.readonly_skill = None;
+        self.readonly_source = None;
+        cx.notify();
+    }
+
     fn render_toolbar(
         &mut self,
         view: SkillView,
@@ -756,6 +834,31 @@ impl SkillsPage {
                 .cloned()
                 .unwrap_or_else(|| Err("技能正本尚未加载".to_string())),
         }
+    }
+
+    fn render_readonly_error(head: AnyElement, error: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(head)
+            .child(
+                h_flex()
+                    .id("skill-source-error")
+                    .test_support()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(theme.muted_foreground)
+                            .child(error.to_owned()),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_source_error(head: AnyElement, error: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -870,7 +973,7 @@ impl SkillsPage {
     fn on_list_key(&mut self, key: CapabilityListKey, window: &mut Window, cx: &mut Context<Self>) {
         let entries = self.scan_entries();
         let target = match key {
-            CapabilityListKey::Confirm => self.state.selected.clone(),
+            CapabilityListKey::Confirm => self.selected_entry().map(str::to_owned),
             CapabilityListKey::Prev | CapabilityListKey::Next => {
                 let names: Vec<String> = self
                     .state
@@ -879,7 +982,7 @@ impl SkillsPage {
                     .map(|entry| entry.name.clone())
                     .collect();
                 widgets::adjacent_entry_name(
-                    self.state.selected.as_deref(),
+                    self.selected_entry(),
                     &names,
                     key == CapabilityListKey::Next,
                 )
@@ -889,7 +992,7 @@ impl SkillsPage {
             return;
         };
         self.request_select_entry(name.clone(), window, cx);
-        if self.state.selected.as_deref() == Some(name.as_str()) {
+        if self.selected_entry() == Some(name.as_str()) {
             self.scroll_entry_into_view(&name);
         }
     }
@@ -979,7 +1082,7 @@ impl SkillsPage {
 
     #[must_use]
     pub fn can_start_action(&self) -> bool {
-        !self.state.busy && self.state.edit.is_none()
+        !self.state.busy && self.state.edit.is_none() && self.readonly_skill.is_none()
     }
 
     #[must_use]
@@ -1024,6 +1127,9 @@ impl SkillsPage {
         let Some(name) = value.as_deref() else {
             return;
         };
+        if self.readonly_skill.is_some() {
+            self.exit_readonly(cx);
+        }
         if let Some(ix) = catalog::agent_display_names()
             .iter()
             .position(|agent| *agent == name)
@@ -1040,6 +1146,9 @@ impl SkillsPage {
     }
 
     pub fn select(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.readonly_skill.is_some() {
+            self.exit_readonly(cx);
+        }
         self.state = self.state.clone().apply(
             SkillsEvent::Select(Some(name.to_string())),
             &self.scan_entries(),
@@ -1128,6 +1237,9 @@ impl SkillsPage {
     }
 
     fn save_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.readonly_skill.is_some() {
+            return;
+        }
         let Some(edit) = self.state.edit.clone() else {
             return;
         };
@@ -1529,11 +1641,7 @@ impl SkillsPage {
             );
             return;
         }
-        self.state = self
-            .state
-            .clone()
-            .apply(SkillsEvent::Select(Some(name)), &self.scan_entries());
-        cx.notify();
+        self.select(&name, cx);
     }
 
     fn select_view_file(&mut self, rel: &str, cx: &mut Context<Self>) {
@@ -1643,7 +1751,7 @@ impl SkillsPage {
                 .into_any_element();
             return widgets::capability_left_pane(cx, "skills-search-input", &self.search, empty);
         }
-        let selected = self.state.selected.clone();
+        let selected = self.selected_entry().map(str::to_owned);
         let cards: Vec<AnyElement> = visible
             .into_iter()
             .enumerate()
@@ -1892,6 +2000,9 @@ impl SkillsPage {
                 ))
                 .into_any_element()
         };
+        if let Some(seed) = self.readonly_skill.clone() {
+            return self.render_readonly(&seed, window, cx);
+        }
         if let Some(draft) = self.state.edit.clone() {
             let detail = self.render_edit(&draft, window, cx);
             return v_flex()
@@ -2034,6 +2145,127 @@ impl SkillsPage {
                             ),
                         ),
                 ),
+            )
+            .into_any_element()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "只读头、视图切换与静态正文是一屏布局，拆分会割裂同一状态装配"
+    )]
+    fn render_readonly(
+        &mut self,
+        seed: &BuiltinSkillSeed,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
+        let popover = theme.popover;
+        let view = if self.state.view == SkillView::AgentRender {
+            SkillView::Source
+        } else {
+            self.state.view
+        };
+        let title = seed.readonly_title();
+        let path = seed.path.display().to_string();
+        let head = h_flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px(px(16.))
+            .py(px(12.))
+            .bg(popover)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .id("skill-readonly-title")
+                    .test_support()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(seed.entry_name.clone()),
+            )
+            .child(
+                div()
+                    .id("skill-readonly-path")
+                    .test_support()
+                    .ml_auto()
+                    .min_w_0()
+                    .font_family(mono)
+                    .text_size(px(11.5))
+                    .text_color(muted)
+                    .text_ellipsis()
+                    .child(path),
+            )
+            .into_any_element();
+        let toolbar = widgets::view_toolbar(
+            cx,
+            "skill-readonly-seg",
+            &EDIT_VIEW_OPTIONS,
+            view_index(view),
+            cx.listener(|page, index: &usize, _, cx| {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::SetView(view_of(*index)), &page.user_entries());
+                cx.notify();
+            }),
+            None,
+            None,
+        );
+        let Some(source) = self.readonly_source.clone() else {
+            let loading = div()
+                .id("skill-ro-body")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .text_size(px(12.5))
+                .text_color(muted)
+                .child("读取中…");
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(head)
+                .child(toolbar)
+                .child(loading)
+                .into_any_element();
+        };
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => return Self::render_readonly_error(head, error.as_str(), cx),
+        };
+        let content = match view {
+            SkillView::Source => widgets::mono_text_block(cx, &source).into_any_element(),
+            SkillView::MarkdownPreview | SkillView::AgentRender => {
+                widgets::markdown_block(cx, &source)
+            }
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(head)
+            .child(toolbar)
+            .child(
+                div()
+                    .id("skill-ro-body")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(div().overflow_y_scrollbar().child(content)),
             )
             .into_any_element()
     }
@@ -2707,7 +2939,7 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 9] = [
+    const ROUTING_TESTS: [&str; 12] = [
         "skills_page::tests::detail_head_edit_callback_routes_to_page_edit",
         "skills_page::tests::detail_head_has_no_install_button_or_enable_hint",
         "skills_page::tests::scan_failed_banner_renders_with_builtin_entries_on_custom_error",
@@ -2717,6 +2949,9 @@ mod tests {
         "skills_page::tests::loading_skeleton_renders_when_scan_is_loading",
         "skills_page::tests::empty_state_renders_when_query_matches_nothing",
         "skills_page::tests::secondary_s_in_edit_saves_to_disk",
+        "skills_page::tests::readonly_view_has_static_body_and_save_is_inert",
+        "skills_page::tests::agent_confirm_exits_builtin_readonly",
+        "skills_page::tests::readonly_hides_list_highlight_until_entry_clicked",
     ];
 
     #[test]
@@ -3185,6 +3420,148 @@ mod tests {
             !is_editing(&page, cx) && !page.read_with(cx, |page, _| page.state().busy),
             "非编辑态 ⌘S 无副作用"
         );
+    }
+
+    #[gpui_kit::test]
+    fn readonly_view_has_static_body_and_save_is_inert(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = temp_forge_home();
+        let path = home.path().join("builtin").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("readonly parent")).expect("建只读夹具目录");
+        std::fs::write(&path, "# 只读技能\n\n只读正文").expect("写只读夹具");
+        let before = std::fs::read(&path).expect("读取只读夹具");
+        let seed = PageSeed {
+            readonly_skill: Some(BuiltinSkillSeed {
+                app: forge_agents::Agent::Codex,
+                source_detail: "系统".into(),
+                entry_name: "system-skill".into(),
+                path: path.clone(),
+            }),
+            ..PageSeed::default()
+        };
+        let (window, page) =
+            open_page_window(cx, &seed, |page| FullPageProbe { page: page.clone() });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("skill-readonly-title").visible());
+            assert!(window.find("skill-ro-body").visible());
+        })
+        .expect("查询只读态");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.readonly_skill().cloned()),
+            seed.readonly_skill,
+            "只读态应携带触发导航的目标"
+        );
+        assert!(
+            page.read_with(cx, |page, _| page
+                .readonly_body_source()
+                .is_some_and(|source| source.contains("只读正文"))),
+            "只读正文应显示目标文件内容"
+        );
+        press_secondary_s(window, cx);
+        assert!(!page.read_with(cx, |page, _| page.is_editing()));
+        assert_eq!(std::fs::read(&path).expect("保存后读只读夹具"), before);
+        assert!(
+            !page.read_with(cx, |page, _| page.has_unsaved_changes()),
+            "只读态无草稿，离开不触发未保存守卫"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn agent_confirm_exits_builtin_readonly(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = temp_forge_home();
+        let path = home.path().join("builtin").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("readonly parent")).expect("建只读夹具目录");
+        std::fs::write(&path, "# 只读技能").expect("写只读夹具");
+        let seed = PageSeed {
+            readonly_skill: Some(BuiltinSkillSeed {
+                app: forge_agents::Agent::Codex,
+                source_detail: "系统".into(),
+                entry_name: "system-skill".into(),
+                path,
+            }),
+            ..PageSeed::default()
+        };
+        let (window, page) =
+            open_page_window(cx, &seed, |page| FullPageProbe { page: page.clone() });
+        cx.run_until_parked();
+        let picker = page.read_with(cx, |page, _| page.agent_select.clone());
+        cx.update_window(window.into(), |_, window, cx| {
+            page.update(cx, |page, cx| {
+                page.on_agent_confirmed(
+                    &picker,
+                    &SelectEvent::Confirm(Some("agy".to_owned())),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .expect("分发 Agent 确认事件");
+        assert!(
+            page.read_with(cx, |page, _| page.readonly_skill.is_none()),
+            "Agent 确认后应退出只读态"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn readonly_hides_list_highlight_until_entry_clicked(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = temp_forge_home();
+        let path = home.path().join("builtin").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("readonly parent")).expect("建只读夹具目录");
+        std::fs::write(&path, "# 只读技能").expect("写只读夹具");
+        let seed = PageSeed {
+            readonly_skill: Some(BuiltinSkillSeed {
+                app: forge_agents::Agent::Codex,
+                source_detail: "系统".into(),
+                entry_name: "system-skill".into(),
+                path,
+            }),
+            ..PageSeed::default()
+        };
+        let (window, page) =
+            open_page_window(cx, &seed, |page| FullPageProbe { page: page.clone() });
+        cx.run_until_parked();
+        page.update(cx, |page, _| {
+            page.scan = catalog::TwoLevelSnapshot::Ready(catalog::TwoLevelEntries {
+                user: entries(&[("alpha", "甲"), ("beta", "乙")]),
+                project: None,
+                custom_error: None,
+            });
+            page.state.selected = Some("alpha".into());
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.try_find("entry-card-active-0").is_none(),
+                "只读态列表不高亮任何正本"
+            );
+            page.update(cx, |page, cx| {
+                page.request_select_entry("beta".into(), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                page.read(cx).readonly_skill().is_none(),
+                "点击正本退出只读态"
+            );
+            assert!(
+                window.find("entry-card-active-1").visible(),
+                "点击的正本高亮"
+            );
+            assert!(
+                window.try_find("unsaved-guard-discard").is_none(),
+                "只读态离开不触发未保存守卫"
+            );
+        })
+        .expect("查询只读列表");
     }
 
     #[gpui_kit::test]
