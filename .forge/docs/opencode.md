@@ -189,3 +189,16 @@ sequenceDiagram
 | 桌面端集成页 Hook 显示 `未知` | `plugins/forge.ts` 配置头 JSON 损坏或缺少开关字段 | 核对顶部 JSON 格式，或在集成页点击「覆盖更新」重建 |
 | 只读专家无法写入或执行命令 | 只读专家生成了 `permissions` 拒绝块（`edit`/`write`/`patch`/`shell` 为 `deny`） | 属预期隔离行为；需写权限时请派发可写专家（如 `feature-builder`） |
 | 子代理未调用 `submit_task` 即退出但槽位未泄漏 | `execute.after` 收到 `decision: "block"` 后自动二次调用 `worker-stop` 完成落账 | 检查任务容器状态或 `resume.md` 后重新派发即可 |
+
+## 7. 内置 agent、随包技能与读面（2027-01-01）
+
+- **版本与读面**：本机 `opencode.exe` v2.7.0（`opencode --version`）。`opencode debug` 子命令只有 `agents` / `config` / `paths` / `heap-dump` 四个，没有 skills 读面。
+- **内置 agent 全集**（`opencode debug agents`，JSON）：7 个，全部编译内置、磁盘不可见。
+  - 可见 4 个，带 `description`：`build`（Build，primary）、`plan`（Plan，primary）、`general`（General，subagent）、`explore`（Explore，subagent）。
+  - 隐藏 3 个，`hidden: true` 且无 `description`：`compaction`（Compaction）、`summary`（Summary）、`title`（Title）。官方 docs 明言这三个只做维护、不能被直接选择。
+- **description 口径**：静态表 `assets/agent-builtin/opencode.toml` 的 4 条 description 与 `debug agents` 输出逐字一致。官方 docs Built-ins 表只列 4 个可见 agent，其 Purpose 列是文档改写（如 Build 写作「Default coding agent. Tools and access outside the workspace are allowed by default…」），不作依据。隐藏 3 个无 description，静态表要求非空且不编造，故不入表。
+- **随包技能**：磁盘与配置源层面随包不带技能——`debug config` 只列 `~/.config/opencode` 一个配置源，没有 skills 目录；`debug paths` 也没有 skills 落点。编译内置层面有 2 条技能 `opencode`、`report`，由 `packages/core/src/plugin/skill.ts` 经 `skill://` URI 注册、不落盘；官方 docs skills 页把「Built-in skills」列为最低优先级来源。本机 v2.7.0 二进制内含两条 description 原文（各命中 2 次）与 14 处 `skill://` 字串。两条都收进静态表 `[[skills]]`。
+- **`debug paths` 各落点**：data `~/.local/share/opencode`、cache `~/.cache/opencode`、config `~/.config/opencode`、state `~/.local/state/opencode`；log `~/.local/share/opencode/log`、repos `~/.local/share/opencode/repos`、db `~/.local/share/opencode/opencode.db`、bin `~/.cache/opencode/bin`。
+- **接入形态**：`AgentDefinition.builtin` 只带静态表（`system_skills_dir: None`、`plugins: None`），形态同 Codex 的静态表部分；集成总览对 OpenCode 渲染第四筛片「OpenCode内置」与 6 条编译内置行，走查 `integration-opencode-rows` 守此态。
+
+信息源：本机 `opencode.exe` v2.7.0 的 `debug agents` / `debug config` / `debug paths` 输出与二进制字串检索；[anomalyco/opencode tag v2.7.0 的 packages/core/src/plugin](https://github.com/anomalyco/opencode/tree/v2.7.0/packages/core/src/plugin)；官方 docs [agents](https://opencode.ai/docs/agents/) 与 [skills](https://opencode.ai/docs/skills/) 页。
