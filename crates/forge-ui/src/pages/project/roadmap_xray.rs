@@ -33,6 +33,7 @@ use crate::pages::project::dialog_data::{
     task_transition_dialog,
 };
 use crate::pages::project::overview_data::LoadFailure;
+use crate::pages::project::task_artifact_data;
 use crate::pages::project::xray_data::{
     self, XrayColumn, XrayGraph, milestone_ac_rows, milestone_card, module_ac_row, product_ac_row,
     product_ac_rows, roadmap_card, spec_ac_row, spec_ac_rows, spec_card, task_ac_rows, task_card,
@@ -1951,6 +1952,7 @@ fn task_dialog_links(entity: &Entity<RoadmapXrayPage>) -> TaskDialogLinks {
                 page.request_commit_detail(hash, window, cx);
             });
         }),
+        open_artifacts: Rc::new(task_artifact_data::open_task_artifacts),
     }
 }
 

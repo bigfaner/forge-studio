@@ -795,6 +795,31 @@ fn is_video_doc_file(file: &DocFile) -> bool {
     file.kind.as_ref() == "视频" || is_video_extension(&file.path)
 }
 
+/// 打开文档序列弹窗：空列表不动；已有弹窗先关再开；`image_decoder` 由调用方注入。
+pub fn open_doc_sequence(
+    files: Vec<DocFile>,
+    start: usize,
+    opener: impl Fn(&Path, &mut Window, &mut App) + 'static,
+    image_decoder: impl Fn(&Path) -> Option<Arc<Image>> + Send + Sync + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if files.is_empty() {
+        return;
+    }
+    let start = start.min(files.len().saturating_sub(1));
+    let state = DocSequenceState::new(files, opener, image_decoder, cx);
+    state.update(cx, |docs, cx| {
+        docs.start_at(start, cx);
+    });
+    if window.has_active_dialog(cx) {
+        window.close_dialog(cx);
+    }
+    window.open_dialog(cx, move |_, window, cx| {
+        doc_sequence_dialog(&state, window, cx)
+    });
+}
+
 /// 装配文档序列弹窗（宽 1200，上限 94vw；正文滚动容器上限 80vh）。
 #[expect(
     clippy::too_many_lines,

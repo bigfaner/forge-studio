@@ -55,6 +55,7 @@ use crate::pages::project::detail_data::{
     AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection,
     load_spec_detail, origin_line,
 };
+use crate::pages::project::task_artifact_data;
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
@@ -750,6 +751,7 @@ pub(crate) fn task_dialog_links(entity: &Entity<SpecDetailPage>) -> TaskDialogLi
                 page.request_commit_detail(hash, window, cx);
             });
         }),
+        open_artifacts: Rc::new(task_artifact_data::open_task_artifacts),
     }
 }
 

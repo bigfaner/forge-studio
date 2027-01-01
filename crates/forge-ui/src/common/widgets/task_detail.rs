@@ -7,7 +7,6 @@
 //! `task_detail_data`，本模块不依赖 pages。
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,7 +16,6 @@ use forge_task::query::{PrerequisiteSummary, SessionLinkSource};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::dialog::Dialog;
@@ -30,13 +28,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::common::bug_read::{ReadDiagSink, TaskDetailReader, report_degraded};
-use crate::common::dialogs::{DocFile, DocSequenceState, doc_sequence_dialog};
-use crate::common::widgets::{
-    PillVariant, is_image_artifact, markdown_block, pill, pill_preset, tier_chip,
-};
-use crate::studio_read::{
-    decision_doc_root_in, decode_image_file, load_doc_file, load_image_doc_file, studio_forge_root,
-};
+use crate::common::widgets::{PillVariant, markdown_block, pill, tier_chip};
 
 /// 任务详情弹窗 state：点开时按需读 1 次，同任务（slug/local_id）缓存命中不重拉。
 #[derive(Debug, Default)]
@@ -126,6 +118,12 @@ pub struct TaskDialogLinks {
         reason = "回调签名随 gpui 事件管线而定，包装类型反而加间接层"
     )]
     pub on_commit_pill: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// 打开任务产物文档序列：`(project_key, task_label, files, start_index)`，读面装配在页面层。
+    #[expect(
+        clippy::type_complexity,
+        reason = "回调签名随 gpui 事件管线而定，包装类型反而加间接层"
+    )]
+    pub open_artifacts: Rc<dyn Fn(&str, &str, &[String], usize, &mut Window, &mut App)>,
 }
 
 impl std::fmt::Debug for TaskDialogLinks {
@@ -435,7 +433,7 @@ fn meta_value(id: ElementId, value: &MetaValue, links: &TaskDialogLinks, cx: &Ap
         MetaValue::FixPill(label) => Button::new(id)
             .xsmall()
             .ghost()
-            .child(pill_preset(PillVariant::Gray).tag().child(label.clone()))
+            .child(pill(cx, PillVariant::Gray, label.clone()))
             .on_click({
                 let label = label.clone();
                 let on_dep_pill = Rc::clone(&links.on_dep_pill);
@@ -555,71 +553,6 @@ fn dep_pills(
         .into_any_element()
 }
 
-fn build_task_artifact_doc_files(root: &Path, task_label: &str, files: &[String]) -> Vec<DocFile> {
-    let related = vec![SharedString::from(format!("关联任务 {task_label}"))];
-    files
-        .iter()
-        .map(|artifact| {
-            if is_image_artifact(artifact) {
-                load_image_doc_file(root, artifact, &related)
-            } else {
-                let kind = Path::new(artifact)
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .map_or("文档", |ext| {
-                        if ext.eq_ignore_ascii_case("log") {
-                            "日志"
-                        } else if ext.eq_ignore_ascii_case("md") {
-                            "报告"
-                        } else {
-                            "文件"
-                        }
-                    });
-                load_doc_file(root, artifact, kind, &related)
-            }
-        })
-        .collect()
-}
-
-fn open_task_artifact_dialog(
-    project_key: &str,
-    task_label: &str,
-    files: &[String],
-    start_index: usize,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let forge_root = studio_forge_root(cx);
-    let root = decision_doc_root_in(&forge_root, project_key);
-    let mut doc_files = build_task_artifact_doc_files(&root, task_label, files);
-    if doc_files.is_empty() {
-        return;
-    }
-    let start = start_index.min(doc_files.len().saturating_sub(1));
-    let opener = cx
-        .try_global::<crate::common::opener::FolderOpenerHandle>()
-        .map(|handle| Arc::clone(&handle.0));
-    let state = DocSequenceState::new(
-        std::mem::take(&mut doc_files),
-        move |path, window, cx| {
-            if let Some(opener) = opener.as_ref() {
-                opener(path, window, cx);
-            }
-        },
-        decode_image_file,
-        cx,
-    );
-    state.update(cx, |docs, cx| {
-        docs.start_at(start, cx);
-    });
-    if window.has_active_dialog(cx) {
-        window.close_dialog(cx);
-    }
-    window.open_dialog(cx, move |_, window, cx| {
-        doc_sequence_dialog(&state, window, cx)
-    });
-}
-
 fn evidence_link_color(theme: &gpui_kit::component::theme::Theme) -> gpui_kit::Hsla {
     theme.link
 }
@@ -629,6 +562,7 @@ fn clickable_file_list(
     files: &[String],
     project_key: &str,
     task_label: &str,
+    links: &TaskDialogLinks,
     cx: &App,
 ) -> Option<AnyElement> {
     if files.is_empty() {
@@ -644,6 +578,7 @@ fn clickable_file_list(
                 let id = SharedString::from(format!("task-dlg-{id_prefix}-{ix}"));
                 let project_key = project_key.to_owned();
                 let task_label = task_label.to_owned();
+                let open_artifacts = Rc::clone(&links.open_artifacts);
                 let files_for_click = all_files.clone();
                 div()
                     .id(id)
@@ -655,14 +590,7 @@ fn clickable_file_list(
                     .hover(gpui_kit::Styled::underline)
                     .child(file.clone())
                     .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        open_task_artifact_dialog(
-                            &project_key,
-                            &task_label,
-                            &files_for_click,
-                            ix,
-                            window,
-                            cx,
-                        );
+                        open_artifacts(&project_key, &task_label, &files_for_click, ix, window, cx);
                     })
                     .into_any_element()
             }))
@@ -1047,7 +975,9 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
             ("ev-integration", "集成测试", &evidence.integration),
             ("ev-unit", "单元测试", &evidence.unit),
         ] {
-            if let Some(list) = clickable_file_list(key, files, &project_key, &task_label, cx) {
+            if let Some(list) =
+                clickable_file_list(key, files, &project_key, &task_label, links, cx)
+            {
                 evidence_body.push(kv_row(key, label, list, cx));
             }
         }
@@ -1266,6 +1196,7 @@ pub fn task_transition_edges(status: TaskStatus) -> Vec<crate::common::dialogs::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::WindowExt as _;
 
     #[test]
     fn meta_labels_list_ten_chinese_fields_without_task_type_or_dup_id() {
@@ -1524,6 +1455,7 @@ mod tests {
                 on_commit_pill: Rc::new(move |hash, _, _| {
                     *hash_capture.borrow_mut() = Some(hash.to_owned());
                 }),
+                open_artifacts: Rc::new(|_, _, _, _, _, _| {}),
             };
             window.open_dialog(cx, move |_, _, cx| task_dialog(&card, &links, cx));
         })
@@ -1558,16 +1490,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn clicking_task_artifact_opens_doc_sequence_dialog(cx: &mut gpui_kit::TestAppContext) {
+    fn clicking_task_artifact_dispatches_open_artifacts_with_index(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
         use gpui_kit::AppContext as _;
         use gpui_kit::test::TestWindowExt as _;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let shot = dir.path().join("shot.png");
-        let log = dir.path().join("run.log");
-        std::fs::write(&shot, b"png").expect("write png");
-        std::fs::write(&log, b"ok").expect("write log");
+        #[derive(Debug, Default, PartialEq)]
+        struct OpenedArtifacts {
+            key: String,
+            label: String,
+            files: Vec<String>,
+            index: usize,
+        }
 
+        let shot = "shots/demo.png".to_owned();
+        let log = "logs/run.log".to_owned();
         let mut card = test_task_card(TaskStatus::Completed, Some("deadbeef"));
         if let Some(settlement) = card.settlement.as_mut() {
             settlement.evidence_json = Some(
@@ -1575,28 +1513,13 @@ mod tests {
                     "fields": {
                         "runtimeEvidence": {
                             "face": "ui",
-                            "artifacts": [
-                                shot.to_string_lossy().into_owned(),
-                                log.to_string_lossy().into_owned()
-                            ]
+                            "artifacts": [shot, log]
                         }
                     }
                 })
                 .to_string(),
             );
         }
-
-        let files = build_task_artifact_doc_files(
-            dir.path(),
-            "demo/4.4",
-            &[
-                shot.to_string_lossy().into_owned(),
-                log.to_string_lossy().into_owned(),
-            ],
-        );
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].kind.as_ref(), "图片");
-        assert_eq!(files[1].kind.as_ref(), "日志");
 
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1605,12 +1528,22 @@ mod tests {
             let view = cx.new(|_| TaskDialogProbe);
             gpui_kit::component::Root::new(view, window, cx)
         });
+        let opened: Rc<std::cell::RefCell<Option<OpenedArtifacts>>> = Rc::default();
         cx.update_window(window_cx.into(), |_, window, cx| {
+            let opened = Rc::clone(&opened);
             let links = TaskDialogLinks {
                 on_status_pill: Rc::new(|_, _| {}),
                 on_dep_pill: Rc::new(|_, _, _, _| {}),
                 resolve_project_key: Rc::new(|_| SharedString::from("proj")),
                 on_commit_pill: Rc::new(|_, _, _| {}),
+                open_artifacts: Rc::new(move |key, label, files, index, _, _| {
+                    *opened.borrow_mut() = Some(OpenedArtifacts {
+                        key: key.to_owned(),
+                        label: label.to_owned(),
+                        files: files.to_vec(),
+                        index,
+                    });
+                }),
             };
             window.open_dialog(cx, move |_, _, cx| task_dialog(&card, &links, cx));
         })
@@ -1625,13 +1558,15 @@ mod tests {
         })
         .expect("click artifact");
 
-        cx.update_window(window_cx.into(), |_, window, cx| {
-            window.render_frame(cx);
-            let _ = window
-                .try_find(ElementId::from("doc-head-prev"))
-                .expect("doc sequence dialog should open with prev button");
-        })
-        .expect("verify doc sequence dialog");
+        assert_eq!(
+            *opened.borrow(),
+            Some(OpenedArtifacts {
+                key: "proj".to_owned(),
+                label: "demo/1.1".to_owned(),
+                files: vec!["shots/demo.png".to_owned(), "logs/run.log".to_owned()],
+                index: 1,
+            })
+        );
     }
 
     #[gpui_kit::test]
