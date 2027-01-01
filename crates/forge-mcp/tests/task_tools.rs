@@ -1016,6 +1016,13 @@ async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
             gate_required.retain(|key| {
                 !["compile", "fmt", "lint", "test"].contains(&key.as_str().unwrap_or_default())
             });
+            // blocked.kind 扩为四值是 forge-first-pass-hardening/2.4 的 expand-scope 契约；dsh 钉住契约为两值。
+            let kinds = fields["blocked"]["fields"]["kind"]["enum"]
+                .as_array_mut()
+                .expect("blocked.kind.enum 应为数组");
+            kinds.retain(|kind| {
+                !["scope-mismatch", "env-blocked"].contains(&kind.as_str().unwrap_or_default())
+            });
         }
         assert_eq!(
             &actual, expected_node,
@@ -1529,7 +1536,7 @@ async fn preflight_with_result_blocked_returns_only_blocked_form() {
     assert!(receipt.contains("blocked 形态骨架"), "{receipt}");
     assert!(
         receipt.contains(
-            "blocked:{ reason:\"<受阻事项>\", kind:\"new-problem|same-family-recurrence\" }"
+            "blocked:{ reason:\"<受阻事项>\", kind:\"new-problem|same-family-recurrence|scope-mismatch|env-blocked\" }"
         ),
         "{receipt}"
     );
