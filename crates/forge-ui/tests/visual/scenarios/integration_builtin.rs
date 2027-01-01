@@ -4,7 +4,6 @@ use std::path::Path;
 use std::rc::Rc;
 
 use chrono::Utc;
-use gpui_kit::base::test_support;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -16,10 +15,11 @@ use forge_ui::integration_page::IntegrationPage;
 use forge_ui::pages::{BuiltinSkillSeed, PageId};
 use forge_ui::skills_page::{SkillView, SkillsPage};
 
-use super::support::{click, pick_agent, scenario, scenarios_on, skills_state};
+use super::support::{
+    FILTER_BAR, click, filter_tab_present, filter_tab_text, is_filter_tab, observed, pick_agent,
+    rendered_entry_names, rendered_row_ix, scenario, scenarios_on, skills_state, texts,
+};
 use crate::harness::{Anchor, Scenario, Step, click as click_at, id, settle_when};
-
-const FILTER_BAR: &str = "integration-filter";
 
 const CODEX_BUILTIN_ROWS: [&str; 6] = [
     "disabled-skill",
@@ -173,69 +173,11 @@ fn write_skill(root: &Path, relative: &[&str], description: &str) {
     .expect("SKILL.md");
 }
 
-fn is_filter_tab(element: &test_support::ElementSnapshot, index: usize) -> bool {
-    element.path().iter().any(|id| id.to_string() == FILTER_BAR)
-        && element
-            .path()
-            .iter()
-            .any(|id| matches!(id, ElementId::Integer(n) if *n == index as u64))
-}
-
-fn filter_tab_present(window: &Window, index: usize) -> bool {
-    window
-        .elements()
-        .iter()
-        .any(|element| is_filter_tab(element, index))
-}
-
 fn filter_tab_selected(window: &Window, index: usize) -> bool {
     window
         .elements()
         .iter()
         .any(|element| is_filter_tab(element, index) && element.selected() == Some(true))
-}
-
-fn texts(window: &Window) -> Vec<test_support::TextSnapshot> {
-    test_support::texts(window)
-        .into_iter()
-        .filter(test_support::TextSnapshot::visible)
-        .collect()
-}
-
-fn filter_tab_text(window: &Window, index: usize) -> Option<String> {
-    texts(window)
-        .into_iter()
-        .find(|text| {
-            text.path().iter().any(|id| id.to_string() == FILTER_BAR)
-                && text
-                    .path()
-                    .last()
-                    .is_some_and(|id| matches!(id, ElementId::Integer(n) if *n == index as u64))
-        })
-        .map(|text| text.text().to_owned())
-}
-
-fn observed(window: &Window, key: &str) -> Option<String> {
-    texts(window)
-        .into_iter()
-        .find(|text| text.path().last().is_some_and(|id| id.to_string() == key))
-        .map(|text| text.text().to_owned())
-}
-
-fn rendered_entry_names(window: &Window) -> Vec<String> {
-    texts(window)
-        .into_iter()
-        .filter_map(|text| {
-            let Some(ElementId::Name(name)) = text.path().last() else {
-                return None;
-            };
-            let name = name.as_ref();
-            if !name.starts_with("integration-row-") || !name.ends_with("-entry") {
-                return None;
-            }
-            Some(text.text().split('|').next().unwrap_or_default().to_owned())
-        })
-        .collect()
 }
 
 fn builtin_cell_texts(window: &Window) -> Vec<String> {
@@ -261,18 +203,6 @@ fn has_user_cell_text(window: &Window) -> bool {
         };
         let name = name.as_ref();
         name.starts_with("integration-row-") && name.ends_with("-user-cell")
-    })
-}
-
-fn rendered_row_ix(window: &Window, row_name: &str) -> Option<usize> {
-    texts(window).into_iter().find_map(|text| {
-        let Some(ElementId::Name(name)) = text.path().last() else {
-            return None;
-        };
-        let name = name.as_ref();
-        let row = name.strip_prefix("integration-row-")?;
-        let row = row.strip_suffix("-entry")?;
-        (text.text().split('|').next()? == row_name).then(|| row.parse::<usize>().ok())?
     })
 }
 

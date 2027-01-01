@@ -26,6 +26,7 @@ scenario_modules!(
     diagrams,
     integration,
     integration_builtin,
+    integration_pi_opencode_rows,
     sidebar,
     mcp,
     hooks,

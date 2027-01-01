@@ -119,6 +119,87 @@ fn integration_entry_visible(window: &Window) -> bool {
     })
 }
 
+// ===== 集成表观测面（integration_builtin / integration_pi_opencode_rows 共用）=====
+
+pub(super) const FILTER_BAR: &str = "integration-filter";
+
+/// 可见文本快照：集成表行名、格文本与锚文本都从这里按路径 id 取。
+pub(super) fn texts(window: &Window) -> Vec<gpui_kit::base::test_support::TextSnapshot> {
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+        .collect()
+}
+
+/// 以元素 id 末段为键取可见文本（如 `integration-builtin-group-header`）。
+pub(super) fn observed(window: &Window, key: &str) -> Option<String> {
+    texts(window)
+        .into_iter()
+        .find(|text| text.path().last().is_some_and(|id| id.to_string() == key))
+        .map(|text| text.text().to_owned())
+}
+
+/// 视口内已渲染的行名（`integration-row-<ix>-entry` 文本 `|` 之前的一段）。
+pub(super) fn rendered_entry_names(window: &Window) -> Vec<String> {
+    texts(window)
+        .into_iter()
+        .filter_map(|text| {
+            let Some(ElementId::Name(name)) = text.path().last() else {
+                return None;
+            };
+            let name = name.as_ref();
+            if !name.starts_with("integration-row-") || !name.ends_with("-entry") {
+                return None;
+            }
+            Some(text.text().split('|').next().unwrap_or_default().to_owned())
+        })
+        .collect()
+}
+
+/// 按行名反查表内行号。
+pub(super) fn rendered_row_ix(window: &Window, row_name: &str) -> Option<usize> {
+    texts(window).into_iter().find_map(|text| {
+        let Some(ElementId::Name(name)) = text.path().last() else {
+            return None;
+        };
+        let name = name.as_ref();
+        let row = name.strip_prefix("integration-row-")?;
+        let row = row.strip_suffix("-entry")?;
+        (text.text().split('|').next()? == row_name).then(|| row.parse::<usize>().ok())?
+    })
+}
+
+pub(super) fn is_filter_tab(
+    element: &gpui_kit::base::test_support::ElementSnapshot,
+    index: usize,
+) -> bool {
+    element.path().iter().any(|id| id.to_string() == FILTER_BAR)
+        && element
+            .path()
+            .iter()
+            .any(|id| matches!(id, ElementId::Integer(n) if *n == index as u64))
+}
+
+pub(super) fn filter_tab_present(window: &Window, index: usize) -> bool {
+    window
+        .elements()
+        .iter()
+        .any(|element| is_filter_tab(element, index))
+}
+
+pub(super) fn filter_tab_text(window: &Window, index: usize) -> Option<String> {
+    texts(window)
+        .into_iter()
+        .find(|text| {
+            text.path().iter().any(|id| id.to_string() == FILTER_BAR)
+                && text
+                    .path()
+                    .last()
+                    .is_some_and(|id| matches!(id, ElementId::Integer(n) if *n == index as u64))
+        })
+        .map(|text| text.text().to_owned())
+}
+
 /// 集成页 Agent 选择器：真实打开弹层并点击目标行，选中收敛后再等扫描完成。
 pub(super) fn pick_agent(name: &'static str) -> Vec<Step> {
     let ix = catalog::agent_picker_options()
