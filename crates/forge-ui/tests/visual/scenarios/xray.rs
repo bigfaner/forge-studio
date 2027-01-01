@@ -29,6 +29,7 @@ use forge_task::machines::TaskStatus;
 use forge_task::submit::{SubmitInput, SubmitResult, submit};
 use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::catalog;
+use forge_ui::common::widgets::dialog::DIALOG_WIDTH_STACKED;
 use forge_ui::pages::project::xray_data::{milestone_card, spec_card};
 use forge_ui::pages::{NavTarget, PageId, SpecView};
 use forge_ui::studio_read::{SharedReader, StudioReaderHandle, production_reader};
@@ -43,7 +44,7 @@ use crate::harness::{
     settle_when,
 };
 use crate::scenarios::support::{
-    assert_no_uuid, click, page_text, select_open, select_row_visible,
+    assert_no_uuid, click, expect_surface_width, page_text, select_open, select_row_visible,
 };
 
 pub(super) const XRAY_SIZE: Size<Pixels> = Size {
@@ -1079,13 +1080,9 @@ fn click_first_by_prefix(describe: &'static str, prefix: &'static str) -> Step {
     }
 }
 
-/// stacked 摘要弹窗宽 690（ExpectWidth 以弹窗 surface 实测）。
-fn expect_width_690() -> Step {
-    Step::ExpectWidth {
-        element: "surface",
-        min: px(685.),
-        max: px(695.),
-    }
+/// stacked 摘要弹窗宽取产品 stacked 档（以弹窗 surface 实测）。
+fn expect_stacked_width() -> Step {
+    expect_surface_width("stacked 摘要弹窗", DIALOG_WIDTH_STACKED)
 }
 
 fn expect_keys(count: usize) -> Expect {
@@ -1155,7 +1152,7 @@ fn xray_dialog_product_ac_scenario() -> Scenario {
     steps.extend(vec![
         click("产品 AC 行 1（→ 摘要弹窗）", anchor("xr-ac-0-1")),
         settle_dialog("产品 AC 摘要弹窗入场"),
-        expect_width_690(),
+        expect_stacked_width(),
         Step::ExpectState(expect_keys(2)),
         Step::ExpectState(Box::new(|_, window, _| {
             assert!(
@@ -1183,7 +1180,7 @@ fn xray_dialog_module_ac_scenario() -> Scenario {
             anchor("xr-ac-1000000-1"),
         ),
         settle_dialog("模块 AC 摘要弹窗入场"),
-        expect_width_690(),
+        expect_stacked_width(),
         Step::ExpectState(expect_keys(3)),
         Step::Snapshot("xray-dialog-module-ac"),
     ]);
@@ -1202,7 +1199,7 @@ fn xray_dialog_milestone_scenario() -> Scenario {
     steps.extend(vec![
         click_card_head("里程碑卡头（→ 里程碑摘要弹窗）", "xr-node-1000000"),
         settle_dialog("里程碑摘要弹窗入场"),
-        expect_width_690(),
+        expect_stacked_width(),
         Step::ExpectState(expect_keys(4)),
         Step::ExpectState(Box::new(|_, window, _| {
             // 标题行 = 里程碑名 + 状态胶囊紧随标题（ui-shape §0.1）。
@@ -1272,7 +1269,7 @@ fn xray_dialog_spec_scenario() -> Scenario {
     steps.extend(vec![
         click_card_head("Spec 卡头（→ Spec 摘要弹窗）", "xr-node-2000000"),
         settle_dialog("Spec 摘要弹窗入场"),
-        expect_width_690(),
+        expect_stacked_width(),
         Step::ExpectState(expect_keys(5)),
         Step::ExpectState(Box::new(|_, window, _| {
             assert!(
@@ -1298,17 +1295,17 @@ fn xray_dialog_spec_scenario() -> Scenario {
 }
 
 /// Spec AC 摘要（§3）：所属 Spec / 覆盖任务 pill（→ 任务详情入口，只发
-/// SpecDetail 证据视图）/ 提交哈希 / 质量门；动作「进入 Spec」。
+/// SpecDetail 证据视图）；动作「进入 Spec」。
 fn xray_dialog_spec_ac_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
         click_first_by_prefix("Spec AC 行（→ 摘要弹窗）", "xr-ac-2000000-"),
         settle_dialog("Spec AC 摘要弹窗入场"),
-        expect_width_690(),
-        Step::ExpectState(expect_keys(4)),
+        expect_stacked_width(),
+        Step::ExpectState(expect_keys(2)),
         Step::ExpectState(Box::new(|_, window, _| {
             assert_eq!(
-                count_by_prefix(window, "xr-dlg-task-"),
+                covering_task_pill_count(window),
                 3,
                 "覆盖任务 pill 应为夹具的 3 个任务"
             );
@@ -1926,6 +1923,21 @@ fn xray_roadmap_select_scenario() -> Scenario {
 }
 
 // ===================== 筛选行收缩与卡内 AC 折叠 =====================
+
+/// 覆盖任务 pill 入口数：外层可点击容器带 `xr-dlg-task-<id>`，内层 chip 复用同前缀加 `-chip`，不计。
+fn covering_task_pill_count(window: &Window) -> usize {
+    window
+        .elements()
+        .into_iter()
+        .filter(|element| {
+            element.path().last().is_some_and(|id| {
+                let id = id.to_string();
+                id.starts_with("xr-dlg-task-") && !id.ends_with("-chip")
+            })
+        })
+        .filter(gpui_kit::test::ElementSnapshot::visible)
+        .count()
+}
 
 /// 可见产品 AC 行数（行 id 前缀 `xr-ac-0-`，Roadmap 卡 code=0）。
 fn product_ac_row_count(window: &Window) -> usize {

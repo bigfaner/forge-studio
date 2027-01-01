@@ -12,6 +12,7 @@ use fixtures::{FIX_NONROOT_DESIGN_MARK, FIX_NONROOT_SPEC_MARK, FIX_NONROOT_SPEC_
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::common::opener::FolderOpenerHandle;
+use forge_ui::common::widgets::dialog::DIALOG_MAX_WIDTH;
 use forge_ui::pages::PageId;
 use gpui_kit::test::TestWindowExt as _;
 
@@ -20,7 +21,9 @@ use gpui_kit::{
     SharedString, Size, Window, point, px,
 };
 
-use super::support::{assert_path_contains, click, page_of, page_text, scenario, scenario_at};
+use super::support::{
+    assert_path_contains, click, expect_surface_width, page_of, page_text, scenario, scenario_at,
+};
 use crate::harness::{Scenario, Step, id, sample_when, segment, settle_stable, settle_when};
 const DOC_DIALOG_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -189,8 +192,8 @@ fn doc_dialog_scenario() -> Scenario {
                     assert_eq!(width, seen, "{describe}：翻页不应改变弹窗内容宽 {seen}");
                 } else {
                     assert!(
-                        (1100. ..=1210.).contains(&width),
-                        "doc-body 宽 {width} 应接近 Dialog 1200"
+                        (DIALOG_MAX_WIDTH - 100.0..=DIALOG_MAX_WIDTH + 10.0).contains(&width),
+                        "doc-body 宽 {width} 应接近弹窗满宽 {DIALOG_MAX_WIDTH}"
                     );
                     body_width.set(Some(width));
                 }
@@ -287,11 +290,7 @@ fn doc_dialog_scenario() -> Scenario {
         preset_and_open,
         settle_ready,
         settle_stable("弹窗入场收敛", "doc-body"),
-        Step::ExpectWidth {
-            element: "surface",
-            min: px(1195.),
-            max: px(1205.),
-        },
+        expect_surface_width("文档弹窗", DIALOG_MAX_WIDTH),
     ];
     steps.extend(expect_page("首页", 0, 1, Some("doc-first")));
     // frontmatter 表格化：共用 markdown_block 的 frontmatter-table 在场。

@@ -40,6 +40,7 @@ use forge_task::submit::{SubmitInput, SubmitResult, submit};
 use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::Studio;
 use forge_ui::catalog;
+use forge_ui::common::widgets::dialog::DIALOG_WIDTH_WIDE;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::overview::{OverviewEvent, OverviewPage};
 use forge_ui::pages::project::overview_data::{
@@ -54,7 +55,7 @@ use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px};
 use crate::harness::{
     Anchor, Expect, Scenario, Step, click as raw_click, settle_stable, settle_when,
 };
-use crate::scenarios::support::{click, page_of, page_text, text_under};
+use crate::scenarios::support::{assert_surface_width, click, page_of, page_text, text_under};
 
 const OVERVIEW_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -2420,17 +2421,7 @@ fn expect_dialog_matches_row() -> Expect {
             row.summary, BUG_CHILD_SUMMARY,
             "弹窗装配行应为复发一环（标题 = 摘要的数据侧）"
         );
-        let surface = window
-            .find_all(eid("surface"))
-            .into_iter()
-            .next_back()
-            .expect("弹窗 surface 应在场")
-            .bounds();
-        let width = surface.size.width.as_f32();
-        assert!(
-            (795.0..=805.0).contains(&width),
-            "详情弹窗应宽 800：实测 {width}"
-        );
+        assert_surface_width(window, "详情弹窗", DIALOG_WIDTH_WIDE);
         assert!(
             window.find(eid("detail-headline")).visible(),
             "标题行（= 摘要）应在场"

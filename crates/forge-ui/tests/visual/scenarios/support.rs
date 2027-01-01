@@ -623,6 +623,32 @@ pub(super) fn find_last(window: &Window, name: &str) -> Option<gpui_kit::Bounds<
         .next_back()
 }
 
+/// 弹窗宽度断言容差：入场动画缩放与布局取整的亚像素抖动余量。
+pub(super) const DIALOG_WIDTH_TOLERANCE: f32 = 5.0;
+
+/// 最上层弹窗 surface 实测宽须落在期望宽 ± 容差内；期望值取产品宽度档位常量，不写字面量。
+/// 入场过渡期 surface 快照 `visible` 可为 false，几何在场即可判宽，故不按可见过滤。
+pub(super) fn assert_surface_width(window: &Window, describe: &str, expected: f32) {
+    let surface = window
+        .find_all(ElementId::Name(SharedString::from("surface")))
+        .into_iter()
+        .map(|el| el.bounds())
+        .next_back()
+        .unwrap_or_else(|| panic!("{describe}：弹窗 surface 应在场"));
+    let width = surface.size.width.as_f32();
+    assert!(
+        (width - expected).abs() <= DIALOG_WIDTH_TOLERANCE,
+        "{describe}：弹窗宽应为 {expected}，实测 {width}"
+    );
+}
+
+/// [`assert_surface_width`] 的步骤形态。
+pub(super) fn expect_surface_width(describe: &'static str, expected: f32) -> Step {
+    Step::ExpectState(Box::new(move |_, window, _| {
+        assert_surface_width(window, describe, expected);
+    }))
+}
+
 pub(super) fn select_agent(id: &'static str, target_ix: usize) -> Vec<Step> {
     let mut steps = vec![
         click("目标 Agent 下拉", crate::harness::id(id)),

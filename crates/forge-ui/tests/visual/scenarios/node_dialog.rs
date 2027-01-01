@@ -3,8 +3,8 @@
 //! 挂接 Spec 直挂并集与空态入口）经透视页真实夹具驱动。
 
 use super::support::{
-    WALKTHROUGH_SIZE, assert_no_uuid, assert_right_of, assert_same_row, click, find_last, scenario,
-    scenario_at,
+    WALKTHROUGH_SIZE, assert_no_uuid, assert_right_of, assert_same_row, assert_surface_width,
+    click, find_last, scenario, scenario_at,
 };
 
 use super::xray::{
@@ -20,7 +20,9 @@ use forge_ui::common::dialogs::{
     DIALOG_HEAD_GAP, DetailAction, DetailDialogData, DetailDialogKind, DetailRow, detail_dialog,
 };
 use forge_ui::common::widgets::{
-    HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, PillVariant, history_card,
+    HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, PillVariant,
+    dialog::{DIALOG_WIDTH_STACKED, DIALOG_WIDTH_WIDE},
+    history_card,
 };
 use gpui_kit::component::WindowExt as _;
 
@@ -86,24 +88,20 @@ fn detail_dialog_scenario() -> Scenario {
         DetailRow::text("耗时", "1h 24m"),
     ];
 
-    let expect_layout = |describe: &'static str, stacked: bool, width_range: (f32, f32)| -> Step {
+    let expect_layout = |describe: &'static str, stacked: bool, expected: (f32, f32)| -> Step {
+        let (expected_width, label_column) = expected;
         Step::ExpectState(Box::new(move |_: &forge_ui::Studio, window, cx| {
             let _ = cx;
-            let surface = find_last(window, "surface").expect("弹窗 surface 应在场且可见");
-            assert!(
-                surface.size.width.as_f32() >= width_range.0
-                    && surface.size.width.as_f32() <= width_range.1,
-                "{describe}：弹窗宽应在 {width_range:?}，实测 {surface:?}"
-            );
+            assert_surface_width(window, describe, expected_width);
             let key0 = find_last(window, "detail-key-0").expect("键列元素 detail-key-0 应在场");
             let key1 = find_last(window, "detail-key-1").expect("键列元素 detail-key-1 应在场");
-            // DescriptionList 标签格自带 8px 内边距：锚点测的是内容盒（52px），
-            // 键列 68px 用「值格左缘 − 键锚左缘」整列跨度断言。
+            // DescriptionList 标签格自带 8px 内边距：锚点测的是内容盒，
+            // 键列宽用「值格左缘 − 键锚左缘」整列跨度断言；宽度随最长标签自适应（下限 68）。
             let value0 = find_last(window, "detail-value-0").expect("值元素 detail-value-0 应在场");
             let column = value0.left().as_f32() - key0.left().as_f32();
             assert!(
-                (67.0..=69.0).contains(&column),
-                "{describe}：键列跨度应为 68px，实测 {column}"
+                (label_column - 1.0..=label_column + 1.0).contains(&column),
+                "{describe}：键列跨度应为 {label_column}px，实测 {column}"
             );
             if stacked {
                 assert!(
@@ -185,7 +183,7 @@ fn detail_dialog_scenario() -> Scenario {
             ),
             settle_detail("stacked 弹窗入场就绪"),
             settle_body_stable("stacked 弹窗入场收敛"),
-            expect_layout("stacked", true, (685., 695.)),
+            expect_layout("stacked", true, (DIALOG_WIDTH_STACKED, 68.)),
             Step::ExpectState(Box::new(|_: &forge_ui::Studio, window, _: &App| {
                 let title = find_last(window, "detail-title").expect("标题元素应在场");
                 let chip = find_last(window, "detail-status").expect("状态 chip 应在场");
@@ -217,7 +215,7 @@ fn detail_dialog_scenario() -> Scenario {
             ),
             settle_detail("wide 弹窗入场就绪"),
             settle_body_stable("wide 弹窗入场收敛"),
-            expect_layout("wide", false, (795., 805.)),
+            expect_layout("wide", false, (DIALOG_WIDTH_WIDE, 76.)),
             Step::Snapshot("node-wide"),
             open_action,
             settle_detail("动作弹窗入场就绪"),

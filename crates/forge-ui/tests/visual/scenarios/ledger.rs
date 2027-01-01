@@ -14,6 +14,7 @@ use forge_project::service::{
 };
 use forge_ui::catalog;
 use forge_ui::common::dialogs::DIALOG_HEAD_GAP;
+use forge_ui::common::widgets::dialog::DIALOG_WIDTH_WIDE;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::ledger::{CARD_GAP_TOP, LedgerPage};
 use forge_ui::pages::project::ledger_filter::{LedgerFilter, type_bar_chart};
@@ -25,8 +26,8 @@ use crate::harness::{
     Anchor, Scenario, Step, id, sample_when, segment, settle_stable, settle_when,
 };
 use crate::scenarios::support::{
-    WALKTHROUGH_SIZE, assert_right_of, assert_same_row, click, find_last, page_of, scenario_at,
-    text_under,
+    WALKTHROUGH_SIZE, assert_right_of, assert_same_row, assert_surface_width, click, find_last,
+    page_of, scenario_at, text_under,
 };
 
 /// 全表交互场景用更高窗口：全量共享夹具库时错误类型累积，分布图区块变高，900 高视口放不下分页簇。
@@ -1464,12 +1465,7 @@ fn dialog_root_scenario() -> Scenario {
             let bug_id = row.id.clone();
             assert_eq!(page.dialog(), Some(bug_id.as_str()), "弹窗 target = 链根");
             assert!(row.recurrence_of.is_none(), "夹具链根应无前序");
-            let surface = dialog_surface(window).expect("弹窗 surface 应在场");
-            let width = surface.size.width.as_f32();
-            assert!(
-                (795.0..=805.0).contains(&width),
-                "详情弹窗应宽 800：实测 {width}"
-            );
+            assert_surface_width(window, "链根详情弹窗", DIALOG_WIDTH_WIDE);
             for ix in 0..9 {
                 assert!(
                     window.find(eid(format!("detail-key-{ix}"))).visible(),
