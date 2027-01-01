@@ -13,7 +13,11 @@ pub(crate) const OPENCODE: AgentDefinition = AgentDefinition {
         cli_name: "opencode",
         display_name: "OpenCode",
     },
-    builtin: BuiltinSourceDefinition::EMPTY,
+    builtin: BuiltinSourceDefinition {
+        system_skills_dir: None,
+        plugins: None,
+        static_table: Some(crate::assets::OPENCODE_BUILTIN_TABLE),
+    },
     install: InstallDefinition {
         user: Layout {
             mcp: McpConfig {

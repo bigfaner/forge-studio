@@ -123,3 +123,5 @@ pub const EXPERTS: &[(&str, &str)] = &[
 
 pub const CODEX_BUILTIN_TABLE: &str = include_str!("../../../assets/agent-builtin/codex.toml");
 pub const AGY_BUILTIN_TABLE: &str = include_str!("../../../assets/agent-builtin/agy.toml");
+pub const OPENCODE_BUILTIN_TABLE: &str =
+    include_str!("../../../assets/agent-builtin/opencode.toml");

@@ -296,7 +296,7 @@ mod tests {
             .zip(["claude", "agy", "codex", "pi", "opencode"])
             .zip(["Claude Code", "Antigravity", "Codex", "Pi", "OpenCode"])
             .zip(["md", "md", "toml", "md", "md"])
-            .zip([false, true, true, false, false])
+            .zip([false, true, true, false, true])
         {
             let AgentDefinition {
                 identity,

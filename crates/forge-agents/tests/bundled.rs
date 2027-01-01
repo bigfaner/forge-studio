@@ -4,7 +4,7 @@ use forge_agents::{
     AGY_BUILTIN_TABLE, Agent, AgentDefinition, BuiltinEntry, BuiltinField, BuiltinFieldIssue,
     BuiltinGroup, BuiltinItem, BuiltinKind, BuiltinOrigin, BuiltinProbe, BuiltinProbeError,
     BuiltinSourceDefinition, BuiltinTable, BuiltinTableError, CODEX_BUILTIN_TABLE,
-    PluginLayoutDefinition, parse_builtin_table, probe_builtin,
+    OPENCODE_BUILTIN_TABLE, PluginLayoutDefinition, parse_builtin_table, probe_builtin,
 };
 
 fn names(entries: &[BuiltinEntry]) -> Vec<&str> {
@@ -114,10 +114,68 @@ fn embedded_agy_table_has_verified_source_skills_and_subagents() {
 }
 
 #[test]
+fn embedded_opencode_table_has_verified_source_skills_and_subagents() {
+    const SKILL_NOTE: &str = "Registered by packages/core/src/plugin/skill.ts as a skill:// source that never lands on disk.";
+    let agent = Agent::OpenCode.definition();
+    assert_eq!(agent.identity.cli_name, "opencode");
+    let parsed: BuiltinTable = parse_builtin_table(agent, OPENCODE_BUILTIN_TABLE).unwrap();
+    assert_eq!(parsed.app, "opencode");
+    assert_eq!(parsed.verified.version, "2.7.0");
+    assert_eq!(parsed.verified.date, "2027-01-01");
+    assert_eq!(
+        parsed.verified.source,
+        "https://github.com/anomalyco/opencode/blob/v2.7.0/packages/core/src/plugin/agent.ts"
+    );
+    assert_eq!(names(&parsed.skills), vec!["opencode", "report"]);
+    assert_eq!(
+        names(&parsed.subagents),
+        vec!["build", "plan", "general", "explore"]
+    );
+    assert_eq!(
+        descriptions(&parsed.skills),
+        vec![
+            "Use this skill for any question about OpenCode itself, including how OpenCode works, using or configuring it, migrating from V1 to V2, troubleshooting it, developing plugins or integrations, using the OpenCode SDK, clients, server, or API, and contributing to the OpenCode codebase. Also use it for OpenCode agents, commands, skills, tools, permissions, MCP servers, providers, models, themes, keybinds, formatters, the CLI, TUI, desktop app, and web app.",
+            "Use when the user wants to report an opencode issue or bug. Collect standard diagnostics, add user-specific reproduction context, and publish the issue with GitHub CLI.",
+        ]
+    );
+    assert_eq!(
+        descriptions(&parsed.subagents),
+        vec![
+            "The default agent. Executes tools based on configured permissions.",
+            "Read-only agent for exploring the codebase and planning work before implementation.",
+            "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
+            "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it.",
+        ]
+    );
+    let notes: Vec<(&str, Option<&str>)> = parsed
+        .skills
+        .iter()
+        .chain(&parsed.subagents)
+        .map(|entry| (entry.name.as_str(), entry.note.as_deref()))
+        .collect();
+    assert_eq!(
+        notes,
+        vec![
+            ("opencode", Some(SKILL_NOTE)),
+            ("report", Some(SKILL_NOTE)),
+            ("build", None),
+            (
+                "plan",
+                Some("Defined in packages/core/src/plugin/plan.ts rather than agent.ts.")
+            ),
+            ("general", None),
+            ("explore", None),
+        ]
+    );
+}
+
+#[test]
 fn builtin_definitions_are_declared() {
     let codex = Agent::Codex.definition();
     let agy = Agent::Antigravity.definition();
     let claude = Agent::ClaudeCode.definition();
+    let pi = Agent::Pi.definition();
+    let opencode = Agent::OpenCode.definition();
     assert_eq!(
         codex.builtin.plugins,
         Some(PluginLayoutDefinition {
@@ -140,7 +198,16 @@ fn builtin_definitions_are_declared() {
     );
     assert_eq!(codex.builtin.static_table, Some(CODEX_BUILTIN_TABLE));
     assert_eq!(agy.builtin.static_table, Some(AGY_BUILTIN_TABLE));
+    assert_eq!(
+        opencode.builtin,
+        BuiltinSourceDefinition {
+            system_skills_dir: None,
+            plugins: None,
+            static_table: Some(OPENCODE_BUILTIN_TABLE),
+        }
+    );
     assert_eq!(claude.builtin, BuiltinSourceDefinition::EMPTY);
+    assert_eq!(pi.builtin, BuiltinSourceDefinition::EMPTY);
 }
 
 #[test]
@@ -641,6 +708,50 @@ fn agy_agent_absent_from_both_paths_is_skipped_without_error() {
     let probe = probe_builtin(Agent::Antigravity.definition(), root.path());
     assert_eq!(plugin_items(&probe, "lonely"), Vec::<&BuiltinItem>::new());
     assert_eq!(probe.errors, Vec::<BuiltinProbeError>::new());
+}
+
+#[test]
+fn opencode_static_table_probes_to_compiled_rows_without_disk() {
+    let root = tempfile::tempdir().expect("temp root");
+    let probe = probe_builtin(Agent::OpenCode.definition(), root.path());
+
+    assert_eq!(probe.errors, Vec::<BuiltinProbeError>::new());
+    assert_eq!(
+        probe
+            .verified
+            .as_ref()
+            .map(|verified| verified.version.as_str()),
+        Some("2.7.0")
+    );
+    let rendered: Vec<(&str, BuiltinKind)> = probe
+        .items
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.kind))
+        .collect();
+    assert_eq!(
+        rendered,
+        vec![
+            ("opencode", BuiltinKind::Skill),
+            ("report", BuiltinKind::Skill),
+            ("build", BuiltinKind::Subagent),
+            ("explore", BuiltinKind::Subagent),
+            ("general", BuiltinKind::Subagent),
+            ("plan", BuiltinKind::Subagent),
+        ]
+    );
+    assert!(probe.items.iter().all(|entry| {
+        entry.origin == BuiltinOrigin::Compiled
+            && entry.path.is_none()
+            && entry.plugin.is_none()
+            && !entry.disabled
+    }));
+    let build = named(&probe, "build");
+    assert_eq!(build.summary, "The default agent");
+    assert_eq!(
+        build.description,
+        "The default agent. Executes tools based on configured permissions."
+    );
+    assert_eq!(build.source_detail(), "编译内置");
 }
 
 #[test]

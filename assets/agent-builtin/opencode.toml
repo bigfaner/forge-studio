@@ -1,0 +1,33 @@
+app = "opencode"
+
+[verified]
+version = "2.7.0"
+date = "2027-01-01"
+source = "https://github.com/anomalyco/opencode/blob/v2.7.0/packages/core/src/plugin/agent.ts"
+
+[[skills]]
+name = "opencode"
+description = """Use this skill for any question about OpenCode itself, including how OpenCode works, using or configuring it, migrating from V1 to V2, troubleshooting it, developing plugins or integrations, using the OpenCode SDK, clients, server, or API, and contributing to the OpenCode codebase. Also use it for OpenCode agents, commands, skills, tools, permissions, MCP servers, providers, models, themes, keybinds, formatters, the CLI, TUI, desktop app, and web app."""
+note = "Registered by packages/core/src/plugin/skill.ts as a skill:// source that never lands on disk."
+
+[[skills]]
+name = "report"
+description = "Use when the user wants to report an opencode issue or bug. Collect standard diagnostics, add user-specific reproduction context, and publish the issue with GitHub CLI."
+note = "Registered by packages/core/src/plugin/skill.ts as a skill:// source that never lands on disk."
+
+[[subagents]]
+name = "build"
+description = "The default agent. Executes tools based on configured permissions."
+
+[[subagents]]
+name = "plan"
+description = "Read-only agent for exploring the codebase and planning work before implementation."
+note = "Defined in packages/core/src/plugin/plan.ts rather than agent.ts."
+
+[[subagents]]
+name = "general"
+description = "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel."
+
+[[subagents]]
+name = "explore"
+description = "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it."

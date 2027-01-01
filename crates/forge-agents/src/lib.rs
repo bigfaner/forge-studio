@@ -17,7 +17,9 @@ mod probe;
 mod render;
 pub mod views;
 
-pub use assets::{AGY_BUILTIN_TABLE, CODEX_BUILTIN_TABLE, EXPERTS, SKILLS, TENETS};
+pub use assets::{
+    AGY_BUILTIN_TABLE, CODEX_BUILTIN_TABLE, EXPERTS, OPENCODE_BUILTIN_TABLE, SKILLS, TENETS,
+};
 pub use bundled::{
     BuiltinEntry, BuiltinField, BuiltinFieldIssue, BuiltinGroup, BuiltinItem, BuiltinKind,
     BuiltinOrigin, BuiltinProbe, BuiltinProbeError, BuiltinSourceDefinition, BuiltinTable,
