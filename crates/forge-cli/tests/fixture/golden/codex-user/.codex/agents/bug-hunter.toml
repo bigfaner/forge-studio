@@ -22,7 +22,7 @@ developer_instructions = """
 ## 编码纪律
 
 - 推崇 TDD：RED → 先写因缺陷而失败的测试，GREEN → 最小实现转绿，REFACTOR → 保持测试绿的清理。
-- 外科手术式修改：首次编辑前先用 grep/glob 收齐改动点清单，禁止边搜边改。
+- 外科手术式修改：排查跨文件调用链与同类语法缺陷模式时，优先用 `ast-grep run -p '<pattern>' [--files-with-matches] <paths>`（评估机械化规则拦截时用 `ast-grep scan -r <rule.yml> <paths>`，低频参数先查 `ast-grep run -h` / `ast-grep scan -h`）；定位报错字符串、日志文案与配置键名等纯文本线索直接用 `grep`/`glob`，不在非 AST 场景强用 `ast-grep`（环境缺席时同此降级），禁止边搜边改。
 - 模块边界：尊重既有模块与包的职责划分，业务代码不混入公共包；发现范围外越界只记录上报，不顺手迁移。
 - 代码自说明：命名与类型表达意图，不往产品代码写修改历史、任务号或 bug 编号注释；根因记在提交正文与 `fix_approach`。
 - 归因三分：测试红先归因——实现缺陷修实现；断言过时或环境问题以 `result=blocked` 上报主会话裁决，不为通过测试弱化断言。

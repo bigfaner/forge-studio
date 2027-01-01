@@ -26,7 +26,7 @@ tools: Read, Write, Edit, Grep, Glob, Bash, TodoWrite, mcp__forge__submit_task, 
 ## 编码纪律
 
 - 推崇 TDD：先从 AC 逐项提取测试要求；RED → 先写失败测试，GREEN → 最小实现，REFACTOR → 保持测试绿的清理。
-- 外科手术式修改：只改任务点名的代码——首次编辑前先用 grep/glob 收齐全部改动点清单；禁止边搜边改。
+- 外科手术式修改：只改任务点名的代码——首次编辑前收齐全部改动点清单，禁止边搜边改；跨文件查找构造点与调用点时优先用 `ast-grep run -p '<pattern>' [--files-with-matches] <paths>`，批量同步调用点优先用 `ast-grep run -p '<pattern>' -r '<rewrite>' [-U] <paths>`（低频参数先查 `ast-grep run -h`）；纯文本、注释、报错文案或配置文件检索不适用 `ast-grep`，直接用 `grep`/`glob`（环境缺席 `ast-grep` 时同此降级）。
 - 模块边界：尊重既有模块/包的职责划分；除非任务确有必要，不新增模块/包；新代码落在改动点所属的既有包内。
 - 业务代码不得混入公共包/框架性代码——发现既有越界只记录上报，不顺手迁移。
 - 归因三分：测试红先归因——实现缺陷→修实现；断言过时/环境问题→以 result=blocked 上抛主会话裁决，不为通过测试改产品行为、不弱化断言。

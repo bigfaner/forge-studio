@@ -75,10 +75,10 @@
         "replace_spec_goals": {
           "eager": true
         },
-        "resolve_bug": {
+        "requeue_task": {
           "eager": true
         },
-        "requeue_task": {
+        "resolve_bug": {
           "eager": true
         },
         "restore_context": {
