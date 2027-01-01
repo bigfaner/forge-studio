@@ -1576,7 +1576,7 @@ const RUN_TASKS_NODE_LABELS: &[&str] = &[
     "按回执枚举分流",
     "Stop hook 自动送回执",
     "派回执指定的专家子代理（找不到该子代理时改派子代理 forge-worker）",
-    "派子代理 triage-analyst 分析阻塞 → 调 submit_triage，不自行建卡",
+    "按 blocked.kind 分流：scope-mismatch / env-blocked 由主 Agent 直接复核并调 submit_triage，其余派 triage-analyst",
     "未派发/需重派则派子代理 triage-analyst，否则等待",
     "等待在途 worker；若已结束未结算，征得用户同意后 transition_task 转为状态 interrupted 再 claim_task",
     "如实转达编排链顺序，不绕过",
