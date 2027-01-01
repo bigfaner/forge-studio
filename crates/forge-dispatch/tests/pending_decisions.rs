@@ -541,7 +541,7 @@ fn undelivered_attempt_supports_ignore_pending_and_interrupt() {
     h.append_attempt("att-interrupt", &t_interrupt.task_id);
     assert_eq!(h.row(KEY, PendingKind::InputUndelivered).len(), 3);
 
-    let clock = forge_infra::ports::SystemClock;
+    let clock = clock();
     {
         let conn = h.shared.lock().expect("lock");
         forge_dispatch::pending::ignore_undelivered_attempt(&conn, &clock, KEY, "att-ignore")
