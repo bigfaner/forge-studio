@@ -15,6 +15,7 @@ use crate::harness::{Anchor, Scenario, Step, settle_when};
 
 const PI_SKILLS: [&str; 2] = ["grilling", "to-tasks"];
 const PI_EXPERTS: [&str; 2] = ["ui-craftsman", "forge-worker"];
+const OC_FORGE_SKILL: &str = "grilling";
 const OC_SKILL: &str = "ext-oc-skill";
 const OC_EXPERT: &str = "ext-oc-agent";
 const OC_BUILTIN_ROWS: [&str; 6] = ["opencode", "report", "build", "explore", "general", "plan"];
@@ -128,6 +129,25 @@ fn assert_user_cell_installed(window: &Window, name: &str) {
     );
 }
 
+fn assert_compiled_builtin_row(window: &Window, name: &str, kind: &str) {
+    assert_entry_text(window, &format!("{name}|{kind} · 编译内置"));
+    assert_eq!(
+        row_cell_text(window, name, "builtin-cell"),
+        "OpenCode内置|随应用|编译内置",
+        "编译内置{name}行路径位显示编译内置"
+    );
+    let ix = rendered_row_ix(window, name).unwrap_or_else(|| panic!("行 {name} 应已渲染"));
+    assert!(
+        window
+            .try_find(ElementId::Name(SharedString::from(format!("goto-{ix}"))))
+            .is_none()
+            && window
+                .try_find(ElementId::Name(SharedString::from(format!("adopt-{ix}"))))
+                .is_none(),
+        "编译内置{name}行快捷位为空，无跳转与纳管动作"
+    );
+}
+
 fn assert_opencode_app_builtin(window: &Window) {
     assert_eq!(
         filter_tab_text(window, 3).as_deref(),
@@ -148,20 +168,10 @@ fn assert_opencode_app_builtin(window: &Window) {
         "纯静态表探查不得产生警告行"
     );
     for skill in ["opencode", "report"] {
-        assert_entry_text(window, &format!("{skill}|技能 · 编译内置"));
-        assert_eq!(
-            row_cell_text(window, skill, "builtin-cell"),
-            "OpenCode内置|随应用|编译内置",
-            "编译内置技能行路径位显示编译内置"
-        );
+        assert_compiled_builtin_row(window, skill, "技能");
     }
     for agent in ["build", "explore", "general", "plan"] {
-        assert_entry_text(window, &format!("{agent}|子代理 · 编译内置"));
-        assert_eq!(
-            row_cell_text(window, agent, "builtin-cell"),
-            "OpenCode内置|随应用|编译内置",
-            "编译内置子代理行路径位显示编译内置"
-        );
+        assert_compiled_builtin_row(window, agent, "子代理");
     }
 }
 
@@ -234,6 +244,12 @@ fn opencode_scenario() -> Scenario {
         .into_iter()
         .chain(pick_agent("OpenCode"))
         .chain([
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert_entry_text(
+                    window,
+                    &format!("{OC_FORGE_SKILL}|技能 · Forge 内置"),
+                );
+            })),
             Step::Scroll {
                 control: "滚动集成表到表尾",
                 at: Anchor::At(point(px(600.), px(500.))),
