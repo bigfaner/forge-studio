@@ -28,6 +28,11 @@
 /.forge/**/*.mp4
 /.forge/**/walkthrough/
 /.forge/specs/**/evidence/
+/.forge/specs/*/issues/
+/.forge/specs/*/reviews/
+
+# 项目知识库（learn 技能机器管理区，本机数据落点）
+/.knowledge/
 
 # SQLite 旁车文件与迁移快照、日志、操作系统杂项
 *.db-wal
