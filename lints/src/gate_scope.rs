@@ -3,6 +3,18 @@ use std::path::Path;
 
 use crate::CargoMetadata;
 
+const ROOT_BUILD_CONFIG_PATHS: &[&str] = &[
+    "Cargo.toml",
+    "Cargo.lock",
+    "deny.toml",
+    "clippy.toml",
+    "rust-toolchain.toml",
+    ".cargo",
+    "lints",
+    "vendor",
+    "githooks",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateScope {
     Workspace,
@@ -30,7 +42,7 @@ impl GateScope {
     }
 }
 
-/// 改动路径全部落在 workspace 成员内时，返回这些成员及其全部反向依赖；任一路径落在成员外则回退全工作区。
+/// 改动落在 workspace 成员内时，返回这些成员及其全部反向依赖；命中根构建配置、或无任何成员命中则回退全工作区，成员外的其余路径不计入。
 #[must_use]
 pub fn resolve_scope(metadata: &CargoMetadata, changed: &[&Path]) -> GateScope {
     let members: Vec<(&str, &Path)> = metadata
@@ -50,10 +62,15 @@ pub fn resolve_scope(metadata: &CargoMetadata, changed: &[&Path]) -> GateScope {
 
     let mut hit: BTreeSet<&str> = BTreeSet::new();
     for path in changed {
-        let Some((name, _)) = members.iter().find(|(_, dir)| path.starts_with(dir)) else {
+        if ROOT_BUILD_CONFIG_PATHS
+            .iter()
+            .any(|root| path.starts_with(root))
+        {
             return GateScope::Workspace;
-        };
-        hit.insert(name);
+        }
+        if let Some((name, _)) = members.iter().find(|(_, dir)| path.starts_with(dir)) {
+            hit.insert(name);
+        }
     }
     if hit.is_empty() {
         return GateScope::Workspace;
@@ -111,6 +128,7 @@ mod tests {
             pkg("forge-agents", "crates/forge-agents", &["forge-infra"]),
             pkg("forge-ui", "crates/forge-ui", &["forge-agents"]),
             pkg("forge-cli", "crates/forge-cli", &["forge-infra"]),
+            pkg("forge-lints", "lints", &[]),
         ];
         CargoMetadata {
             workspace_root: PathBuf::from("/ws"),
@@ -172,6 +190,47 @@ mod tests {
     #[test]
     fn no_change_falls_back_to_workspace() {
         assert_eq!(scope(&[]), GateScope::Workspace);
+    }
+
+    #[test]
+    fn non_build_paths_alone_fall_back_to_workspace() {
+        assert_eq!(
+            scope(&[".forge/specs/x.md", ".knowledge/y.md"]),
+            GateScope::Workspace
+        );
+    }
+
+    #[test]
+    fn non_build_paths_do_not_pull_scope_back_to_workspace() {
+        assert_eq!(
+            names(scope(&[
+                ".forge/specs/x.md",
+                ".knowledge/y.md",
+                "crates/forge-ui/src/lib.rs",
+            ])),
+            ["forge-ui"]
+        );
+    }
+
+    #[test]
+    fn root_build_config_changes_fall_back_to_workspace() {
+        for root in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "deny.toml",
+            "clippy.toml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "lints/src/x.rs",
+            "vendor/x",
+            "githooks/x",
+        ] {
+            assert_eq!(
+                scope(&["crates/forge-ui/src/lib.rs", root]),
+                GateScope::Workspace,
+                "{root}"
+            );
+        }
     }
 
     #[test]
