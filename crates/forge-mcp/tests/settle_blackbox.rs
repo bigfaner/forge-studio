@@ -309,18 +309,12 @@ fn assert_tools_list_contract(host: &mut StdioMcpHost) {
         action_desc.contains("expand-scope"),
         "submit_triage decision.action description missing expand-scope: {action_desc}"
     );
-    assert!(
-        decision_props.get("scope_add").is_some(),
-        "submit_triage decision missing scope_add property: {decision_props}"
-    );
-    for field in ["created", "modified", "removed"] {
-        assert!(
-            decision_props["scope_add"]["properties"]
-                .get(field)
-                .is_some(),
-            "scope_add missing {field}"
-        );
-    }
+    let scope_add_keys = decision_props["scope_add"]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("scope_add missing properties: {decision_props}"));
+    let mut actual = scope_add_keys.keys().collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, ["created", "modified", "removed"]);
 }
 
 fn verify_expand_scope_positive(host: &mut StdioMcpHost, slug: &str, project_path: &str) {
@@ -488,7 +482,7 @@ fn verify_expand_scope_negative(host: &mut StdioMcpHost, slug: &str, project_pat
         json!({ "slug": slug, "project_path": project_path }),
     );
 
-    let err_escape = host.call_err(
+    let escape_err = host.call_err(
         "submit_triage",
         json!({
             "slug": slug,
@@ -501,16 +495,16 @@ fn verify_expand_scope_negative(host: &mut StdioMcpHost, slug: &str, project_pat
             "report": "illegal path test"
         }),
     );
-    assert!(
-        err_escape.to_string().contains("ERR_TRIAGE_REPORT_INVALID"),
-        "expected ERR_TRIAGE_REPORT_INVALID: {err_escape}"
+    assert_eq!(
+        escape_err["data"]["code"], "ERR_TRIAGE_REPORT_INVALID",
+        "{escape_err}"
     );
 
     host.call_ok(
         "claim_task",
         json!({ "slug": slug, "project_path": project_path }),
     );
-    let err_conflict = host.call_err(
+    let conflict_err = host.call_err(
         "submit_triage",
         json!({
             "slug": slug,
@@ -523,9 +517,9 @@ fn verify_expand_scope_negative(host: &mut StdioMcpHost, slug: &str, project_pat
             "report": "conflicting scope test"
         }),
     );
-    assert!(
-        err_conflict.to_string().contains("ERR_SCOPE_INVALID"),
-        "expected ERR_SCOPE_INVALID: {err_conflict}"
+    assert_eq!(
+        conflict_err["data"]["code"], "ERR_SCOPE_INVALID",
+        "{conflict_err}"
     );
 
     let queried = host.call_ok(
