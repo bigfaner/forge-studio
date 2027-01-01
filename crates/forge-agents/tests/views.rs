@@ -776,6 +776,85 @@ fn mcp_view_reports_stale_and_registered_facts() {
     assert_eq!(unlocated.registration.entry_text, None);
 }
 
+fn opencode_scope_root(scope: Scope, home: &TempDir, project: &TempDir) -> PathBuf {
+    match scope {
+        Scope::Project => project.path().to_path_buf(),
+        Scope::User => home.path().to_path_buf(),
+    }
+}
+
+fn assert_opencode_initial_view(agent: Agent, scope: Scope, root: &Path, file: &Path, exe: &Path) {
+    assert!(file.ends_with("plugins/forge.ts"));
+    let initial_view = hook_view(agent, file, exe);
+    assert_eq!(initial_view.status, ViewStatus::Ready);
+    assert_eq!(initial_view.hooks_file, file);
+    assert_eq!(initial_view.entries.len(), HookEntry::ALL.len());
+    for entry_view in &initial_view.entries {
+        assert!(entry_view.supported);
+        assert_eq!(entry_view.installed, Ok(false));
+    }
+    assert_eq!(
+        external_hooks(agent, scope, root),
+        Ok(Vec::new()),
+        "未安装时 external_hooks 应返回空列表"
+    );
+}
+
+fn assert_opencode_installed_view(
+    agent: Agent,
+    definition: &AgentDefinition,
+    scope: Scope,
+    root: &Path,
+    file: &Path,
+    exe: &Path,
+) {
+    assert!(file.exists());
+    let installed_view = hook_view(agent, file, exe);
+    assert_eq!(installed_view.status, ViewStatus::Ready);
+    for (&entry, entry_view) in HookEntry::ALL.iter().zip(&installed_view.entries) {
+        assert!(entry_view.supported);
+        assert_eq!(entry_view.installed, Ok(true));
+        let expected_preview: Value = serde_json::from_str(&entry_preview(definition, entry, exe))
+            .expect("读面预览应为合法 JSON");
+        let actual_preview: Value =
+            serde_json::from_str(&entry_view.preview).expect("视图预览应为合法 JSON");
+        assert_eq!(actual_preview, expected_preview);
+    }
+    assert_eq!(
+        external_hooks(agent, scope, root),
+        Ok(Vec::new()),
+        "ManagedScript 形态的 external_hooks 应始终返回空列表"
+    );
+}
+
+fn assert_opencode_partial_uninstall_view(agent: Agent, file: &Path, exe: &Path) {
+    let partial_view = hook_view(agent, file, exe);
+    assert_eq!(partial_view.status, ViewStatus::Ready);
+    for entry_view in &partial_view.entries {
+        assert_eq!(
+            entry_view.installed,
+            Ok(entry_view.entry != HookEntry::Stop),
+            "部分卸载后视图应准确反映各条目状态"
+        );
+    }
+}
+
+fn assert_opencode_full_uninstall_view(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    file: &Path,
+    exe: &Path,
+) {
+    assert!(!file.exists());
+    let after_view = hook_view(agent, file, exe);
+    assert_eq!(after_view.status, ViewStatus::Ready);
+    for entry_view in &after_view.entries {
+        assert_eq!(entry_view.installed, Ok(false));
+    }
+    assert_eq!(external_hooks(agent, scope, root), Ok(Vec::new()));
+}
+
 #[test]
 fn opencode_hook_view_and_external_hooks_contract() {
     let home = TempDir::new().expect("临时 HOME");
@@ -785,69 +864,19 @@ fn opencode_hook_view_and_external_hooks_contract() {
     let definition = agent.definition();
 
     for scope in [Scope::User, Scope::Project] {
-        let root = if scope == Scope::Project {
-            project.path()
-        } else {
-            home.path()
-        };
-        let file = definition.install.layout(scope).hooks_file.resolve(root);
-        assert!(file.ends_with("plugins/forge.ts"));
-
-        let initial_view = hook_view(agent, &file, &exe);
-        assert_eq!(initial_view.status, ViewStatus::Ready);
-        assert_eq!(initial_view.hooks_file, file);
-        assert_eq!(initial_view.entries.len(), HookEntry::ALL.len());
-        for entry_view in &initial_view.entries {
-            assert!(entry_view.supported);
-            assert_eq!(entry_view.installed, Ok(false));
-        }
-        assert_eq!(
-            external_hooks(agent, scope, root),
-            Ok(Vec::new()),
-            "未安装时 external_hooks 应返回空列表"
-        );
+        let root = opencode_scope_root(scope, &home, &project);
+        let file = definition.install.layout(scope).hooks_file.resolve(&root);
+        assert_opencode_initial_view(agent, scope, &root, &file, &exe);
 
         drive(agent, scope, false, home.path(), project.path(), &exe);
-        assert!(file.exists());
+        assert_opencode_installed_view(agent, definition, scope, &root, &file, &exe);
 
-        let installed_view = hook_view(agent, &file, &exe);
-        assert_eq!(installed_view.status, ViewStatus::Ready);
-        for (&entry, entry_view) in HookEntry::ALL.iter().zip(&installed_view.entries) {
-            assert!(entry_view.supported);
-            assert_eq!(entry_view.installed, Ok(true));
-            let expected_preview: Value =
-                serde_json::from_str(&entry_preview(definition, entry, &exe))
-                    .expect("读面预览应为合法 JSON");
-            let actual_preview: Value =
-                serde_json::from_str(&entry_view.preview).expect("视图预览应为合法 JSON");
-            assert_eq!(actual_preview, expected_preview);
-        }
-        assert_eq!(
-            external_hooks(agent, scope, root),
-            Ok(Vec::new()),
-            "ManagedScript 形态的 external_hooks 应始终返回空列表"
-        );
-
-        uninstall_hook_entry(agent, scope, root, HookEntry::Stop, &mut |_, _| {})
+        uninstall_hook_entry(agent, scope, &root, HookEntry::Stop, &mut |_, _| {})
             .expect("单条卸载 Stop 应成功");
-        let partial_view = hook_view(agent, &file, &exe);
-        assert_eq!(partial_view.status, ViewStatus::Ready);
-        for entry_view in &partial_view.entries {
-            assert_eq!(
-                entry_view.installed,
-                Ok(entry_view.entry != HookEntry::Stop),
-                "部分卸载后视图应准确反映各条目状态"
-            );
-        }
+        assert_opencode_partial_uninstall_view(agent, &file, &exe);
 
         drive(agent, scope, true, home.path(), project.path(), &exe);
-        assert!(!file.exists());
-        let after_view = hook_view(agent, &file, &exe);
-        assert_eq!(after_view.status, ViewStatus::Ready);
-        for entry_view in &after_view.entries {
-            assert_eq!(entry_view.installed, Ok(false));
-        }
-        assert_eq!(external_hooks(agent, scope, root), Ok(Vec::new()));
+        assert_opencode_full_uninstall_view(agent, scope, &root, &file, &exe);
     }
 }
 
