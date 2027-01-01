@@ -2,8 +2,8 @@
 use std::process::Command;
 
 const AGENT_ARG: &str = "--agent <AGENT>";
-const AGENT_HELP: &str = "目标 agent，只接受 claude、agy 或 codex，其余值报错退出码 2";
-const POSSIBLE_VALUES: &str = "[possible values: claude, agy, codex]";
+const AGENT_HELP: &str = "目标 agent，只接受 claude、agy、codex、pi 或 opencode，其余值报错退出码 2";
+const POSSIBLE_VALUES: &str = "[possible values: claude, agy, codex, pi, opencode]";
 
 #[cfg(test)]
 fn forge() -> Command {
