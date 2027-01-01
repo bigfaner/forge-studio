@@ -291,11 +291,12 @@ mod tests {
 
     #[test]
     fn definition_has_expected_identity_install_builtin_and_hook_slots() {
-        for (((agent, cli_name), display_name), extension) in AGENTS
+        for ((((agent, cli_name), display_name), extension), has_builtin) in AGENTS
             .iter()
             .zip(["claude", "agy", "codex", "pi", "opencode"])
             .zip(["Claude Code", "Antigravity", "Codex", "Pi", "OpenCode"])
             .zip(["md", "md", "toml", "md", "md"])
+            .zip([false, true, true, false, false])
         {
             let AgentDefinition {
                 identity,
@@ -306,7 +307,7 @@ mod tests {
             assert_eq!(identity.cli_name, cli_name);
             assert_eq!(identity.display_name, display_name);
             assert_eq!(install.expert_file.extension, extension);
-            assert_eq!(builtin.is_empty(), cli_name == "claude");
+            assert_eq!(!builtin.is_empty(), has_builtin, "{cli_name} builtin");
         }
     }
 
