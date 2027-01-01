@@ -525,6 +525,7 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
     }
 
     clean_test_pdbs(root);
+    sweep_stale_artifacts(root);
 
     if print_summary(&steps) {
         ExitCode::SUCCESS
@@ -674,6 +675,47 @@ fn clean_test_pdbs(root: &Path) {
         freed_bytes / (1024 * 1024),
         warnings.len()
     );
+}
+
+const TARGET_SWEEP_KEEP_DAYS: &str = "7";
+
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "报告构建产物按期回收结果与缺失工具的告警"
+)]
+fn sweep_stale_artifacts(root: &Path) {
+    let cargo = cargo_bin();
+    let installed = Command::new(&cargo)
+        .args(["sweep", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !installed {
+        eprintln!(
+            "warn[target-sweep]: 未找到 cargo-sweep，跳过构建产物回收（安装：cargo install --locked cargo-sweep）"
+        );
+        return;
+    }
+
+    match Command::new(&cargo)
+        .args(["sweep", "--time", TARGET_SWEEP_KEEP_DAYS])
+        .current_dir(root)
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(line) = text.lines().rev().find(|line| !line.trim().is_empty()) {
+                println!("==> 构建产物回收：{line}");
+            }
+        }
+        Ok(output) => eprintln!(
+            "warn[target-sweep]: cargo sweep 退出失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(err) => eprintln!("warn[target-sweep]: 启动 cargo sweep 失败：{err}"),
+    }
 }
 
 const GATE_LOG_TTL: chrono::Duration = chrono::Duration::minutes(30);

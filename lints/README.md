@@ -4,7 +4,7 @@
 
 ## 运行方式
 
-全套质量门（提交前必跑，十一项检查全部通过才退出 0；跑完自动回收 `target/<profile>/build/*/*/out/` 下残留的测试二进制 PDB，回收失败仅告警不影响门禁结果）：
+全套质量门（提交前必跑，十一项检查全部通过才退出 0；跑完自动回收 `target/<profile>/build/*/*/out/` 下残留的测试二进制 PDB，再按 `cargo sweep --time 7` 清掉 `target/` 下超过 7 天的构建产物，两者失败均仅告警不影响门禁结果）：
 
 ```text
 cargo gate
@@ -21,6 +21,8 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 ```
 
 任何必需工具缺失时，`cargo gate` 按 fail-closed 报错并直接打印对应的一键安装命令。
+
+`cargo-sweep` 属可选工具：缺失时跳过构建产物回收并打 `warn[target-sweep]`，不阻断门禁；按期回收由它承担，避免陈旧编译产物把磁盘占满（安装：`cargo install --locked cargo-sweep`）。
 
 ### 结果读取协议
 
