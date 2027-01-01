@@ -536,7 +536,10 @@ export default function registerPiForge(pi: PiExtensionApi): void {
             };
             spawnError?: string;
           }>((resolve) => {
-            const child = spawn("pi", args, {
+            // Windows 无 pi.exe，sh 启动脚本与 .cmd 垫片都不能被不带 shell 的 spawn 执行，故复用当前 pi 进程入口（node + cli.js，同 pi-launcher.js）
+            const [command, commandArgs] =
+              process.platform === "win32" ? [process.execPath, [process.argv[1], ...args]] : ["pi", args];
+            const child = spawn(command, commandArgs, {
               cwd: effectiveCwd,
               env: {
                 ...process.env,

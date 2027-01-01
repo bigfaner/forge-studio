@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -247,8 +249,8 @@ if (mode === "multi-turn-stream") {
   fs.chmodSync(scriptPath, 0o755);
 
   if (process.platform === "win32") {
-    const cmdPath = path.join(binDir, "pi.cmd");
-    fs.writeFileSync(cmdPath, `@echo off\r\nbun "${scriptPath}" %*\r\n`, "utf8");
+    // hook 在 Windows 复用当前进程入口（execPath + argv[1]）而非 PATH 查找，把入口指向 fake pi
+    process.argv[1] = scriptPath;
   }
 
   return {
@@ -264,6 +266,59 @@ if (mode === "multi-turn-stream") {
         .map((line) => JSON.parse(line) as FakePiInvocation);
     },
   };
+}
+
+const WORKER_ARGS = [
+  "--mode",
+  "json",
+  "-p",
+  "--session-dir",
+  expect.any(String),
+  "--tools",
+  "read",
+  "--thinking",
+  "medium",
+  "--",
+  "do work",
+];
+
+async function recordForgeSubagentSpawn(
+  tempDir: string,
+  platform: string,
+): Promise<{ file: unknown; args: unknown[] }> {
+  const projectDir = path.join(tempDir, "project");
+  process.env.PI_CODING_AGENT_DIR = path.join(tempDir, "pi-coding-dir");
+  writeExpertFile(path.join(projectDir, ".pi"), "builder", "---\ntools: read\n---\n");
+
+  const register = await loadExtensionWithConfig(tempDir, {
+    exe: "",
+    hooks: {
+      "pre-tool-use": false,
+      "worker-start": false,
+      "worker-stop": false,
+      stop: false,
+    },
+  });
+  const mockPi = createMockPiApi();
+  register(mockPi.api);
+  const tool = mockPi.getTool("forge_subagent")!;
+
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: platform, configurable: true, writable: true });
+  const spawnSpy = spyOn(childProcess, "spawn").mockImplementation((() => {
+    const child = Object.assign(new EventEmitter(), { kill: () => true });
+    process.nextTick(() => child.emit("close", 0, null));
+    return child;
+  }) as unknown as typeof childProcess.spawn);
+  try {
+    await tool.execute("tc-spawn", { subagent_type: "builder", prompt: "do work" }, undefined, undefined, makeCtx("sid-spawn", projectDir));
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    const [file, args] = spawnSpy.mock.calls[0];
+    return { file, args };
+  } finally {
+    spawnSpy.mockRestore();
+    Object.defineProperty(process, "platform", platformDescriptor);
+  }
 }
 
 async function loadExtensionWithConfig(tempDir: string, config: HookConfig): Promise<(pi: unknown) => void> {
@@ -303,9 +358,11 @@ function writeExpertFile(baseDir: string, name: string, content: string): string
 describe("pi-forge extension", () => {
   let tempDir: string;
   let savedEnv: Record<string, string | undefined>;
+  let savedArgv1: string | undefined;
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-forge-test-"));
+    savedArgv1 = process.argv[1];
     savedEnv = {
       FORGE_AGENT_ID: process.env.FORGE_AGENT_ID,
       FORGE_AGENT_TYPE: process.env.FORGE_AGENT_TYPE,
@@ -333,6 +390,7 @@ describe("pi-forge extension", () => {
         process.env[k] = v;
       }
     }
+    process.argv[1] = savedArgv1;
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -1215,4 +1273,16 @@ describe("pi-forge extension", () => {
       expect(fs.existsSync(invocations[0].promptFile.path)).toBe(false);
     }
   }, 10_000);
+
+  test("forge_subagent on Windows re-uses the current pi entry (process.execPath + process.argv[1]) instead of spawning \"pi\" from PATH", async () => {
+    const call = await recordForgeSubagentSpawn(tempDir, "win32");
+    expect(call.file).toBe(process.execPath);
+    expect(call.args).toEqual([process.argv[1], ...WORKER_ARGS]);
+  });
+
+  test("forge_subagent on non-Windows spawns \"pi\" from PATH with the worker args unchanged", async () => {
+    const call = await recordForgeSubagentSpawn(tempDir, "linux");
+    expect(call.file).toBe("pi");
+    expect(call.args).toEqual(WORKER_ARGS);
+  });
 });
