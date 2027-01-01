@@ -609,7 +609,7 @@ fn undelivered_attempt_supports_ignore_pending_and_interrupt() {
         )
         .expect("查状态");
     assert_eq!(status_interrupt, "interrupted");
-    assert!(h.row(KEY, PendingKind::InputUndelivered).is_empty());
+    assert_eq!(h.row(KEY, PendingKind::InputUndelivered).len(), 0);
 }
 
 fn assert_answer_row(h: &Harness, asked: &AddTaskResult) {
