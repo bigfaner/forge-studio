@@ -5011,8 +5011,11 @@ index 1111111..2222222 100644
 
         vcx.simulate_mouse_move(right_edge, None, Modifiers::none());
         vcx.simulate_mouse_down(right_edge, MouseButton::Left, Modifiers::none());
-        for step in 1..=4 {
-            let pos = point(right_edge.x + px(150. * (step as f32 / 4.)), right_edge.y);
+        for step in 1u16..=4 {
+            let pos = point(
+                right_edge.x + px(150. * (f32::from(step) / 4.)),
+                right_edge.y,
+            );
             vcx.simulate_mouse_move(pos, Some(MouseButton::Left), Modifiers::none());
         }
         vcx.simulate_mouse_up(

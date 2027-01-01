@@ -6146,6 +6146,10 @@ mod tests {
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "失焦 / 激活 / 相关写入 / 单轮询器四步共用同一 studio 与 writer，拆开需各自 seed 并重走前序步骤"
+    )]
     #[gpui_kit::test]
     fn db_watch_skips_inactive_window_filters_unrelated_writes_and_keeps_single_poller(
         cx: &mut gpui_kit::TestAppContext,

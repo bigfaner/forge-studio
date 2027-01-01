@@ -104,6 +104,30 @@ fn expect_antigravity_unsupported(_studio: &Studio, window: &Window, _cx: &App) 
     }
 }
 
+fn agent_switch_scenario(antigravity_ix: usize, claude_code_ix: usize) -> Scenario {
+    let mut switch_steps = select_agent("hooks-agent-picker", claude_code_ix);
+    switch_steps.extend([
+        settle_when("Agent 切换至 Claude Code 收敛", |studio, _, cx| {
+            hooks_state(studio, cx).selected_agent == Some("Claude Code")
+        }),
+        Step::ExpectState(Box::new(expect_claude_code_supported)),
+        Step::Snapshot("hooks-agent-claude-code"),
+    ]);
+    switch_steps.push(click("目标 Agent 下拉", id("hooks-agent-picker")));
+    for _ in 0..claude_code_ix - antigravity_ix {
+        switch_steps.push(Step::Keystrokes { text: "up" });
+    }
+    switch_steps.extend([
+        Step::Keystrokes { text: "enter" },
+        settle_when("Agent 切回 Antigravity 收敛", |studio, _, cx| {
+            hooks_state(studio, cx).selected_agent == Some("Antigravity")
+        }),
+        Step::ExpectState(Box::new(expect_antigravity_unsupported)),
+        Step::Snapshot("hooks-agent-antigravity"),
+    ]);
+    at_1280_scenario("hooks-agent-switch-unsupported", switch_steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let picker_ix = |name: &str| {
         catalog::agent_picker_options()
@@ -181,27 +205,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         ],
     );
 
-    let mut switch_steps = select_agent("hooks-agent-picker", claude_code_ix);
-    switch_steps.extend([
-        settle_when("Agent 切换至 Claude Code 收敛", |studio, _, cx| {
-            hooks_state(studio, cx).selected_agent == Some("Claude Code")
-        }),
-        Step::ExpectState(Box::new(expect_claude_code_supported)),
-        Step::Snapshot("hooks-agent-claude-code"),
-    ]);
-    switch_steps.push(click("目标 Agent 下拉", id("hooks-agent-picker")));
-    for _ in 0..claude_code_ix - antigravity_ix {
-        switch_steps.push(Step::Keystrokes { text: "up" });
-    }
-    switch_steps.extend([
-        Step::Keystrokes { text: "enter" },
-        settle_when("Agent 切回 Antigravity 收敛", |studio, _, cx| {
-            hooks_state(studio, cx).selected_agent == Some("Antigravity")
-        }),
-        Step::ExpectState(Box::new(expect_antigravity_unsupported)),
-        Step::Snapshot("hooks-agent-antigravity"),
-    ]);
-    let agent_switch = at_1280_scenario("hooks-agent-switch-unsupported", switch_steps);
+    let agent_switch = agent_switch_scenario(antigravity_ix, claude_code_ix);
 
     scenarios_on(
         PageId::Hooks,
