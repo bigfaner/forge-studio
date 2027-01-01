@@ -352,6 +352,14 @@ impl<'c> TaskRepo<'c> {
         Ok(ancestors)
     }
 
+    pub fn fix_root_id_of(&self, task_id: &str) -> Result<Option<String>, TaskError> {
+        let ancestors = self.fix_of_ancestry(task_id)?;
+        if ancestors.len() <= 1 {
+            return Ok(None);
+        }
+        Ok(ancestors.last().map(|row| row.id.clone()))
+    }
+
     /// 领取选取 ①：容器内最早中断的一张（updated_at 升序，同刻按 id 终序）。
     pub fn earliest_interrupted(
         &self,

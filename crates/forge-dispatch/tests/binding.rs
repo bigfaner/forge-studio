@@ -80,6 +80,7 @@ fn step_in(
             project_key: PROJECT_KEY,
             slug,
             session_id,
+            worktree: None,
         },
     )
 }
@@ -235,13 +236,19 @@ fn rejections_and_foreign_concurrency_leave_the_run_stream_untouched() {
         &blocked.task_id,
         TaskStatus::Pending,
     );
-    create_chain(&shared, &["other-spec"]);
+    create_chain(&shared, &["other-spec", SLUG_A]);
     assert!(matches!(
         step_in(&shared, &clock_at(T2), SLUG_A, S1).expect("schedule blocked"),
         ClaimReceipt::ScheduleBlocked(_)
     ));
     assert!(run_events(&shared, SLUG_A).is_empty(), "编排门拒不建绑定");
 
+    {
+        let guard = lock(&shared);
+        ScheduleLog::new(&guard, &clock_at(T2))
+            .stop_chain(PROJECT_KEY, None, "unblock", false)
+            .expect("stop chain");
+    }
     create_chain(&shared, &[SLUG_A]);
     kernel_claim_as(&shared, &clock_at(T2), SLUG_A, &foreign.local_id, S2);
     assert!(matches!(

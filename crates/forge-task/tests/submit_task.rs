@@ -1436,3 +1436,76 @@ fn evidence_debt_accepts_mixed_closed_carriers_in_one_submission() {
 
     assert_eq!(status_of(&conn, &outcome.task_id), "completed");
 }
+
+#[test]
+fn blocked_scope_mismatch_and_env_blocked_skip_auto_fix_card() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+
+    for kind in ["scope-mismatch", "env-blocked"] {
+        let task = claimed_with_ac(&mut conn, None);
+        let outcome = submit(
+            &mut conn,
+            &clock,
+            &SubmitInput {
+                result: SubmitResult::Blocked,
+                summary: None,
+                blocked: Some(BlockedInfo {
+                    reason: "阻塞原因",
+                    kind: Some(kind),
+                    recurrence_of: None,
+                }),
+                ..success_input(&task.local_id, "")
+            },
+        )
+        .expect("blocked submit must succeed");
+
+        assert_eq!(status_of(&conn, &outcome.task_id), "blocked");
+        assert_eq!(settlement_count(&conn, &outcome.task_id), 1);
+        let fix_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_tasks WHERE fix_of_task_id = ?1",
+                rusqlite::params![outcome.task_id],
+                |row| row.get(0),
+            )
+            .expect("count fix cards");
+        assert_eq!(fix_count, 0, "kind={kind} must not auto-derive fix card");
+    }
+}
+
+#[test]
+fn blocked_new_problem_recurrence_and_none_keep_auto_fix_card() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+
+    for kind in [Some("new-problem"), Some("same-family-recurrence"), None] {
+        let task = claimed_with_ac(&mut conn, None);
+        let outcome = submit(
+            &mut conn,
+            &clock,
+            &SubmitInput {
+                result: SubmitResult::Blocked,
+                summary: None,
+                blocked: Some(BlockedInfo {
+                    reason: "需要派生修复卡",
+                    kind,
+                    recurrence_of: None,
+                }),
+                ..success_input(&task.local_id, "")
+            },
+        )
+        .expect("blocked submit must succeed");
+
+        assert_eq!(status_of(&conn, &outcome.task_id), "blocked");
+        let fix_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_tasks WHERE fix_of_task_id = ?1",
+                rusqlite::params![outcome.task_id],
+                |row| row.get(0),
+            )
+            .expect("count fix cards");
+        assert_eq!(fix_count, 1, "kind={kind:?} must auto-derive fix card");
+    }
+}

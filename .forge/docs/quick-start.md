@@ -1,27 +1,30 @@
 # Forge Studio Quick Start
 
-本指南覆盖从源码构建、安装 `forge` CLI、向各 Agent 宿主安装技能与配置，到走通完整研发周期的最短路径。各模块的详细参数、机制与边界说明见 [功能详解与进阶指南](./guide.md)。
+本指南覆盖获取与启动 **Forge Studio 桌面端** 和 **`forge` CLI**、向各 Agent 宿主安装技能与配置，到走通完整研发周期的最短路径。各模块的哲学、UI 视图、调度内核与参数细节见 [功能详解与进阶指南](./guide.md)。
 
 ---
 
-## 一、构建、打包与安装 `forge` CLI
+## 一、获取与安装 Forge Studio 与 `forge` CLI
 
-在仓库根目录执行以下任一方式：
+### 方式 A：下载预编译发行版（推荐）
 
-- **安装到 Cargo `PATH`（推荐）**
-  ```bash
-  cargo install --path crates/forge-cli --locked
-  ```
-- **仅打包本地 release 二进制**
-  ```bash
-  cargo build --release -p forge-cli
-  ```
-  - macOS / Linux 产物：`target/release/forge`
-  - Windows 产物：`target\release\forge.exe`
-  - 若需直接在终端调用，将二进制所在目录加入系统 `PATH`。
-- **下载预编译二进制**：GitHub Releases 的 `forge-<v>-<os>-<arch>[.exe]`（Studio 安装包在同一页），放入 `PATH` 即可。
+前往 GitHub Releases 下载对应平台的资产：
+- **Forge Studio 桌面端**：`forge-studio-<v>-<os>-<arch>.{dmg,deb,zip}`（桌面端内置 `forge` CLI，首次启动会自动将 `forge` 落位到 `<forge_home>/bin/`）
+- **独立 `forge` CLI**：`forge-<v>-<os>-<arch>[.exe]`，放入系统 `PATH` 即可使用
 
-验证安装成功：
+### 方式 B：从源码构建
+
+在仓库根目录执行：
+
+```bash
+# 安装 forge CLI 到 Cargo PATH
+cargo install --path crates/forge-cli --locked
+
+# 或直接启动 Forge Studio 桌面端（开发期）
+cargo run --release -p forge-ui
+```
+
+验证 CLI 安装成功：
 
 ```bash
 forge version
@@ -34,7 +37,7 @@ forge version
 `forge install` 支持三个宿主（`claude` 对应 Claude Code、`agy` 为 Antigravity 缩写、`codex` 对应 Codex CLI）和两个作用域（`user` 缺省 / `project`）：
 
 ```bash
-# 用户级安装（默认 --scope user：安装信条托管块、全局 MCP、6 项技能、18 份专家与 hooks）
+# 用户级安装（默认 --scope user：安装信条托管块、全局 MCP、7 项技能、20 份专家与 hooks）
 forge install --agent claude
 forge install --agent agy
 forge install --agent codex
@@ -56,11 +59,13 @@ forge install --agent codex  --scope project
 
 ---
 
-## 三、启动 Agent 会话（TUI 或 App）
+## 三、启动 Agent 会话与 Studio 桌面端
 
-- **在桌面 App 中使用（Antigravity App / Codex App）**：
+- **打开 Forge Studio 桌面端**：
+  - 启动 `Forge Studio` 应用，在顶部项目切换器选择目标项目，即可实时查看 Spec 进度、任务 DAG/泳道、AC 证据、Bug 台账，并在**概览 → 待裁决区**或**规格详情页**直接完成审批与终验。
+- **在桌面 App 中使用 Agent（Antigravity App / Codex App）**：
   - 完成第 2 步安装后，直接在 Antigravity App 或 Codex App 中打开目标项目目录即可使用（与 CLI 共享同一份用户级/项目级 MCP、技能、专家与 hooks 配置）。
-- **在终端 TUI 中使用**：通过内置启动器在指定项目目录下启动对应宿主 CLI（透传尾随参数）：
+- **在终端 TUI 中使用 Agent**：通过内置启动器在指定项目目录下启动对应宿主 CLI（透传尾随参数）：
 
 ```bash
 forge claude --dir /path/to/project
@@ -77,8 +82,8 @@ forge codex  --dir /path/to/project
 ## 四、全生命周期使用流程
 
 先区分两个概念：
-- **Skill（技能）**：`forge install` 写入宿主的方法文档（`grilling`、`to-spec`、`to-design`、`to-tasks`、`run-tasks`、`submit-task`），用于指导 Agent 按流程协作，不直接写库。
-- **MCP 工具**：`forge mcp` 暴露的持久化操作接口（如 `create_spec`、`transition_spec`、`claim_task`、`submit_task`、`review_task_ac`、`record_impl_checkpoint`），所有数据库状态变更必须经工具完成。
+- **Skill（技能）**：`forge install` 写入宿主的方法文档（`grilling`、`to-spec`、`to-design`、`to-tasks`、`run-tasks`、`submit-task`、`fix-bug`），用于指导 Agent 按流程协作，不直接写库。
+- **MCP 工具**：`forge mcp` 暴露的持久化操作接口（如 `create_spec`、`transition_spec`、`claim_task`、`submit_task`、`review_task_ac`、`record_impl_checkpoint`、`record_bug` / `resolve_bug`），所有数据库状态变更必须经工具完成。
 
 ### 多阶段规划与连续执行（可选）：Roadmap / Milestone 与 Schedule
 
@@ -107,13 +112,13 @@ flowchart LR
    - 触发：确认共识后，让 Agent 执行 `to-spec`。
    - 产出：生成 `.forge/specs/<slug>/spec.md`，调用 MCP 工具 `create_spec` 注册为 `draft`，再调用 `transition_spec` 送审为 `awaiting_approval`。
 3. **人工审批 Spec（人工关口）**
-   - 操作：由人类审阅 Spec 内容并明确批准；获得批准后，可由 Agent 调用 MCP 工具 `transition_spec(to="approved")` 将 Spec 推进为 `approved`（也可由人类直接流转）。
+   - 操作：在 **Forge Studio 桌面端**（概览 → 待裁决区或规格详情）审阅并直接点击批准，或由人类审阅后授权 Agent 调用 MCP 工具 `transition_spec(to="approved")` 推进为 `approved`。
 4. **技术设计（Skill：`to-design`）**
    - 触发：Spec 批准后，让 Agent 执行 `to-design`。
    - 产出：主 Agent 按交付档位委派架构、评审、测试、界面等子代理产出设计文档，汇总至 `.forge/specs/<slug>/design/`。
 5. **拆解任务（Skill：`to-tasks` → MCP：`add_tasks`）**
    - 触发：设计就绪后，让 Agent 执行 `to-tasks`。
-   - 产出：将 Spec 的全部 Goal 与 AC 原子拆解，调用 MCP 工具 `add_tasks` 一次性提交任务卡批次。
+   - 产出：将 Spec 的全部 Goal 与 AC 原子拆解，调用 MCP 工具 `add_tasks` 一次性提交任务批次。
 6. **自动调度执行（Skill：`run-tasks` + `submit-task` → MCP：`claim_task` / `submit_task`）**
    - 触发：对 Agent 说「调度 `<slug>`」或「开跑」。
    - 过程：
@@ -124,12 +129,12 @@ flowchart LR
 7. **交叉评审、复盘与收口（MCP：`review_task_ac` / `record_impl_checkpoint`）**
    - 触发：收到「没有可领取任务（`no_claimable_tasks`）」回执后自动进入。
    - 过程：
-     - 主 Agent 并行派发 `architect`、`design-reviewer` 与 `ac-auditor` 三个子代理交叉评审；
+     - 主 Agent 并行派发 `architect`、`code-reviewer` 与 `ac-auditor` 三个子代理交叉评审；
      - 对照真实代码与测试证据逐张调用 MCP 工具 `review_task_ac` 对账判据（未达成则自动派生修复卡并重开修完）；
      - 结合评审意见与执行过程完成复盘；
      - 调用 MCP 工具 `record_impl_checkpoint(slug="<slug>", mark="retro-done")` 落库四项飞轮指标，Spec 自动流转为 `awaiting_acceptance`。
 8. **人工验收（仅限人类操作）**
-   - 操作：由人类核验最终交付并将 Spec 从 `awaiting_acceptance` 推进为 `completed`（该边为人类专属操作，MCP 工具拒绝由 Agent 代为完成）。
+   - 操作：在 **Forge Studio 桌面端**（概览 → 待裁决区或规格详情页）核验 AC 证据与交付物后直接点击验收通过（或退回修改），将 Spec 从 `awaiting_acceptance` 推进为 `completed`（该边为人类专属操作，MCP 工具拒绝由 Agent 代为完成）。
 
 ---
 

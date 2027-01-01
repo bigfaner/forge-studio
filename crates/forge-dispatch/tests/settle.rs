@@ -197,6 +197,7 @@ fn step(
             project_key: PROJECT_KEY,
             slug,
             session_id: SESSION,
+            worktree: None,
         },
     )
 }

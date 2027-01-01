@@ -1,0 +1,35 @@
+id: no-raw-frontmatter-split
+valid:
+  - |
+    fn ok(source: &str) -> Option<(&str, &str)> {
+        forge_infra::frontmatter::split(source)
+    }
+  - |
+    fn ok_field(source: &str) -> Option<&str> {
+        forge_infra::frontmatter::field(source, "description")
+    }
+  - |
+    fn ok_other_prefix(s: &str) -> Option<&str> {
+        s.strip_prefix("prefix:")
+    }
+invalid:
+  - |
+    fn bad_prefix(source: &str) -> Option<&str> {
+        source.strip_prefix("---\n")
+    }
+  - |
+    fn bad_prefix_crlf(source: &str) -> Option<&str> {
+        source.strip_prefix("---\r\n")
+    }
+  - |
+    fn bad_split(rest: &str) -> Option<(&str, &str)> {
+        rest.split_once("\n---\n")
+    }
+  - |
+    fn bad_find(rest: &str) -> Option<usize> {
+        rest.find("\n---")
+    }
+  - |
+    fn bad_suffix(rest: &str) -> Option<&str> {
+        rest.strip_suffix("\n---")
+    }

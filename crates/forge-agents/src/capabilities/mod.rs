@@ -243,16 +243,7 @@ fn expert_entries(
 }
 
 pub(crate) fn frontmatter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let (rest, closing) = text
-        .strip_prefix("---\r\n")
-        .map(|rest| (rest, "\r\n---\r\n"))
-        .or_else(|| text.strip_prefix("---\n").map(|rest| (rest, "\n---\n")))?;
-    let frontmatter = rest.split_once(closing).map(|(fm, _)| fm)?;
-    frontmatter.lines().find_map(|line| {
-        line.split_once(':')
-            .filter(|(k, _)| k.trim() == key)
-            .map(|(_, v)| v.trim())
-    })
+    forge_infra::frontmatter::field(text, key)
 }
 
 pub fn create_skill(forge_home: &Path, name: &str) -> Result<(), CapabilityError> {
@@ -1106,16 +1097,21 @@ pub fn status_of(facts: &StatusFacts) -> EntryStatus {
     if !facts.installed {
         return EntryStatus::Missing;
     }
-    let Some(recorded) = facts.recorded.clone() else {
+    let Some(recorded) = facts.recorded.as_deref() else {
+        if let Some(rendered) = facts.rendered.as_deref()
+            && facts.on_disk.as_deref() != Some(rendered)
+        {
+            return EntryStatus::Foreign;
+        }
         return EntryStatus::Unknown;
     };
     if !facts.enabled {
         return EntryStatus::PendingUninstall;
     }
-    if facts.rendered.as_deref() != Some(recorded.as_str()) {
+    if facts.rendered.as_deref() != Some(recorded) {
         return EntryStatus::Stale;
     }
-    if facts.on_disk.as_deref() != Some(recorded.as_str()) {
+    if facts.on_disk.as_deref() != Some(recorded) {
         return EntryStatus::Foreign;
     }
     EntryStatus::Installed

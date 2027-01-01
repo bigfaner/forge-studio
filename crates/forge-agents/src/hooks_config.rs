@@ -2,6 +2,7 @@
 //! 顶层键形状与卸载空键行为全部读定义；条目带本应用标记，重复安装幂等，
 //! 卸载按标记只摘自己的，其余内容不动。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -153,7 +154,15 @@ fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "目标路径缺少文件名"))?;
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        file_name.to_string_lossy(),
+        std::process::id()
+    );
+    let tmp = path.with_file_name(tmp_name);
     fs::write(&tmp, content)?;
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
@@ -165,6 +174,10 @@ fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
 }
 
 pub fn validate(definition: &AgentDefinition, file: &Path) -> Result<(), io::Error> {
+    if let HooksShape::ManagedScript { marker, .. } = definition.hook.install.shape {
+        let _ = read_managed_header(definition, file, marker)?;
+        return Ok(());
+    }
     let root = read_object(file)?;
     if matches!(definition.hook.install.shape, HooksShape::HooksKey)
         && let Some(hooks_val) = root.get(HOOKS_KEY)
@@ -187,6 +200,19 @@ pub fn installed_entries(
     definition: &AgentDefinition,
     file: &Path,
 ) -> Result<Vec<HookEntry>, io::Error> {
+    if let HooksShape::ManagedScript { marker, .. } = definition.hook.install.shape {
+        let Some(header) = read_managed_header(definition, file, marker)? else {
+            return Ok(Vec::new());
+        };
+        return Ok(definition
+            .hook
+            .install
+            .entries
+            .iter()
+            .filter(|(_, _, entry)| header.hooks.get(entry_cli(*entry)) == Some(&true))
+            .map(|(_, _, entry)| *entry)
+            .collect());
+    }
     let root = read_object(file)?;
     let mut installed = Vec::new();
     for (event, matcher, entry) in definition.hook.install.entries {
@@ -215,12 +241,13 @@ pub(crate) fn external_entries(
     definition: &AgentDefinition,
     file: &Path,
 ) -> Result<Vec<crate::views::ExternalHook>, io::Error> {
-    let root = read_object(file)?;
-    let mut external = Vec::new();
     let container_keys: &[&str] = match definition.hook.install.shape {
         HooksShape::HooksKey => &[HOOKS_KEY],
         HooksShape::TopLevelKey(name) => &[name, HOOKS_KEY],
+        HooksShape::ManagedScript { .. } => return Ok(Vec::new()),
     };
+    let root = read_object(file)?;
+    let mut external = Vec::new();
     for &key in container_keys {
         let Some(node) = root.get(key) else {
             continue;
@@ -304,6 +331,18 @@ pub fn entry_preview(definition: &AgentDefinition, entry: HookEntry, exe: &Path)
         matcher,
         cli: entry_cli(entry),
     };
+    if matches!(
+        definition.hook.install.shape,
+        HooksShape::ManagedScript { .. }
+    ) {
+        let preview = serde_json::json!({
+            "exe": exe.display().to_string(),
+            "hooks": {
+                item.cli: true
+            }
+        });
+        return serde_json::to_string_pretty(&preview).unwrap_or_default();
+    }
     let handler = handler(&command(exe, &item, definition));
     let value = match definition.hook.install.shape {
         HooksShape::TopLevelKey(_) if matcher.is_none() => Value::Array(vec![handler]),
@@ -322,6 +361,7 @@ fn event_value<'a>(
     let container = match definition.hook.install.shape {
         HooksShape::HooksKey => HOOKS_KEY,
         HooksShape::TopLevelKey(name) => name,
+        HooksShape::ManagedScript { .. } => return Ok(None),
     };
     let Some(node) = root.get(container) else {
         return Ok(None);
@@ -340,6 +380,9 @@ pub fn install(
     match definition.hook.install.shape {
         HooksShape::HooksKey => hooks_key_install(definition, file, exe),
         HooksShape::TopLevelKey(name) => top_level_key_install(definition, file, exe, name),
+        HooksShape::ManagedScript { marker, template } => {
+            managed_script_install(definition, file, exe, marker, template)
+        }
     }
 }
 
@@ -347,6 +390,9 @@ pub fn uninstall(definition: &AgentDefinition, file: &Path) -> Result<Outcome, i
     match definition.hook.install.shape {
         HooksShape::HooksKey => hooks_key_uninstall(definition, file),
         HooksShape::TopLevelKey(name) => top_level_key_uninstall(file, name),
+        HooksShape::ManagedScript { marker, .. } => {
+            managed_script_uninstall(definition, file, marker)
+        }
     }
 }
 
@@ -362,6 +408,9 @@ pub(crate) fn install_entry(
         HooksShape::TopLevelKey(key) => {
             top_level_key_install_entry(definition, file, exe, key, &item)
         }
+        HooksShape::ManagedScript { marker, template } => {
+            managed_script_install_entry(definition, file, exe, &item, marker, template)
+        }
     }
 }
 
@@ -374,6 +423,9 @@ pub(crate) fn uninstall_entry(
     match definition.hook.install.shape {
         HooksShape::HooksKey => hooks_key_uninstall_entries(definition, file, &[item]),
         HooksShape::TopLevelKey(key) => top_level_key_uninstall_entry(definition, file, key, &item),
+        HooksShape::ManagedScript { marker, template } => {
+            managed_script_uninstall_entry(definition, file, &item, marker, template)
+        }
     }
 }
 
@@ -573,6 +625,222 @@ fn top_level_key_uninstall_entry(
         root.insert(key.to_owned(), Value::Object(events));
     }
     write_root(file, root)?;
+    Ok(Outcome::Removed)
+}
+
+struct ManagedHeader {
+    exe: String,
+    hooks: BTreeMap<String, bool>,
+}
+
+fn managed_markers(marker: &str) -> (String, String) {
+    (format!("/* {marker}:begin"), format!("{marker}:end */"))
+}
+
+fn split_managed_script<'a>(
+    file: &Path,
+    text: &'a str,
+    marker: &str,
+) -> Result<(String, &'a str), io::Error> {
+    let (begin, end) = managed_markers(marker);
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return Err(invalid(file, "缺少托管标记"));
+    };
+    if first.trim_end_matches(['\r', '\n']) != begin {
+        return Err(invalid(file, "缺少托管标记"));
+    }
+    let mut json_lines = Vec::new();
+    let mut end_offset = None;
+    let mut offset = first.len();
+    for line in lines {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == begin {
+            return Err(invalid(file, "托管标记重复"));
+        }
+        if trimmed == end {
+            if end_offset.is_some() {
+                return Err(invalid(file, "托管标记重复"));
+            }
+            offset += line.len();
+            end_offset = Some(offset);
+            continue;
+        }
+        if end_offset.is_none() {
+            json_lines.push(trimmed);
+        }
+        offset += line.len();
+    }
+    let Some(body_start) = end_offset else {
+        return Err(invalid(file, "托管标记不成对"));
+    };
+    Ok((json_lines.join("\n"), &text[body_start..]))
+}
+
+fn parse_managed_header(
+    definition: &AgentDefinition,
+    file: &Path,
+    text: &str,
+    marker: &str,
+) -> Result<ManagedHeader, io::Error> {
+    let (json_text, _) = split_managed_script(file, text, marker)?;
+    let root: Value =
+        serde_json::from_str(&json_text).map_err(|e| invalid(file, &e.to_string()))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| invalid(file, "托管配置头不是 JSON 对象"))?;
+    let exe = obj
+        .get("exe")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid(file, "托管配置头缺少有效 exe 字段"))?
+        .to_owned();
+    let hooks_obj = obj
+        .get("hooks")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid(file, "托管配置头缺少 hooks 对象"))?;
+    let expected: Vec<&str> = entries(definition).into_iter().map(|e| e.cli).collect();
+    let mut hooks = BTreeMap::new();
+    for key in &expected {
+        let value = hooks_obj
+            .get(*key)
+            .ok_or_else(|| invalid(file, &format!("托管配置头 hooks 缺少 {key}")))?;
+        let enabled = value
+            .as_bool()
+            .ok_or_else(|| invalid(file, &format!("托管配置头 hooks.{key} 不是布尔值")))?;
+        hooks.insert((*key).to_owned(), enabled);
+    }
+    if hooks_obj.len() != expected.len() {
+        return Err(invalid(file, "托管配置头 hooks 含未知条目"));
+    }
+    Ok(ManagedHeader { exe, hooks })
+}
+
+fn read_managed_header(
+    definition: &AgentDefinition,
+    file: &Path,
+    marker: &str,
+) -> Result<Option<ManagedHeader>, io::Error> {
+    match fs::read_to_string(file) {
+        Ok(text) => parse_managed_header(definition, file, &text, marker).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn strip_template_header<'a>(template: &'a str, marker: &str) -> &'a str {
+    let (begin, end) = managed_markers(marker);
+    let mut lines = template.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return template;
+    };
+    if first.trim_end_matches(['\r', '\n']) != begin {
+        return template;
+    }
+    let mut offset = first.len();
+    for line in lines {
+        offset += line.len();
+        if line.trim_end_matches(['\r', '\n']) == end {
+            return &template[offset..];
+        }
+    }
+    template
+}
+
+fn render_managed_script(
+    marker: &str,
+    exe: &str,
+    hooks: &BTreeMap<String, bool>,
+    body: &str,
+) -> Result<String, io::Error> {
+    let header = serde_json::json!({
+        "exe": exe,
+        "hooks": hooks,
+    });
+    let json_text = serde_json::to_string_pretty(&header)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let (begin, end) = managed_markers(marker);
+    let mut out = format!("{begin}\n{json_text}\n{end}\n");
+    out.push_str(body);
+    Ok(out)
+}
+
+fn managed_script_install(
+    definition: &AgentDefinition,
+    file: &Path,
+    exe: &Path,
+    marker: &str,
+    template: &str,
+) -> Result<Outcome, io::Error> {
+    let _ = read_managed_header(definition, file, marker)?;
+    let hooks: BTreeMap<String, bool> = entries(definition)
+        .into_iter()
+        .map(|e| (e.cli.to_owned(), true))
+        .collect();
+    let body = strip_template_header(template, marker);
+    let content = render_managed_script(marker, &exe.display().to_string(), &hooks, body)?;
+    write_atomic(file, &content)?;
+    Ok(Outcome::Written)
+}
+
+fn managed_script_install_entry(
+    definition: &AgentDefinition,
+    file: &Path,
+    exe: &Path,
+    entry: &Entry,
+    marker: &str,
+    template: &str,
+) -> Result<Outcome, io::Error> {
+    let existing = read_managed_header(definition, file, marker)?;
+    let mut hooks = existing.map_or_else(
+        || {
+            entries(definition)
+                .into_iter()
+                .map(|e| (e.cli.to_owned(), false))
+                .collect()
+        },
+        |h| h.hooks,
+    );
+    hooks.insert(entry.cli.to_owned(), true);
+    let body = strip_template_header(template, marker);
+    let content = render_managed_script(marker, &exe.display().to_string(), &hooks, body)?;
+    write_atomic(file, &content)?;
+    Ok(Outcome::Written)
+}
+
+fn managed_script_uninstall(
+    definition: &AgentDefinition,
+    file: &Path,
+    marker: &str,
+) -> Result<Outcome, io::Error> {
+    if read_managed_header(definition, file, marker)?.is_none() {
+        return Ok(Outcome::Absent);
+    }
+    fs::remove_file(file)?;
+    Ok(Outcome::Removed)
+}
+
+fn managed_script_uninstall_entry(
+    definition: &AgentDefinition,
+    file: &Path,
+    entry: &Entry,
+    marker: &str,
+    template: &str,
+) -> Result<Outcome, io::Error> {
+    let Some(mut header) = read_managed_header(definition, file, marker)? else {
+        return Ok(Outcome::Absent);
+    };
+    if !header.hooks.get(entry.cli).copied().unwrap_or(false) {
+        return Ok(Outcome::Absent);
+    }
+    header.hooks.insert(entry.cli.to_owned(), false);
+    if header.hooks.values().all(|&enabled| !enabled) {
+        fs::remove_file(file)?;
+        return Ok(Outcome::Removed);
+    }
+    let body = strip_template_header(template, marker);
+    let content = render_managed_script(marker, &header.exe, &header.hooks, body)?;
+    write_atomic(file, &content)?;
     Ok(Outcome::Removed)
 }
 
@@ -818,5 +1086,180 @@ mod tests {
         let after: Value =
             serde_json::from_str(&fs::read_to_string(&file).expect("读文件")).expect("合法 JSON");
         assert_eq!(after, json!({ "hooks": {} }));
+    }
+
+    const TEST_MARKER: &str = "forge-studio:managed-hook";
+    const TEST_TEMPLATE: &str = "/* forge-studio:managed-hook:begin\n{\"exe\":\"\",\"hooks\":{\"pre-tool-use\":false,\"worker-start\":false,\"worker-stop\":false,\"stop\":false}}\nforge-studio:managed-hook:end */\nexport default function () {}\n";
+
+    fn managed_definition(template: &'static str) -> AgentDefinition {
+        let mut def = *Agent::ClaudeCode.definition();
+        def.hook.install.shape = HooksShape::ManagedScript {
+            marker: TEST_MARKER,
+            template,
+        };
+        def
+    }
+
+    #[test]
+    fn managed_script_entry_toggles_and_cleanup_on_all_off() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("forge.ts");
+        let def = managed_definition(TEST_TEMPLATE);
+
+        validate(&def, &file).expect("缺失文件校验应放行");
+        assert_eq!(installed_entries(&def, &file).expect("读回"), Vec::new());
+        assert_eq!(external_entries(&def, &file).expect("外部"), Vec::new());
+        assert_eq!(uninstall(&def, &file).expect("卸载缺失"), Outcome::Absent);
+        assert_eq!(
+            uninstall_entry(&def, &file, HookEntry::Stop).expect("单条卸载缺失"),
+            Outcome::Absent
+        );
+
+        assert_eq!(
+            install_entry(&def, &file, HookEntry::PreToolUse, &exe()).expect("单条安装"),
+            Outcome::Written
+        );
+        assert_eq!(
+            installed_entries(&def, &file).expect("读回"),
+            vec![HookEntry::PreToolUse]
+        );
+        let text = fs::read_to_string(&file).expect("读脚本");
+        assert!(text.starts_with("/* forge-studio:managed-hook:begin\n"));
+        assert!(text.ends_with("export default function () {}\n"));
+        assert!(
+            !dir.path()
+                .join(format!(".forge.ts.tmp-{}", std::process::id()))
+                .exists()
+        );
+
+        assert_eq!(
+            install_entry(&def, &file, HookEntry::Stop, &exe()).expect("再装一条"),
+            Outcome::Written
+        );
+        assert_eq!(
+            installed_entries(&def, &file).expect("读回"),
+            vec![HookEntry::PreToolUse, HookEntry::Stop]
+        );
+
+        assert_eq!(
+            uninstall_entry(&def, &file, HookEntry::PreToolUse).expect("单条卸载"),
+            Outcome::Removed
+        );
+        assert_eq!(
+            uninstall_entry(&def, &file, HookEntry::PreToolUse).expect("重复卸载"),
+            Outcome::Absent
+        );
+        assert!(file.exists(), "仍有启用条目时文件应保留");
+        assert_eq!(
+            installed_entries(&def, &file).expect("读回"),
+            vec![HookEntry::Stop]
+        );
+
+        assert_eq!(
+            uninstall_entry(&def, &file, HookEntry::Stop).expect("卸载最后一条"),
+            Outcome::Removed
+        );
+        assert!(!file.exists(), "全部条目关闭后托管文件应被物理删除");
+    }
+
+    #[test]
+    fn managed_script_full_install_preview_and_uninstall() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("forge.ts");
+        let def = managed_definition(TEST_TEMPLATE);
+
+        assert_eq!(
+            install(&def, &file, &exe()).expect("全量安装"),
+            Outcome::Written
+        );
+        assert_eq!(
+            installed_entries(&def, &file).expect("全量读回"),
+            HookEntry::ALL.to_vec()
+        );
+        assert_eq!(
+            external_entries(&def, &file).expect("外部应为空"),
+            Vec::new()
+        );
+
+        let preview: Value =
+            serde_json::from_str(&entry_preview(&def, HookEntry::PreToolUse, &exe()))
+                .expect("预览应为合法 JSON");
+        assert_eq!(
+            preview,
+            json!({
+                "exe": exe().display().to_string(),
+                "hooks": { "pre-tool-use": true }
+            })
+        );
+
+        assert_eq!(uninstall(&def, &file).expect("全量卸载"), Outcome::Removed);
+        assert!(!file.exists(), "全量卸载后文件应被删除");
+    }
+
+    #[test]
+    fn managed_script_refuses_unmarked_and_malformed_files() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("forge.ts");
+        let def = managed_definition(TEST_TEMPLATE);
+
+        let cases = [
+            "export default function userCustom() {}\n",
+            "   \n\t ",
+            "/* forge-studio:managed-hook:begin\n{\"exe\":\"/bin/forge\",\"hooks\":{}}\n",
+            "/* forge-studio:managed-hook:begin\n/* forge-studio:managed-hook:begin\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n{broken\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n[]\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n{\"exe\":\"\",\"hooks\":{\"pre-tool-use\":true,\"worker-start\":true,\"worker-stop\":true,\"stop\":true}}\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n{\"hooks\":{\"pre-tool-use\":true,\"worker-start\":true,\"worker-stop\":true,\"stop\":true}}\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n{\"exe\":\"/bin/forge\"}\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n{\"exe\":\"/bin/forge\",\"hooks\":{\"pre-tool-use\":true,\"worker-start\":true,\"worker-stop\":true}}\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n{\"exe\":\"/bin/forge\",\"hooks\":{\"pre-tool-use\":\"yes\",\"worker-start\":true,\"worker-stop\":true,\"stop\":true}}\nforge-studio:managed-hook:end */\n",
+            "/* forge-studio:managed-hook:begin\n{\"exe\":\"/bin/forge\",\"hooks\":{\"pre-tool-use\":true,\"worker-start\":true,\"worker-stop\":true,\"stop\":true,\"extra\":false}}\nforge-studio:managed-hook:end */\n",
+        ];
+
+        for content in cases {
+            fs::write(&file, content).expect("写入测试文件");
+            assert_eq!(
+                validate(&def, &file)
+                    .expect_err("validate 应 fail-closed")
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                installed_entries(&def, &file)
+                    .expect_err("installed_entries 应 fail-closed")
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                install(&def, &file, &exe())
+                    .expect_err("install 应拒绝覆写")
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                install_entry(&def, &file, HookEntry::PreToolUse, &exe())
+                    .expect_err("install_entry 应拒绝覆写")
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                uninstall(&def, &file)
+                    .expect_err("uninstall 应拒绝删除")
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                uninstall_entry(&def, &file, HookEntry::PreToolUse)
+                    .expect_err("uninstall_entry 应拒绝修改")
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(
+                fs::read_to_string(&file).expect("读取原文件"),
+                content,
+                "fail-closed 失败后文件内容必须保持零改动"
+            );
+        }
     }
 }

@@ -1,73 +1,77 @@
 # Forge Studio
 
-**以项目为单位管理产物、事件驱动调度的研发任务中心** —— 用 Rust 实现，不绑定单一 Agent 宿主。
+**让 AI 编码从「一次性聊天」变成「可追踪、可验证、可接力」的工程研发中心。**
+
+用 **Antigravity** 或 **Codex** 写代码时，对话一长就失忆、改完没有证据不敢合并、多工具无法接力？**Forge Studio** 用一个原生桌面控制台 + 统一的 `forge` 底座，把**规格、任务依赖、执行现场、交付证据与缺陷台账**全部留在本地应用里，尽量无人值守推进闭环。
+
+### 3 分钟看懂 Forge Studio（操作与调度演示 · 内嵌中文字幕）
+
+https://github.com/user-attachments/assets/86e71db7-c084-4cfd-bdb4-4e9282aa45bd
+
+---
+
+## 为什么选择 Forge Studio
 
 ```mermaid
 flowchart LR
-    human["人<br/>审批 · 裁决 · 验收"]
-    subgraph hosts["多 Agent 宿主（同一套工作流）"]
-        claude["Claude Code"]
+    human["你<br/>审批规格 · 裁决阻塞 · 终验交付"]
+    ui["Forge Studio 桌面端<br/>概览待裁决 · 路线图透视 · 规格与证据 · Bug 台账"]
+    subgraph hosts["你常用的 AI 编码工具（同一份状态）"]
         agy["Antigravity (agy)"]
-        codex["Codex CLI (codex)"]
+        codex["Codex CLI / App"]
     end
-    subgraph forge["Forge Studio"]
-        cli["forge CLI<br/>install · hook · worktree · 启动器"]
-        mcp["forge MCP<br/>规格 · 任务 · 调度 · 路线图"]
-        core["领域内核<br/>状态机 · 事件驱动调度 · 质量门"]
-        db[("forge.db<br/>SQLite WAL 共库")]
-    end
-    human -->|"审批 Spec / 终验"| mcp
-    claude & agy & codex -->|"MCP + Hooks"| mcp
-    cli --> mcp --> core --> db
+    db[("本地状态库 forge.db<br/>规格 · 任务 · 证据 · 台账")]
+
+    human -->|"可视化查看与拍板"| ui --> db
+    agy & codex -->|"一次安装，无缝接力"| db
 ```
 
----
-
-## 核心价值
-
 - **对话是一次性的，状态在应用里**
-  - 规格（Spec / Goal / AC）、任务依赖图、尝试历史、阻塞处置记录与飞轮指标全部持久化在 `forge.db` 中。
-  - 今天在 Claude Code 探索需求、明天在 Codex 或 Antigravity 拆解与执行，任意新会话都能恢复现场直接接手。
-- **正确性靠程序与状态机，不靠提示词自觉**
-  - 应用是唯一权威：仅限人类执行的终验与废弃操作、任务前置依赖、并发上限、结算校验门槛、`SubagentStop` 防漏结算拦停、`PreToolUse` 身份防伪覆盖均由 Rust 内核与数据库事务强制守住。
-- **一次安装，三宿主无缝适配**
-  - 通过 `forge install` 将同一套方法文本（6 项核心技能、18 份专家档案）、MCP 服务与调度 hooks 按宿主原生格式分发至 **Claude Code**、**Antigravity（命令中缩写为 `agy`，支持 CLI/TUI 与桌面 App）** 与 **Codex（`codex`，支持 CLI/TUI 与桌面 App）**，并保留用户原有配置与非受管文件。
-- **事件驱动的全生命周期闭环**
-  - 覆盖从 `grilling` 共识探索 → `to-spec` 成文注册 → 人工审批 → `to-design` 设计 → `to-tasks` 拆解 → `run-tasks` 自动调度推进与阻塞分流 → 三方交叉评审（`architect` / `design-reviewer` / `ac-auditor`）+ 复盘 + `retro-done` → 人工验收的完整研发闭环。
+  - 今天在 Codex 里把需求聊透并立成 Spec，明天打开 Antigravity 也能一键恢复现场（`restore_context`）继续拆解和开发，换窗口、换模型、换工具都不丢进度。
+- **Spec 驱动，先立约再动手**
+  - 从探索共识（`grilling`）→ 生成规格（`to-spec`）→ **人工审批** → 技术设计（`to-design`）→ 逐条验收标准拆解（`to-tasks`）→ 自动调度执行（`run-tasks`），每个任务都锚定明确的验收条件（AC）。
+- **程序守门与证据复核，不靠「自觉」**
+  - 子代理提交任务时必须逐条汇报 AC 结果并附真实证据（测试结果、截图、日志与 `commit_hash`）；UI 或对外接口受限时可显式登记 `evidence_debt`，系统会自动派生补测任务，不让问题被悄悄跳过。
+  - 所有任务完成后，自动进入三方交叉评审（`architect` 架构 / `code-reviewer` 代码 / `ac-auditor` AC 逐条核销）与复盘，最后由**人类在 Studio UI 中亲自终验**。
+- **阻塞自动处置，尽量无人值守**
+  - 执行遇阻时自动由 `triage-analyst` 诊断根因并派生修复或拆解任务，**尽量做到全流程无人值守连续推进**；仅在确实需要人类拍板或连续多次未解时才升级到 Studio 待裁决区。
+- **一次安装，多宿主协同，资源可扩展**
+  - 一条 `forge install` 命令，即可把 **7 项核心技能**、**20 位专家角色**与自动化调度 Hooks 同步配置到 Antigravity 与 Codex（TUI 与桌面 App 共用），且不破坏你原有的个人配置；在 Studio UI 中也可**自行新建，或通过输入 URL（如 GitHub 链接）/ 本地文件导入所需的 Skill、专家、Hook 与 MCP**。
 
 ---
 
-## 使用方式
+## Forge Studio 桌面端一览
 
-- **[Quick Start（快速上手）](./.forge/docs/quick-start.md)**
-  - 从源码构建打包与安装 `forge` CLI、向 Claude Code / Antigravity / Codex 安装技能与配置、启动会话以及走通全生命周期 8 步的最短路径。
-- **[功能详解与进阶指南](./.forge/docs/guide.md)**
-  - `forge` CLI 全命令参考、三宿主落点矩阵与冲突备份、6 项技能与 18 位专家分工、事件驱动调度与阻塞处置内核、编排链与路线图、`forge worktree` 以及 `FORGE_HOME` 共库规范。
+打开 Forge Studio，你可以直观掌控每个项目的全貌，无需在命令行里翻找日志：
+
+- **概览（项目指挥台）**：在一个页面看清 KPI 指标、当前正在运行的工人与尝试记录、实时工作时间线；所有**待你审批的 Spec、待终验的交付物、阻塞升级的任务**都会汇聚在「待裁决区」，点一下即可拍板；右栏原生支持多 `git worktree` 并行推进与管理（同步提供 `forge worktree` CLI/API）。
+- **路线图透视**：从 `Roadmap → Milestone → Spec → Task` 四列联动展开，鼠标悬浮即可高亮上下游血缘关系。
+- **规格详情（4 种视图）**：随时切换 **AC ↔ Task 连线**、**Goal 与 AC 证据**、**任务 DAG**、**任务泳道**，每一条需求有没有代码和证据支撑一目了然。
+- **Bug 台账**：用状态分布图、复发链比例和错误类型排行，帮你一眼识别反复出现的同类缺陷。
+- **Agent 资源中心**：集中管理**技能、专家、MCP、Hooks 与宿主集成**，支持按需**自行新建，或输入 URL（如 GitHub 等来源）/ 本地文件导入**自己的 Skill 与专家。
 
 ---
 
-## 打包
+## 3 分钟快速上手
 
-三平台各一个脚本，缺 cargo-bundle 时自动安装；都先编译 `forge-cli`，再把 `forge` 注入 Studio 产物（Windows 同目录、macOS `Contents/MacOS/`、Linux deb 的 `/usr/bin/`），Studio 启动时把同目录的 `forge` 落位到 `<forge_home>/bin/`。产物同在 `target/release/bundle/` 下，版本取根 `Cargo.toml`：
+1. **安装 Forge Studio 与 CLI**
+   - 前往 GitHub Releases 下载对应系统安装包（macOS `.dmg` / Linux `.deb` / Windows `.zip`，桌面端已内置 `forge` CLI），或使用源码安装 CLI：
+     ```bash
+     cargo install --path crates/forge-cli --locked
+     ```
+2. **接入你的 AI 编码工具**
+   ```bash
+   forge install --agent agy      # Antigravity (CLI / App)
+   forge install --agent codex    # Codex (CLI / App)
+   ```
+3. **开始第一个 Spec 闭环**
+   - 打开 **Forge Studio** 桌面端选中你的项目；
+   - 在任意已安装的 Agent 会话里输入 `/grilling` 探讨需求 → `/to-spec` 生成规格 → 在 Studio UI 点「批准」→ 让 Agent 自动拆解并说「调度 `<slug>`」开跑！
 
-| 平台 | 一键脚本 | 实际执行 | 产物 |
-|---|---|---|---|
-| macOS | `scripts/bundle-macos.sh` | `cargo bundle --release` + 注入 `forge` | `bundle/osx/Forge Studio.app`、`bundle/dmg/Forge Studio.dmg` |
-| Linux | `scripts/bundle-linux.sh` | `cargo bundle --release --format deb` + 注入 `/usr/bin/forge` | `bundle/deb/forge-studio_<v>_<arch>.deb` |
-| Windows | `scripts/bundle-windows.ps1` / `.sh` | `cargo bundle --release --format exe` + 拷入 `forge.exe` | `bundle/exe/forge-studio.exe`、`forge.exe` |
-
-脚本都先切到 `crates/forge-ui`（cargo-bundle 按当前目录解析图标路径，在仓库根执行会得到无图标产物）再调 cargo bundle。手动执行时等价于在 `crates/forge-ui` 下跑上表「实际执行」列。
-
-- macOS 的 `.app` 为 ad-hoc 签名，换机器会触发 Gatekeeper；正式分发需 Developer ID 签名与公证，注入 `forge` 后须重签（脚本检测到签名会告警）。
-- Windows 为同一目录下的两个 exe（静态链接，无 DLL）：`forge-studio.exe` 与 `forge.exe`。不装快捷方式与卸载项；未签名会有 SmartScreen 提示。
-- 不打 msi / AppImage，需要时再立。
-- **GitHub Actions 自动发布**：推送与根 `Cargo.toml` 版本一致的 `v<版本>` tag 触发 `.github/workflows/release-studio.yml`，六个目标（windows / macos / linux 各 amd64 与 arm64）在 GitHub 对应系统的 runner 上各跑上表脚本再上传；Studio 依赖各平台原生 GUI 后端，不能在一台机器上交叉编译。Release 资产为 `forge-studio-<v>-<os>-<arch>.{zip,dmg,deb}`、独立 CLI `forge-<v>-<os>-<arch>[.exe]` 与 `checksums.txt`。手动 `Run workflow` 只产出 artifact、不发 Release，`target` 下拉可只跑一个平台（默认 `all`）；tag 推送固定六平台全跑。
-  - 打 tag 用 `scripts/release-tag.ps1` / `.sh`：读根 `Cargo.toml` 版本，核对在 `main`、无未提交改动、HEAD 已在远端后 `git tag -f` 并强推；同版本重发即把 tag 迁到新 HEAD，Release 与同名资产随之覆盖。`-DryRun` / `--dry-run` 只打印计划。
 ---
 
-## 项目文档
+## 文档导航
 
-- [架构原则与模块边界](./.forge/docs/architecture.md)
-- [开发路线图](./.forge/docs/roadmap.md)
-- [Codex 宿主适配说明](./.forge/docs/codex.md)
-- [Antigravity 宿主适配说明](./.forge/docs/agy.md)
+- **[Quick Start（快速上手）](./.forge/docs/quick-start.md)**：安装、三宿主首次确认、启动桌面端与 8 步全生命周期最短路径。
+- **[功能详解与进阶指南](./.forge/docs/guide.md)**：Spec 驱动与证据复核哲学、Studio UI 全页功能与快捷键、事件驱动调度流程图、7 项技能与 20 位专家清单、多宿主落点与 `FORGE_HOME` 共库说明。
+- **开发者与维护者文档**：[架构原则与模块边界](./.forge/docs/architecture.md) · [打包与发布指南](./.forge/docs/packaging.md) · [Codex 适配](./.forge/docs/codex.md) · [Antigravity 适配](./.forge/docs/agy.md)

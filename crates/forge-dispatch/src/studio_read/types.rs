@@ -502,7 +502,7 @@ pub struct GoalNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskCard {
+pub struct Task {
     pub id: String,
     pub slug: String,
     pub local_id: String,
@@ -567,7 +567,8 @@ pub struct SpecDetailCard {
     pub head: SpecDetailHead,
     pub kpi: SpecKpi,
     pub goals: Vec<GoalNode>,
-    pub tasks: Vec<TaskCard>,
+    pub standalone_evidence: Vec<AcTaskRef>,
+    pub tasks: Vec<Task>,
     pub bugs: Vec<BugCard>,
     pub history: Vec<HistoryRow>,
     pub inspector: Inspector,
@@ -588,4 +589,80 @@ pub struct SettlementCard {
     pub commit_hash: Option<String>,
     pub evidence_json: Option<String>,
     pub ac_results: Vec<(String, bool)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleNodeView {
+    pub slug: String,
+    pub title: String,
+    pub spec_status: Option<String>,
+    pub task_done: u64,
+    pub task_total: u64,
+    pub done: bool,
+    pub is_head: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenScheduleView {
+    pub chain_id: String,
+    pub created_at: String,
+    pub head: Option<String>,
+    pub worktree: Option<String>,
+    pub worktree_conflict: bool,
+    pub nodes: Vec<ScheduleNodeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedScheduleSummary {
+    pub chain_id: String,
+    pub slugs: Vec<String>,
+    pub done: Vec<String>,
+    pub created_at: String,
+    pub stopped_at: String,
+    pub reason: Option<String>,
+    pub close_kind: crate::schedule::ScheduleCloseKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectScheduleView {
+    pub open: Vec<OpenScheduleView>,
+    pub history: Vec<ClosedScheduleSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchedulableSpecRow {
+    pub slug: String,
+    pub title: String,
+    pub status: String,
+    pub task_done: u64,
+    pub task_total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageCursorScope {
+    Overview {
+        project_key: String,
+    },
+    SpecDetail {
+        project_key: String,
+        slug: String,
+    },
+    Ledger {
+        project_key: String,
+    },
+    Milestone {
+        project_key: String,
+        roadmap_slug: String,
+        milestone_id: String,
+    },
+    RoadmapXray {
+        project_key: String,
+        roadmap_slug: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageCursor {
+    pub primary: String,
+    pub secondary: u64,
 }

@@ -100,7 +100,7 @@ jobs:
           $bundle = "target/release/bundle/exe"
           $arch = "${{ matrix.arch }}"
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path "$bundle/forge-studio.exe", "$bundle/forge.exe" -DestinationPath "dist/forge-studio-$env:VERSION-windows-$arch.zip"
+          Compress-Archive -Path "$bundle/forge-studio.exe", "$bundle/forge.exe", "$bundle/ast-grep.exe" -DestinationPath "dist/forge-studio-$env:VERSION-windows-$arch.zip"
           Copy-Item "$bundle/forge.exe" "dist/forge-$env:VERSION-windows-$arch.exe"
 
       - name: Bundle (macOS)

@@ -392,6 +392,7 @@ mod tests {
                     project_key: &project_key,
                     slug: "requeue-guard",
                     session_id: "claude-code:s1",
+                    worktree: None,
                 },
             )
             .expect("claim step");

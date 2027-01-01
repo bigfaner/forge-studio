@@ -250,6 +250,7 @@ impl Harness {
                 project_key: KEY,
                 slug: SLUG,
                 session_id: SESSION,
+                worktree: None,
             },
         )
         .expect("claim step")
@@ -522,11 +523,93 @@ fn assert_input_row(h: &Harness, title: &str) {
         .expect("手工认领桩命中输入未送达行");
     assert_eq!(a1.title, title);
     assert_eq!(a1.phase, "dispatch");
-    assert_eq!(a1.actions, ["重试", "转中断"]);
+    assert_eq!(a1.actions, ["忽略", "转待处理", "转中断"]);
     assert_eq!(
         a1.ref_paths,
         ["crates/pending/src/new.rs", "crates/pending/src/lib.rs"]
     );
+}
+
+#[test]
+fn undelivered_attempt_supports_ignore_pending_and_interrupt() {
+    let h = Harness::new();
+    let t_ignore = h.add(KEY, "忽略保持执行", Some(TASK_SCOPE));
+    let t_pending = h.add(KEY, "退回待处理", Some(TASK_SCOPE));
+    let t_interrupt = h.add(KEY, "直接转中断", Some(TASK_SCOPE));
+    h.append_attempt("att-ignore", &t_ignore.task_id);
+    h.append_attempt("att-pending", &t_pending.task_id);
+    h.append_attempt("att-interrupt", &t_interrupt.task_id);
+    assert_eq!(h.row(KEY, PendingKind::InputUndelivered).len(), 3);
+
+    let clock = forge_infra::ports::SystemClock;
+    {
+        let conn = h.shared.lock().expect("lock");
+        forge_dispatch::pending::ignore_undelivered_attempt(&conn, &clock, KEY, "att-ignore")
+            .expect("忽略应成功");
+    }
+    let after_ignore = h.row(KEY, PendingKind::InputUndelivered);
+    assert_eq!(after_ignore.len(), 2);
+    assert!(after_ignore.iter().all(|row| row.key != "att-ignore"));
+    let status_ignore: String = h
+        .shared
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT task_status FROM task_tasks WHERE id = ?1",
+            rusqlite::params![t_ignore.task_id],
+            |row| row.get(0),
+        )
+        .expect("查状态");
+    assert_eq!(status_ignore, "in_progress");
+
+    {
+        let conn = h.shared.lock().expect("lock");
+        forge_dispatch::pending::settle_undelivered_attempt(
+            &conn,
+            &clock,
+            KEY,
+            "att-pending",
+            TaskStatus::Pending,
+            "待裁决：转待处理",
+        )
+        .expect("转待处理应成功");
+    }
+    let status_pending: String = h
+        .shared
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT task_status FROM task_tasks WHERE id = ?1",
+            rusqlite::params![t_pending.task_id],
+            |row| row.get(0),
+        )
+        .expect("查状态");
+    assert_eq!(status_pending, "pending");
+
+    {
+        let conn = h.shared.lock().expect("lock");
+        forge_dispatch::pending::settle_undelivered_attempt(
+            &conn,
+            &clock,
+            KEY,
+            "att-interrupt",
+            TaskStatus::Interrupted,
+            "待裁决：转中断",
+        )
+        .expect("转中断应成功");
+    }
+    let status_interrupt: String = h
+        .shared
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT task_status FROM task_tasks WHERE id = ?1",
+            rusqlite::params![t_interrupt.task_id],
+            |row| row.get(0),
+        )
+        .expect("查状态");
+    assert_eq!(status_interrupt, "interrupted");
+    assert!(h.row(KEY, PendingKind::InputUndelivered).is_empty());
 }
 
 fn assert_answer_row(h: &Harness, asked: &AddTaskResult) {

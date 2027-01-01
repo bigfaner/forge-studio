@@ -92,10 +92,12 @@ pub fn mcp_registered(
     let file = file_face(layout, root);
     registered_state(
         match layout.mcp.format {
-            McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
-                mcpjson::read_servers(&file)
-                    .map(|(_, servers)| servers.get(mcpjson::SERVICE).map(json_entry_fields))
-            }
+            McpFormat::JsonEntry
+            | McpFormat::JsonEntryWithEagerTools
+            | McpFormat::JsonEntryWithDirectExposure => mcpjson::read_servers(&file)
+                .map(|(_, servers)| servers.get(mcpjson::SERVICE).map(json_entry_fields)),
+            McpFormat::OpenCodeJson => mcpjson::read_opencode_servers(&file)
+                .map(|(_, servers)| servers.get(mcpjson::SERVICE).map(opencode_entry_fields)),
             McpFormat::Toml => mcptoml::service_entry_fields(&file).map(|fields| {
                 fields.map(|(command, forge_home)| McpRegisteredEntry {
                     command,
@@ -126,6 +128,22 @@ fn json_entry_fields(entry: &serde_json::Value) -> McpRegisteredEntry {
     }
 }
 
+fn opencode_entry_fields(entry: &serde_json::Value) -> McpRegisteredEntry {
+    McpRegisteredEntry {
+        command: entry
+            .get("command")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        forge_home: entry
+            .get("environment")
+            .and_then(|env| env.get(mcptoml::ENV_KEY))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
 pub(crate) fn external_mcps(
     agent: Agent,
     scope: Scope,
@@ -138,12 +156,22 @@ pub(crate) fn external_mcps(
     let file = file_face(layout, root);
     match layout.mcp.format {
         McpFormat::Registry => Ok(Vec::new()),
-        McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
+        McpFormat::JsonEntry
+        | McpFormat::JsonEntryWithEagerTools
+        | McpFormat::JsonEntryWithDirectExposure => {
             let (_, servers) = mcpjson::read_servers(&file)?;
             Ok(servers
                 .into_iter()
                 .filter(|(name, _)| name != mcpjson::SERVICE)
                 .map(|(name, entry)| external_mcp_from_json(name, &entry))
+                .collect())
+        }
+        McpFormat::OpenCodeJson => {
+            let (_, servers) = mcpjson::read_opencode_servers(&file)?;
+            Ok(servers
+                .into_iter()
+                .filter(|(name, _)| name != mcpjson::SERVICE)
+                .map(|(name, entry)| external_mcp_from_opencode(name, &entry))
                 .collect())
         }
         McpFormat::Toml => {
@@ -214,6 +242,48 @@ fn external_mcp_from_json(name: String, entry: &serde_json::Value) -> crate::vie
     }
 }
 
+fn external_mcp_from_opencode(
+    name: String,
+    entry: &serde_json::Value,
+) -> crate::views::ExternalMcp {
+    let transport = entry
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let command_arr = entry.get("command").and_then(serde_json::Value::as_array);
+    let command = command_arr
+        .and_then(|arr| arr.first())
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let args = command_arr.map_or_default(|arr| {
+        arr.iter()
+            .skip(1)
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    });
+    let url = entry
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let env = entry
+        .get("environment")
+        .and_then(serde_json::Value::as_object)
+        .map_or_default(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect()
+        });
+    crate::views::ExternalMcp {
+        name,
+        transport,
+        command,
+        args,
+        url,
+        env,
+    }
+}
+
 fn external_mcp_from_toml(name: String, entry: &toml_edit::Item) -> crate::views::ExternalMcp {
     let transport = entry
         .get("type")
@@ -263,10 +333,15 @@ fn external_mcp_from_toml(name: String, entry: &toml_edit::Item) -> crate::views
     reason = "文件形态的落点表在 agents/*.rs 定义中恒有 mcp_file，纯描述函数不设错误臂"
 )]
 fn file_face(layout: crate::Layout, root: &Path) -> PathBuf {
-    layout
+    let resolved = layout
         .mcp_file
         .map(|rel| rel.resolve(root))
-        .expect("文件形态的落点表应有 mcp_file 路径")
+        .expect("文件形态的落点表应有 mcp_file 路径");
+    if layout.mcp.format == McpFormat::OpenCodeJson {
+        mcpjson::resolve_opencode_path(&resolved)
+    } else {
+        resolved
+    }
 }
 
 fn registry_registration(
@@ -294,6 +369,10 @@ fn entry_text_of(format: McpFormat, exe: &Path, eager_tool_names: &[&str]) -> St
         McpFormat::JsonEntryWithEagerTools => {
             mcpjson::entry_text(&mcpjson::eager_tools_entry(exe, eager_tool_names))
         }
+        McpFormat::JsonEntryWithDirectExposure => {
+            mcpjson::entry_text(&mcpjson::direct_exposure_entry(exe))
+        }
+        McpFormat::OpenCodeJson => mcpjson::entry_text(&mcpjson::opencode_entry(exe)),
         McpFormat::Toml => mcptoml::forge_table_text(exe),
     }
 }
@@ -477,5 +556,57 @@ mod tests {
 
     fn other_io() -> io::Error {
         io::Error::new(io::ErrorKind::PermissionDenied, "权限不足")
+    }
+
+    #[test]
+    fn opencode_entry_fields_and_external_mcp_parse_array_command_and_environment() {
+        let entry = serde_json::json!({
+            "type": "local",
+            "command": ["/usr/local/bin/forge", "mcp"],
+            "environment": { "FORGE_HOME": "/tmp/forge" }
+        });
+        assert_eq!(
+            opencode_entry_fields(&entry),
+            McpRegisteredEntry {
+                command: Some("/usr/local/bin/forge".to_owned()),
+                forge_home: Some("/tmp/forge".to_owned()),
+            }
+        );
+
+        let missing_cmd = serde_json::json!({ "type": "local" });
+        assert_eq!(
+            opencode_entry_fields(&missing_cmd),
+            McpRegisteredEntry {
+                command: None,
+                forge_home: None,
+            }
+        );
+
+        let ext = serde_json::json!({
+            "type": "local",
+            "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+            "environment": { "API_KEY": "secret" }
+        });
+        let parsed = external_mcp_from_opencode("fs".to_owned(), &ext);
+        assert_eq!(parsed.name, "fs");
+        assert_eq!(parsed.transport.as_deref(), Some("local"));
+        assert_eq!(parsed.command.as_deref(), Some("npx"));
+        assert_eq!(
+            parsed.args,
+            vec!["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+        );
+        assert_eq!(parsed.url, None);
+        assert_eq!(
+            parsed.env,
+            std::collections::BTreeMap::from([("API_KEY".to_owned(), "secret".to_owned())])
+        );
+    }
+
+    #[test]
+    fn opencode_entry_text_matches_opencode_entry() {
+        assert_eq!(
+            entry_text_of(McpFormat::OpenCodeJson, &exe(), &[]),
+            mcpjson::entry_text(&mcpjson::opencode_entry(&exe()))
+        );
     }
 }

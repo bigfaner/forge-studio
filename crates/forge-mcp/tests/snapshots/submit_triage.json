@@ -15,7 +15,7 @@
           "type": "array"
         },
         "action": {
-          "description": "One of add-fix / split-remainder / wait-external / escalate.",
+          "description": "One of add-fix / expand-scope / split-remainder / wait-external / escalate.",
           "type": "string"
         },
         "brief": {
@@ -33,6 +33,33 @@
         "external_container": {
           "description": "wait-external: external container slug that must exist.",
           "type": "string"
+        },
+        "scope_add": {
+          "description": "expand-scope: relative path delta (created / modified / removed) to merge into the source task scope.",
+          "properties": {
+            "created": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "modified": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "removed": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
         },
         "tiers": {
           "default": [],

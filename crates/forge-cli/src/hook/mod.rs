@@ -68,7 +68,7 @@ pub(crate) struct HookArgs {
 
     #[arg(
         long,
-        help = "目标 agent，只接受 claude、agy 或 codex（与 install --agent 统一）"
+        help = "目标 agent，只接受 claude、agy、codex、pi 或 opencode（与 install --agent 统一）"
     )]
     pub(crate) agent: AgentArg,
 }
@@ -196,6 +196,8 @@ fn executor_of(agent: AgentArg) -> forge_dispatch::session_identity::Agent {
         AgentArg::Claude => forge_dispatch::session_identity::Agent::ClaudeCode,
         AgentArg::Antigravity => forge_dispatch::session_identity::Agent::Agy,
         AgentArg::Codex => forge_dispatch::session_identity::Agent::Codex,
+        AgentArg::Pi => forge_dispatch::session_identity::Agent::Pi,
+        AgentArg::OpenCode => forge_dispatch::session_identity::Agent::OpenCode,
     }
 }
 

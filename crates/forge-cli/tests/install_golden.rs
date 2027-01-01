@@ -22,6 +22,7 @@ mod install {
         Claude,
         Antigravity,
         Codex,
+        Pi,
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +66,7 @@ mod install {
             AgentArg::Claude => forge_agents::Agent::ClaudeCode,
             AgentArg::Antigravity => forge_agents::Agent::Antigravity,
             AgentArg::Codex => forge_agents::Agent::Codex,
+            AgentArg::Pi => forge_agents::Agent::Pi,
         };
         let scope = match args.scope {
             Scope::User => forge_agents::Scope::User,
@@ -327,6 +329,8 @@ fn arg_of(agent: Agent) -> AgentArg {
         Agent::ClaudeCode => AgentArg::Claude,
         Agent::Antigravity => AgentArg::Antigravity,
         Agent::Codex => AgentArg::Codex,
+        Agent::Pi => AgentArg::Pi,
+        Agent::OpenCode => unreachable!("opencode CLI 参数暂未接入"),
     }
 }
 #[cfg(test)]
@@ -447,6 +451,17 @@ fn expected_hints(agent: Agent, scope: Scope) -> Vec<&'static str> {
             "提示：项目级 .agents/skills/ 与 Antigravity 项目级技能路径重合，请留意跨宿主覆盖冲突风险。",
         ],
         (Agent::ClaudeCode, _) => vec![],
+        (Agent::Pi, Scope::User) => {
+            vec!["提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。"]
+        }
+        (Agent::Pi, Scope::Project) => vec![
+            "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。",
+            "提示：Pi 对未受信任项目的 .pi/ 扩展与配置默认不自动生效，请在项目目录执行 pi --approve 或在 Pi 交互界面确认项目信任。",
+        ],
+        (Agent::OpenCode, _) => vec![
+            "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。",
+            "提示：若目标为手写 opencode.jsonc，写回时将以标准格式化 JSON 覆盖且不保留手写注释。",
+        ],
     }
 }
 

@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use fixtures::FIX_PROJECT_KEY;
 use forge_project::filter::BugCard;
-use forge_task::list::TaskCard;
+use forge_task::list::Task;
 use forge_ui::common::wire::{NODE_BATCH, WireModel};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, v_flex};
@@ -39,7 +39,7 @@ fn dag_scale_scenario() -> crate::harness::Scenario {
                     let outcome: Result<(), String> = async {
                         let env = fixtures::FixtureEnv::create();
                         fixtures::scale::fx_scale_real(&env);
-                        let cards: Vec<TaskCard> = (0..4)
+                        let cards: Vec<Task> = (0..4)
                             .map(|seq| fixtures::tasks_of(&env, &format!("scale-tasks-{seq}")))
                             .collect::<Vec<_>>()
                             .into_iter()

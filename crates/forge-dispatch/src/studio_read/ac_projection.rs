@@ -459,6 +459,46 @@ pub(crate) fn ac_evidence_projection(
     (aggregate, refs)
 }
 
+pub(crate) fn standalone_evidence_projection(
+    tasks: &[ContainerTask],
+    matched_task_ids: &std::collections::HashSet<String>,
+) -> Vec<AcTaskRef> {
+    tasks
+        .iter()
+        .filter(|task| !matched_task_ids.contains(&task.id))
+        .filter_map(|task| {
+            let settlement = task.settlement.as_ref()?;
+            let artifacts = artifacts_of(settlement.evidence_json.as_deref());
+            let debt = debt_of(settlement.evidence_json.as_deref());
+            let has_non_source = artifacts.iter().any(|path| has_evidence_extension(path));
+            if !has_non_source && debt.is_none() {
+                return None;
+            }
+            Some(AcTaskRef {
+                task_id: task.id.clone(),
+                commit: settlement.commit_hash.clone(),
+                gate: gate_summary(settlement.evidence_json.as_deref()),
+                artifacts,
+                debt,
+                evidence: settlement.ac_evidences.iter().flatten().next().cloned(),
+                settlement_seq: settlement.seq,
+            })
+        })
+        .collect()
+}
+
+fn has_evidence_extension(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "mp4" | "webm" | "mov" | "log" | "md"
+            )
+        })
+}
+
 /// AC 证据行：命中任务一条 ref（commit / gate / artifacts / debt 只来自最新
 /// settlement——未结算命中 ref 证据字段为空，但 ref 在场，AC 连线画到所有命中任务）。
 #[cfg(test)]

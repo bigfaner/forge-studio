@@ -124,6 +124,7 @@ fn triage_required_matches_the_api_usage_sample() {
             attempts_used: 1,
             attempts_limit: 3,
             fix_chain_remaining: 5,
+            direct_triage: false,
         }),
         &*fixed_expert_probe(&[]),
         &probe_ctx(),
@@ -137,6 +138,36 @@ fn triage_required_matches_the_api_usage_sample() {
 
 下一步：Agent(type=\"triage-analyst\", prompt=\"forge-dispatch: kind=triage; slug=spec-slug; local_id=1.3\")；收到报告与决策后调用 submit_triage(slug=\"spec-slug\", local_id=\"1.3\", decision=..., report=...)；不要自行建卡";
     assert_eq!(text, expected);
+}
+
+#[test]
+fn triage_required_direct_triage_omits_triage_analyst_dispatch() {
+    let text = render_claim_receipt(
+        &ClaimReceipt::TriageRequired(TriageRequiredReceipt {
+            task_id: "4b7d1111-2222-4333-8444-555566667777".to_owned(),
+            slug: "spec-slug".to_owned(),
+            local_id: "1.3".to_owned(),
+            blocked_reason: "scope-mismatch: 缺少调用点文件".to_owned(),
+            attempts_used: 0,
+            attempts_limit: 3,
+            fix_chain_remaining: 5,
+            direct_triage: true,
+        }),
+        &*fixed_expert_probe(&[]),
+        &probe_ctx(),
+    );
+    assert!(
+        !text.contains("triage-analyst"),
+        "direct_triage must not dispatch triage-analyst: {text}"
+    );
+    assert!(
+        !text.contains("Agent("),
+        "direct_triage must not emit Agent(...) call: {text}"
+    );
+    assert!(
+        text.contains("submit_triage(slug=\"spec-slug\", local_id=\"1.3\""),
+        "direct_triage must instruct main agent to call submit_triage: {text}"
+    );
 }
 
 #[test]
@@ -201,6 +232,7 @@ fn concurrency_limit_reached_matches_the_api_usage_sample() {
 fn schedule_blocked_matches_the_api_usage_sample() {
     let text = render_claim_receipt(
         &ClaimReceipt::ScheduleBlocked(ScheduleBlockedReceipt {
+            chain_id: "ch-1".to_owned(),
             slug: "spec-slug".to_owned(),
             reason_code: "prev_not_completed".to_owned(),
             reason: "上一节点 task-kernel 尚未登记 retro-done 收口".to_owned(),
@@ -293,6 +325,7 @@ fn every_receipt_form_is_pure_three_part_text_without_json_or_brief_body() {
             attempts_used: 0,
             attempts_limit: 3,
             fix_chain_remaining: 5,
+            direct_triage: false,
         }),
         ClaimReceipt::ConcurrencyLimitReached { busy: vec![busy()] },
         ClaimReceipt::NoClaimableTasks {

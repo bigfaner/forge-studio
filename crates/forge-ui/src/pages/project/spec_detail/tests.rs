@@ -19,8 +19,8 @@ fn reference(task_id: &str, artifacts: &[&str]) -> AcTaskRef {
     }
 }
 
-fn task(id: &str, local_id: &str) -> TaskCard {
-    TaskCard {
+fn task(id: &str, local_id: &str) -> Task {
+    Task {
         id: id.to_owned(),
         slug: "sd".to_owned(),
         local_id: local_id.to_owned(),
@@ -63,6 +63,7 @@ fn card() -> SpecDetailCard {
                 ],
             }],
         }],
+        standalone_evidence: Vec::new(),
         tasks: vec![task("t1", "sd-a"), task("t2", "sd-b")],
         bugs: Vec::new(),
         history: Vec::new(),

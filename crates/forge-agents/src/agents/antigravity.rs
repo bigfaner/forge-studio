@@ -57,6 +57,7 @@ pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
                 ("model", "inherit"),
                 ("commandExecutionPolicy", "sandbox"),
             ],
+            readonly_deny_actions: &[],
         }),
         expert_file: ExpertFileLayout {
             extension: "md",

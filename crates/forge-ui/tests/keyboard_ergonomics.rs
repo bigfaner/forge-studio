@@ -116,6 +116,7 @@ fn press_secondary(action: Action, window: WindowHandle<Root>, cx: &mut TestAppC
         Action::ToggleRightPanel => "secondary-shift-b",
         Action::Save => "secondary-s",
         Action::Find => "secondary-f",
+        Action::Refresh => "secondary-r",
         Action::Back if cfg!(target_os = "macos") => "secondary-[",
         Action::Forward if cfg!(target_os = "macos") => "secondary-]",
         Action::Back => "alt-left",

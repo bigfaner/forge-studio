@@ -74,6 +74,7 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
         .resolve(cwd.as_deref().or(args.project_path.as_deref()))?;
     let project_root = address.project_root;
     let project_key = address.project_key;
+    let worktree = address.workspace_root.to_string_lossy().into_owned();
     let slug = args.slug.clone();
     let claim_session_id = session_id.clone();
     let clock = Arc::clone(&ctx.clock);
@@ -86,6 +87,7 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
                 project_key: &project_key,
                 slug: &slug,
                 session_id: &claim_session_id,
+                worktree: Some(&worktree),
             },
         )
         .map_err(|error| ForgeMcpError::from_dispatch(&error))
@@ -245,6 +247,22 @@ fn render_claimed(
 
 fn render_triage_required(triage: &forge_dispatch::claim::TriageRequiredReceipt) -> String {
     let key = format!("{}/{}", triage.slug, triage.local_id);
+    let next = if triage.direct_triage {
+        format!(
+            "由主 Agent 直接复核受阻原因与任务 scope/环境条件后调用 submit_triage(slug=\"{}\", local_id=\"{}\", decision=..., report=...)（scope-mismatch 优先 expand-scope，env-blocked 直接 escalate）；不要派发子代理，也不要自行建卡",
+            triage.slug, triage.local_id
+        )
+    } else {
+        format!(
+            "{}；收到报告与决策后调用 submit_triage(slug=\"{}\", local_id=\"{}\", decision=..., report=...)；不要自行建卡",
+            agent_call(
+                TRIAGE_ANALYST,
+                &placeholder_text(brief::DispatchKind::Triage, &triage.slug, &triage.local_id)
+            ),
+            triage.slug,
+            triage.local_id
+        )
+    };
     [
         format!("⚠ 需要阻塞处置：{key}"),
         format!("- 任务 ID：{}", triage.task_id),
@@ -254,15 +272,7 @@ fn render_triage_required(triage: &forge_dispatch::claim::TriageRequiredReceipt)
             "- 处置余量：已提交 {} / {} 次；剩余修复链深度 {}",
             triage.attempts_used, triage.attempts_limit, triage.fix_chain_remaining
         ),
-        next_step(&format!(
-            "{}；收到报告与决策后调用 submit_triage(slug=\"{}\", local_id=\"{}\", decision=..., report=...)；不要自行建卡",
-            agent_call(
-                TRIAGE_ANALYST,
-                &placeholder_text(brief::DispatchKind::Triage, &triage.slug, &triage.local_id)
-            ),
-            triage.slug,
-            triage.local_id
-        )),
+        next_step(&next),
     ]
     .join("\n")
 }
@@ -400,7 +410,70 @@ fn placeholder_text(kind: brief::DispatchKind, slug: &str, local_id: &str) -> St
 
 #[cfg(test)]
 mod tests {
-    use super::session_context_missing;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use chrono::{DateTime, Utc};
+    use forge_dispatch::attempts::AttemptClaimedPayload;
+    use forge_dispatch::events::{EventLog, EventType, Stream};
+    use forge_infra::ports::{Canonicalize, Clock, CommandRunner, EnvProbe, RunError, RunOutput};
+    use forge_task::add::{AddTaskInput, add_task};
+
+    use super::{
+        ClaimTaskArgs, ExpertProbe, ProbeContext, handle_claim_task, session_context_missing,
+    };
+    use crate::db::BlockingDb;
+    use crate::server::{ServerCtx, ServerDeps};
+
+    struct FixedClock(DateTime<Utc>);
+    impl Clock for FixedClock {
+        fn now(&self) -> DateTime<Utc> {
+            self.0
+        }
+    }
+
+    struct TestEnv(PathBuf);
+    impl EnvProbe for TestEnv {
+        fn env_var(&self, _name: &str) -> Option<String> {
+            None
+        }
+        fn path_exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+        fn cwd(&self) -> PathBuf {
+            self.0.clone()
+        }
+    }
+
+    struct PassCanonicalize;
+    impl Canonicalize for PassCanonicalize {
+        fn canonical(&self, path: &Path) -> std::io::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
+    }
+
+    struct NoopRunner;
+    impl CommandRunner for NoopRunner {
+        fn run(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _cwd: Option<&Path>,
+        ) -> Result<RunOutput, RunError> {
+            Ok(RunOutput {
+                code: 1,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    struct AlwaysExpert;
+    impl ExpertProbe for AlwaysExpert {
+        fn is_installed(&self, _expert: &str, _ctx: &ProbeContext<'_>) -> bool {
+            true
+        }
+    }
 
     #[test]
     fn session_context_missing_hint_mentions_codex() {
@@ -408,5 +481,82 @@ mod tests {
         assert_eq!(error.code, "ERR_SESSION_CONTEXT_MISSING");
         let hint = error.data["hint"].as_str().expect("hint string");
         assert!(hint.contains("codex"), "hint should mention codex: {hint}");
+    }
+
+    #[tokio::test]
+    async fn handle_claim_task_persists_workspace_root_as_worktree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let worktree_dir = dir.path().join("wt-alpha");
+        std::fs::create_dir_all(&worktree_dir).expect("create worktree dir");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(
+            DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+                .expect("timestamp")
+                .with_timezone(&Utc),
+        ));
+        let shared = forge_compose::open_forge_db(dir.path(), clock.as_ref()).expect("open db");
+        let service = forge_spec::service::SpecService::from_shared(shared);
+        let deps = ServerDeps {
+            expert_probe: Arc::new(AlwaysExpert),
+            probe: Arc::new(TestEnv(worktree_dir.clone())),
+            canonicalize: Arc::new(PassCanonicalize),
+            runner: Arc::new(NoopRunner),
+            clock: Arc::clone(&clock),
+        };
+        let ctx = ServerCtx::new(deps, BlockingDb::new(service));
+        let cwd_str = worktree_dir.to_str().expect("utf8 worktree").to_owned();
+        let address = ctx.resolver.resolve(Some(&cwd_str)).expect("resolve");
+        {
+            let conn = ctx.task_conn.lock().expect("lock");
+            add_task(
+                &conn,
+                clock.as_ref(),
+                &AddTaskInput {
+                    project_key: &address.project_key,
+                    slug: "wt-claim-slug",
+                    title: "Worktree 透传测试任务",
+                    brief: Some("简报"),
+                    acceptance_criteria_json: Some(r#"["AC1"]"#),
+                    priority: None,
+                    tiers_json: None,
+                    scope_json: None,
+                    context_json: None,
+                    depends_on: &[],
+                    source_task: None,
+                    block_source: false,
+                },
+            )
+            .expect("add task");
+        }
+
+        let receipt = handle_claim_task(
+            &ctx,
+            ClaimTaskArgs {
+                slug: "wt-claim-slug".to_owned(),
+                session_id: Some("claude-code:wt-session".to_owned()),
+                cwd: Some(cwd_str),
+                project_path: None,
+            },
+        )
+        .await
+        .expect("claim_task");
+        assert!(
+            receipt.contains("wt-claim-slug/1.1"),
+            "unexpected receipt: {receipt}"
+        );
+
+        let conn = ctx.task_conn.lock().expect("lock");
+        let events = EventLog::new(&conn, clock.as_ref())
+            .list_by_scope(&address.project_key, Stream::Attempt, Some("wt-claim-slug"))
+            .expect("list attempt events");
+        let claimed = events
+            .iter()
+            .find(|e| e.event_type == EventType::AttemptClaimed)
+            .expect("attempt.claimed event");
+        let payload: AttemptClaimedPayload =
+            serde_json::from_str(&claimed.payload_json).expect("decode payload");
+        assert_eq!(
+            payload.worktree.as_deref(),
+            Some(address.workspace_root.to_string_lossy().as_ref())
+        );
     }
 }

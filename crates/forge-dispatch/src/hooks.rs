@@ -616,7 +616,7 @@ fn reconcile_failure(error: impl std::fmt::Display) -> String {
     format!("派发对账失败：{error}")
 }
 
-struct TaskCard {
+struct Task {
     title: String,
     expert: Option<String>,
     brief: Option<String>,
@@ -640,11 +640,7 @@ struct ScopeJson {
     removed: Vec<String>,
 }
 
-fn load_card(
-    conn: &Connection,
-    project_key: &str,
-    task_id: &str,
-) -> Result<TaskCard, DispatchError> {
+fn load_card(conn: &Connection, project_key: &str, task_id: &str) -> Result<Task, DispatchError> {
     let row = conn
         .query_row(
             "SELECT title, expert, brief, ac_json, priority, scope_json, context_json, tiers, \
@@ -712,7 +708,7 @@ fn load_card(
             modified: scope.modified,
             removed: scope.removed,
         });
-    Ok(TaskCard {
+    Ok(Task {
         title: row.0,
         expert: row.1.filter(|expert| !expert.is_empty()),
         brief: row.2,

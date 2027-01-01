@@ -964,7 +964,7 @@ pub(crate) fn stats_of(env: &FixtureEnv, slug: &str) -> forge_task::list::TaskSt
 }
 
 /// 夹具读面帮手：容器任务卡。
-pub(crate) fn tasks_of(env: &FixtureEnv, slug: &str) -> Vec<forge_task::list::TaskCard> {
+pub(crate) fn tasks_of(env: &FixtureEnv, slug: &str) -> Vec<forge_task::list::Task> {
     let shared = env.specs().shared_conn();
     let conn = shared.lock().expect("夹具连接锁中毒");
     list_tasks(

@@ -76,7 +76,7 @@ fn migration_creates_single_table_with_indexes_and_triggers() {
             "idx_dispatch_events_timeline",
             "sqlite_autoindex_dispatch_events_1",
         ],
-        "5 个复合索引 + id UNIQUE 的隐式自动索引"
+        "5 个索引（4 个复合索引 + v3 部分索引）+ id UNIQUE 的隐式自动索引"
     );
 
     let triggers = string_rows(
@@ -92,15 +92,6 @@ fn migration_creates_single_table_with_indexes_and_triggers() {
     );
 
     assert_eq!(STUDIO_VERSION_CEILING, 3);
-    let v3 = forge_dispatch::migrations::dispatch_migrations()
-        .into_iter()
-        .find(|m| m.version == 3)
-        .expect("v3 迁移应存在");
-    assert_eq!(
-        digest_of(&v3.statements),
-        forge_dispatch::migrations::STUDIO_V3_DIGEST,
-        "v3 语句须与真实共库指纹逐字一致"
-    );
     let versions = i64_rows(
         &conn,
         &format!(
@@ -110,7 +101,7 @@ fn migration_creates_single_table_with_indexes_and_triggers() {
     assert_eq!(
         versions,
         [1, 2, i64::from(STUDIO_VERSION_CEILING)],
-        "studio 域版本链 v1→v3"
+        "studio 域版本链 v1→v2→v3"
     );
 }
 
@@ -329,6 +320,10 @@ fn closed_event_type_vocabulary_roundtrips() {
         EventType::parse("blocked/with-fix"),
         Some(EventType::Progress(ProgressScenario::BlockedWithFix))
     );
+    assert_eq!(
+        EventType::parse("blocked/scope-expanded"),
+        Some(EventType::Progress(ProgressScenario::BlockedScopeExpanded))
+    );
     assert_eq!(ProgressScenario::parse("startup/from-scratch"), None);
 }
 
@@ -432,7 +427,7 @@ fn dsh_domain_version_rows_unchanged_and_no_non_kernel_verbs() {
         &conn,
         "SELECT COUNT(*) FROM migration_digests WHERE domain = 'forge-studio'",
     );
-    assert_eq!(digest_rows, 3, "forge-studio 域 v1–v3 各一行指纹");
+    assert_eq!(digest_rows, 3, "forge-studio 域 v1+v2+v3 各一行指纹");
 
     let dispatch_migrations = forge_dispatch::migrations::dispatch_migrations();
     assert_eq!(

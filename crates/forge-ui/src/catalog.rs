@@ -582,7 +582,13 @@ pub fn agent_display_names() -> Vec<&'static str> {
         .collect()
 }
 
-const AGENT_PICKER_ORDER: [Agent; 3] = [Agent::Antigravity, Agent::Codex, Agent::ClaudeCode];
+const AGENT_PICKER_ORDER: [Agent; 5] = [
+    Agent::Antigravity,
+    Agent::Codex,
+    Agent::ClaudeCode,
+    Agent::Pi,
+    Agent::OpenCode,
+];
 
 #[must_use]
 pub fn agent_picker_options() -> Vec<widgets::AgentPickerOption> {
@@ -830,14 +836,7 @@ fn is_file(path: &Path) -> bool {
 }
 
 fn frontmatter(source: &str) -> Option<&str> {
-    let body = source.strip_prefix("---\n")?;
-    let delimiter = body.find("\n---")?;
-    let after_delimiter = &body[delimiter + 4..];
-    if after_delimiter.starts_with('\n') || after_delimiter.is_empty() {
-        Some(&body[..delimiter])
-    } else {
-        None
-    }
+    forge_infra::frontmatter::split(source).map(|(fm, _)| fm)
 }
 
 fn skill_names() -> Vec<&'static str> {
@@ -1126,14 +1125,16 @@ pub fn draft_template(name: &str) -> String {
 /// 重写 frontmatter 的 name 行；无合法 frontmatter 时原文返回。
 #[must_use]
 pub fn with_frontmatter_name(source: &str, name: &str) -> String {
-    let Some(rest) = source.strip_prefix("---\n") else {
+    let Some(parts) = forge_infra::frontmatter::split_parts(source) else {
         return source.to_string();
     };
-    let Some(closing) = rest.find("\n---") else {
-        return source.to_string();
+    let line_ending = if parts.opening.ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
     };
-    let front = &rest[..closing];
-    let rewritten: String = front
+    let rewritten: String = parts
+        .frontmatter
         .lines()
         .map(|line| {
             if line.trim_start().starts_with("name:") {
@@ -1143,8 +1144,8 @@ pub fn with_frontmatter_name(source: &str, name: &str) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
-    format!("---\n{rewritten}{}", &rest[closing..])
+        .join(line_ending);
+    format!("{}{rewritten}{}", parts.opening, parts.closing_and_body)
 }
 
 /// 能力标识 slug 规则：小写字母、数字与连字符，非空。
@@ -3370,20 +3371,34 @@ mod tests {
             on_disk: None,
         };
         assert_eq!(status_of(&absent), EntryStatus::Missing);
-        let unrecorded = StatusFacts {
+        let unrecorded_broken = StatusFacts {
             installed: true,
             enabled: false,
+            recorded: None,
+            rendered: None,
+            on_disk: Some("ccc".into()),
+        };
+        assert_eq!(status_of(&unrecorded_broken), EntryStatus::Unknown);
+        let unrecorded_preexisting = StatusFacts {
+            installed: true,
+            enabled: true,
             recorded: None,
             rendered: Some("bbb".into()),
             on_disk: Some("ccc".into()),
         };
-        assert_eq!(status_of(&unrecorded), EntryStatus::Unknown);
+        assert_eq!(status_of(&unrecorded_preexisting), EntryStatus::Foreign);
     }
 
     #[test]
     fn description_is_taken_from_frontmatter() {
         let source = "---\nname: demo\ndescription:  追问到底，产出共识清单  \n---\n\n# 正文";
         assert_eq!(description(source), "追问到底，产出共识清单");
+    }
+
+    #[test]
+    fn description_is_taken_from_crlf_frontmatter() {
+        let source = "---\r\nname: demo\r\ndescription:  研发期架构优化探索  \r\n---\r\n\r\n# 正文";
+        assert_eq!(description(source), "研发期架构优化探索");
     }
 
     #[test]
@@ -3435,12 +3450,21 @@ mod tests {
     }
 
     #[test]
-    fn agent_picker_options_places_claude_code_last() {
-        let names: Vec<String> = agent_picker_options()
+    fn agent_picker_options_places_opencode_last_with_root_hint() {
+        let options: Vec<(String, String)> = agent_picker_options()
             .into_iter()
-            .map(|opt| opt.display_name)
+            .map(|opt| (opt.display_name, opt.root_hint))
             .collect();
-        assert_eq!(names, vec!["Antigravity", "Codex", "Claude Code"]);
+        assert_eq!(
+            options,
+            vec![
+                ("Antigravity".to_string(), "~/.gemini/config".to_string()),
+                ("Codex".to_string(), "~/.codex".to_string()),
+                ("Claude Code".to_string(), "~/.claude".to_string()),
+                ("Pi".to_string(), "~/.pi/agent".to_string()),
+                ("OpenCode".to_string(), "~/.config/opencode".to_string()),
+            ]
+        );
     }
 
     #[test]

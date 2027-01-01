@@ -10,6 +10,7 @@ use std::sync::Arc;
 use forge_dispatch::triage::{
     RawTriageDecision, SubmitTriageInput, TriageApplied, submit_decision,
 };
+use forge_task::update::ScopeDelta;
 
 use crate::errors::ForgeMcpError;
 use crate::server::{ForgeServer, ServerCtx};
@@ -26,7 +27,7 @@ pub(crate) fn triage_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeM
 fn route_submit_triage() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<SubmitTriageArgs>(
         "submit_triage",
-        "Submit a triage decision (add-fix|split-remainder|wait-external|escalate) with full report for a blocked task (3-attempt limit). Hook injects session_id/cwd.",
+        "Submit a triage decision (add-fix|expand-scope|split-remainder|wait-external|escalate) with full report for a blocked task (3-attempt limit). Hook injects session_id/cwd.",
         ctx_route!(handle_submit_triage),
     )
 }
@@ -54,8 +55,20 @@ pub struct SubmitTriageArgs {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct ScopeDeltaArg {
+    #[serde(default)]
+    pub created: Vec<String>,
+    #[serde(default)]
+    pub modified: Vec<String>,
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct TriageDecisionArgs {
-    #[schemars(description = "One of add-fix / split-remainder / wait-external / escalate.")]
+    #[schemars(
+        description = "One of add-fix / expand-scope / split-remainder / wait-external / escalate."
+    )]
     #[serde(default)]
     pub action: Option<String>,
     #[schemars(description = "add-fix / split-remainder: title of the fix / remainder card.")]
@@ -75,6 +88,11 @@ pub struct TriageDecisionArgs {
     )]
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
+    #[schemars(
+        description = "expand-scope: relative path delta (created / modified / removed) to merge into the source task scope."
+    )]
+    #[serde(default)]
+    pub scope_add: Option<ScopeDeltaArg>,
     #[schemars(description = "wait-external: external container slug that must exist.")]
     #[serde(default)]
     pub external_container: Option<String>,
@@ -92,6 +110,11 @@ impl TriageDecisionArgs {
             expert: self.expert,
             tiers: self.tiers,
             acceptance_criteria: self.acceptance_criteria,
+            scope_add: self.scope_add.map(|delta| ScopeDelta {
+                created: delta.created,
+                modified: delta.modified,
+                removed: delta.removed,
+            }),
             external_container: self.external_container,
             escalation_note: self.escalation_note,
         }
@@ -167,6 +190,20 @@ pub fn render_submit_receipt(slug: &str, local_id: &str, applied: &TriageApplied
             ]
             .join("\n")
         }
+        TriageApplied::ExpandScope {
+            added_count,
+            merged_scope_json: _,
+        } => [
+            format!("✓ 处置已执行：{key}（expand-scope）"),
+            format!("- 任务键：{key}"),
+            "- 动作：expand-scope".to_owned(),
+            format!("- 新增范围路径：{added_count} 条"),
+            "- 源任务状态：已恢复为 pending，未派生修复卡".to_owned(),
+            next_step(&format!(
+                "调用 claim_task(slug=\"{slug}\") 或直接结束本轮，并按回执派发 worker"
+            )),
+        ]
+        .join("\n"),
         TriageApplied::SplitRemainder { card_local_id } => [
             format!("✓ 处置已执行：{key}（split-remainder）"),
             format!("- 任务键：{key}"),

@@ -8,6 +8,7 @@ pub mod bugs;
 pub mod milestone;
 pub mod overview;
 pub mod roadmap;
+pub mod schedule;
 pub mod shell;
 pub mod spec_cards;
 pub mod spec_detail;
@@ -16,18 +17,20 @@ pub mod tree;
 pub mod types;
 pub mod workers;
 
+pub use crate::schedule::ScheduleCloseKind;
 pub use forge_project::{BugListPage, BugStats, GetBugResponse};
 pub use types::{
     AcEvidence, AcNode, AcTaskRef, AttemptPage, AttemptPageInput, AttemptRow, BugCard, BugIdInput,
-    BugSort, BugStatsInput, CheckpointMetrics, CheckpointSnapshot, DocRef, GoalNode, HistoryRow,
-    Inspector, ListBugsInput, MilestoneHead, MilestoneModuleAc, MilestoneNode, MilestoneView,
-    MilestoneViewInput, MilestoneXray, ModuleAc, OverviewInput, OverviewSummary, ProjectInput,
-    ProjectPaths, ProjectStatus, ProjectTree, ProjectTreeInput, ReadError, RoadmapHead,
-    RoadmapNode, RoadmapXray, RoadmapXrayInput, SettlementCard, ShellStatus, ShellStatusInput,
-    SpecCard, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailHead, SpecDetailInput,
-    SpecKpi, SpecNode, SpecProgress, SpecXray, StudioReadInput, TaskCard, TaskDetailCard,
-    TaskDetailCardInput, TaskXray, TraceEvent, WorkerCard, WorkerDetail, WorkerDetailInput,
-    XrayCounts, parse_input,
+    BugSort, BugStatsInput, CheckpointMetrics, CheckpointSnapshot, ClosedScheduleSummary, DocRef,
+    GoalNode, HistoryRow, Inspector, ListBugsInput, MilestoneHead, MilestoneModuleAc,
+    MilestoneNode, MilestoneView, MilestoneViewInput, MilestoneXray, ModuleAc, OpenScheduleView,
+    OverviewInput, OverviewSummary, PageCursor, PageCursorScope, ProjectInput, ProjectPaths,
+    ProjectScheduleView, ProjectStatus, ProjectTree, ProjectTreeInput, ReadError, RoadmapHead,
+    RoadmapNode, RoadmapXray, RoadmapXrayInput, SchedulableSpecRow, ScheduleNodeView,
+    SettlementCard, ShellStatus, ShellStatusInput, SpecCard, SpecCardPage, SpecCardsInput,
+    SpecDetailCard, SpecDetailHead, SpecDetailInput, SpecKpi, SpecNode, SpecProgress, SpecXray,
+    StudioReadInput, Task, TaskDetailCard, TaskDetailCardInput, TaskXray, TraceEvent, WorkerCard,
+    WorkerDetail, WorkerDetailInput, XrayCounts, parse_input,
 };
 
 use std::collections::HashMap;
@@ -62,11 +65,27 @@ pub trait StudioReader {
     fn project_paths(&self, _input: &ProjectInput) -> Result<Option<ProjectPaths>, ReadError> {
         Ok(None)
     }
+    fn project_schedule(&self, _input: &ProjectInput) -> Result<ProjectScheduleView, ReadError> {
+        Ok(ProjectScheduleView::default())
+    }
+    fn schedulable_specs(
+        &self,
+        _input: &ProjectInput,
+    ) -> Result<Vec<SchedulableSpecRow>, ReadError> {
+        Ok(Vec::new())
+    }
+    fn data_version(&self) -> Result<i64, ReadError> {
+        Ok(0)
+    }
+    fn page_cursor(&self, _scope: &PageCursorScope) -> Result<PageCursor, ReadError> {
+        Ok(PageCursor::default())
+    }
 }
 
 pub struct SqliteStudioReader {
     db_path: PathBuf,
     pool: Mutex<Vec<forge_db::SharedConn>>,
+    watch_conn: Mutex<Option<forge_db::SharedConn>>,
     max_connections: usize,
 }
 
@@ -84,8 +103,38 @@ impl SqliteStudioReader {
         Self {
             db_path: db_path.into(),
             pool: Mutex::new(Vec::new()),
+            watch_conn: Mutex::new(None),
             max_connections: 4,
         }
+    }
+
+    fn open_readonly_conn(&self) -> Result<forge_db::SharedConn, ReadError> {
+        let raw =
+            forge_db::open_readonly(&self.db_path).map_err(|error| ReadError::InvalidField {
+                on: "db_path",
+                detail: error.to_string(),
+            })?;
+        let conn: forge_db::SharedConn = Arc::new(Mutex::new(raw));
+        lock_conn(&conn)?.busy_timeout(Duration::from_millis(forge_db::BUSY_TIMEOUT_MS))?;
+        Ok(conn)
+    }
+
+    fn with_watch_conn<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
+        let conn = {
+            let mut slot = self.watch_conn.lock().map_err(|_| poisoned_conn())?;
+            if let Some(existing) = slot.as_ref() {
+                Arc::clone(existing)
+            } else {
+                let opened = self.open_readonly_conn()?;
+                *slot = Some(Arc::clone(&opened));
+                opened
+            }
+        };
+        let guard = lock_conn(&conn)?;
+        read(&guard)
     }
 
     fn with_conn<T>(
@@ -104,14 +153,7 @@ impl SqliteStudioReader {
         if let Some(conn) = self.pop_pooled()? {
             return Ok(conn);
         }
-        let raw =
-            forge_db::open_readonly(&self.db_path).map_err(|error| ReadError::InvalidField {
-                on: "db_path",
-                detail: error.to_string(),
-            })?;
-        let conn: forge_db::SharedConn = Arc::new(Mutex::new(raw));
-        lock_conn(&conn)?.busy_timeout(Duration::from_millis(forge_db::BUSY_TIMEOUT_MS))?;
-        Ok(conn)
+        self.open_readonly_conn()
     }
 
     fn pop_pooled(&self) -> Result<Option<forge_db::SharedConn>, ReadError> {
@@ -200,6 +242,91 @@ impl StudioReader for SqliteStudioReader {
     fn project_paths(&self, input: &ProjectInput) -> Result<Option<ProjectPaths>, ReadError> {
         self.with_conn(|conn| Ok(forge_project::project_paths(conn, &input.project_key)?))
     }
+
+    fn project_schedule(&self, input: &ProjectInput) -> Result<ProjectScheduleView, ReadError> {
+        self.with_conn(|conn| schedule::project_schedule(conn, &input.project_key))
+    }
+
+    fn schedulable_specs(
+        &self,
+        input: &ProjectInput,
+    ) -> Result<Vec<SchedulableSpecRow>, ReadError> {
+        self.with_conn(|conn| schedule::schedulable_specs(conn, &input.project_key))
+    }
+
+    fn data_version(&self) -> Result<i64, ReadError> {
+        self.with_watch_conn(|conn| {
+            let version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+            Ok(version)
+        })
+    }
+
+    fn page_cursor(&self, scope: &PageCursorScope) -> Result<PageCursor, ReadError> {
+        self.with_conn(|conn| query_page_cursor(conn, scope))
+    }
+}
+
+fn query_page_cursor(conn: &Connection, scope: &PageCursorScope) -> Result<PageCursor, ReadError> {
+    let (primary, secondary): (String, i64) = match scope {
+        PageCursorScope::Overview { project_key } => conn.query_row(
+            "SELECT
+                COALESCE((SELECT MAX(updated_at) FROM spec_specs WHERE project_key = ?1), '')
+                || '|' ||
+                COALESCE((SELECT MAX(updated_at) FROM task_tasks WHERE project_key = ?1), '')
+                || '|' ||
+                COALESCE((SELECT MAX(updated_at) FROM project_bugs WHERE project_key = ?1), ''),
+                COALESCE((SELECT MAX(seq) FROM dispatch_events WHERE project_key = ?1), 0)",
+            params![project_key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?,
+        PageCursorScope::SpecDetail { project_key, slug } => conn.query_row(
+            "SELECT
+                COALESCE((SELECT updated_at || ':' || spec_status FROM spec_specs WHERE project_key = ?1 AND slug = ?2), '')
+                || '|' ||
+                COALESCE((SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), '') FROM task_tasks WHERE project_key = ?1 AND slug = ?2), '')
+                || '|' ||
+                COALESCE((SELECT COUNT(*) FROM spec_acs a JOIN spec_goals g ON a.goal_id = g.id JOIN spec_specs s ON g.spec_id = s.id WHERE s.project_key = ?1 AND s.slug = ?2), 0),
+                COALESCE((SELECT MAX(seq) FROM dispatch_events WHERE project_key = ?1 AND slug = ?2), 0)",
+            params![project_key, slug],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?,
+        PageCursorScope::Ledger { project_key } => conn.query_row(
+            "SELECT COALESCE(MAX(updated_at), ''), COUNT(*) FROM project_bugs WHERE project_key = ?1",
+            params![project_key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?,
+        PageCursorScope::Milestone {
+            project_key,
+            roadmap_slug: _,
+            milestone_id,
+        } => conn.query_row(
+            "SELECT
+                COALESCE((SELECT updated_at || ':' || milestone_status FROM spec_milestones WHERE id = ?2), '')
+                || '|' ||
+                COALESCE((SELECT MAX(updated_at) FROM spec_specs WHERE project_key = ?1 AND milestone_id = ?2), ''),
+                COALESCE((SELECT COUNT(*) FROM spec_specs WHERE project_key = ?1 AND milestone_id = ?2), 0)",
+            params![project_key, milestone_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?,
+        PageCursorScope::RoadmapXray {
+            project_key,
+            roadmap_slug,
+        } => conn.query_row(
+            "SELECT
+                COALESCE((SELECT updated_at || ':' || roadmap_status FROM spec_roadmaps WHERE project_key = ?1 AND slug = ?2), '')
+                || '|' ||
+                COALESCE((SELECT MAX(updated_at) FROM spec_specs WHERE project_key = ?1), '')
+                || '|' ||
+                COALESCE((SELECT MAX(updated_at) FROM task_tasks WHERE project_key = ?1), ''),
+                COALESCE((SELECT COUNT(*) FROM spec_milestones m JOIN spec_roadmaps r ON m.roadmap_id = r.id WHERE r.project_key = ?1 AND r.slug = ?2), 0)",
+            params![project_key, roadmap_slug],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?,
+    };
+    Ok(PageCursor {
+        primary,
+        secondary: u64::try_from(secondary).unwrap_or(0),
+    })
 }
 
 pub(crate) fn lock_conn(
@@ -543,5 +670,73 @@ mod tests {
         assert!(task_rank("in_progress") < task_rank("pending"));
         assert!(task_rank("blocked") < task_rank("completed"));
         assert!(objective_rank("in_progress") < objective_rank("completed"));
+    }
+
+    #[test]
+    fn data_version_and_page_cursor_filter_unrelated_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_file = dir.path().join("forge.db");
+        let spec_migrations = forge_spec::migrations::spec_migrations();
+        let task_migrations = forge_task::migrations::task_migrations();
+        let dispatch_migrations = crate::migrations::dispatch_migrations();
+        let project_migrations = forge_project::migrations::project_migrations();
+        let domains = [
+            (
+                forge_spec::migrations::SPEC_DOMAIN,
+                spec_migrations.as_slice(),
+            ),
+            (
+                forge_task::migrations::TASK_DOMAIN,
+                task_migrations.as_slice(),
+            ),
+            (
+                crate::migrations::STUDIO_DOMAIN,
+                dispatch_migrations.as_slice(),
+            ),
+            (
+                forge_project::migrations::PROJECT_DOMAIN,
+                project_migrations.as_slice(),
+            ),
+        ];
+        let writer = forge_db::open_shared(&db_file, &domains, "2026-12-30").expect("open db");
+
+        let reader = SqliteStudioReader::new(&db_file);
+        let v1 = reader.data_version().expect("initial data_version");
+        let v1_again = reader.data_version().expect("stable data_version");
+        assert_eq!(v1, v1_again, "无外部写入时 data_version 不应变化");
+
+        let scope = PageCursorScope::SpecDetail {
+            project_key: "proj-a".to_owned(),
+            slug: "spec-dag".to_owned(),
+        };
+        let c1 = reader.page_cursor(&scope).expect("initial cursor");
+
+        {
+            let conn = writer.lock().expect("lock");
+            conn.execute(
+                "INSERT INTO spec_roadmaps (id, project_key, slug, title, roadmap_status, created_at, updated_at)
+                 VALUES ('rm-1', 'proj-a', 'rm-a', 'Roadmap', 'pending', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z')",
+                [],
+            )
+            .expect("insert unrelated roadmap");
+        }
+        let v2 = reader.data_version().expect("after roadmap write");
+        assert!(v2 > v1, "外部写库后 data_version 应递增：{v1} -> {v2}");
+        let c2 = reader.page_cursor(&scope).expect("cursor after roadmap");
+        assert_eq!(c2, c1, "仅改 Roadmap 时 SpecDetail 局部游标不得变化");
+
+        {
+            let conn = writer.lock().expect("lock");
+            conn.execute(
+                "INSERT INTO spec_specs (id, slug, title, spec_status, tiers_json, project_key, created_at, updated_at)
+                 VALUES ('sp-1', 'spec-dag', 'DAG Spec', 'in_progress', '[]', 'proj-a', '2026-12-30T00:00:00Z', '2026-12-30T00:01:00Z')",
+                [],
+            )
+            .expect("insert target spec");
+        }
+        let v3 = reader.data_version().expect("after spec write");
+        assert!(v3 > v2);
+        let c3 = reader.page_cursor(&scope).expect("cursor after spec");
+        assert_ne!(c3, c1, "目标 Spec 变化后局部游标必须变化");
     }
 }

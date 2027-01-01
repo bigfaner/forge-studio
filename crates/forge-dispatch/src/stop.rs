@@ -15,7 +15,7 @@ use crate::runs::{
     SessionBinding, active_binding, detach_binding, fold as fold_run, last_non_progress_stop_seq,
     non_progress_stop_count,
 };
-use crate::schedule::{chain_head_of, fold as fold_schedule};
+use crate::schedule::{active_head_of, fold_schedules};
 
 const NON_PROGRESS_STOP_LIMIT: usize = 8;
 const CHAIN_HEAD_SWITCHED_REASON: &str = "chain_head_switched";
@@ -125,6 +125,7 @@ pub fn hook_stop_with_diagnostics(
             project_key: &binding.project_key,
             slug: &target_slug,
             session_id: session.session_id,
+            worktree: None,
         },
     )?;
     let decision = route(
@@ -148,11 +149,15 @@ fn next_chain_head(
 ) -> Result<Option<String>, DispatchError> {
     let events =
         EventLog::new(conn, clock).list_by_scope(&binding.project_key, Stream::Schedule, None)?;
-    let schedule = fold_schedule(&events);
-    if !schedule.done.iter().any(|slug| slug == &binding.slug) {
+    let state = fold_schedules(&events);
+    let Some(chain) = state
+        .open
+        .iter()
+        .find(|chain| chain.done.iter().any(|slug| slug == &binding.slug))
+    else {
         return Ok(None);
-    }
-    Ok(chain_head_of(&schedule).map(str::to_owned))
+    };
+    Ok(active_head_of(chain).map(str::to_owned))
 }
 
 fn container_task_count(

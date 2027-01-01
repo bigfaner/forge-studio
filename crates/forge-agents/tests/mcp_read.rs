@@ -443,7 +443,9 @@ fn mismatched_command_or_legacy_forge_home_reports_stale_and_reinstall_clears_it
                 )
                 .expect("种入旧 TOML 配置");
             }
-            McpFormat::JsonEntry | McpFormat::JsonEntryWithEagerTools => {
+            McpFormat::JsonEntry
+            | McpFormat::JsonEntryWithEagerTools
+            | McpFormat::JsonEntryWithDirectExposure => {
                 fs::write(
                     &file,
                     serde_json::to_string_pretty(&json!({
@@ -458,6 +460,22 @@ fn mismatched_command_or_legacy_forge_home_reports_stale_and_reinstall_clears_it
                     .expect("序列化旧 JSON"),
                 )
                 .expect("种入旧 JSON 配置");
+            }
+            McpFormat::OpenCodeJson => {
+                fs::write(
+                    &file,
+                    serde_json::to_string_pretty(&json!({
+                        "mcp": {
+                            "forge": {
+                                "type": "local",
+                                "command": [exe.to_string_lossy(), "mcp"],
+                                "environment": { "FORGE_HOME": legacy_root.to_string_lossy() }
+                            }
+                        }
+                    }))
+                    .expect("序列化旧 OpenCode JSON"),
+                )
+                .expect("种入旧 OpenCode JSON 配置");
             }
             McpFormat::Registry => unreachable!(),
         }

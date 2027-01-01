@@ -19,6 +19,7 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 - 只写引用，不复制正文（分册是唯一正本，副本会陈旧）；worker 开工按 `CONVENTIONS` 读取。
 - 触发条件按任务 `tiers` 与 `scope` 判，一条任务可命中多条；无命中不写该键。
 - 新增约定小节时同步补一行触发条件，否则拆解不会带到。
+- 涉及修改公开结构体字段或跨 crate 公开函数/方法签名时，拆解建卡前先用 `ast-grep run -p '<Struct> { $$$ }' crates/` 与 `ast-grep run -p '<fn/method>($$$)' crates/` 扫全仓构造与调用点，把受影响文件一次纳入对应任务的 `scope`（或先保留兼容默认/过渡方法再收口），避免 worker 因全仓 `clippy --all-targets` 报错而频繁触发范围外 `blocked`。
 - 验收判据写了「修复 <bug id 前缀>」的卡，简报末尾必写一句「修好提交后 resolve_bug(fixed, commit_hash) 逐条回填」；卡完成而其引用的 bug 仍 open 属台账漂移，收口前逐卡对账。
 
 ## 场景索引
@@ -50,7 +51,6 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 | 质量门十一项明细 | `lints/README.md` | — |
 | 架构原则与 crate 边界 | `.forge/docs/architecture.md` | scope 跨 crate |
 | 参照仓库用法、技术选型、各 spec 设计文档索引 | `.forge/docs/references.md` | — |
-| 路线与各 spec 状态 | `.forge/docs/roadmap.md`（状态以管线工具为准） | — |
 
 `.forge/` 下规格、探针、Spike、ADR、知识库的用法由 Forge 插件说明；dsh-forge 功能地图在 `.forge/spikes/dsh-forge-function-map/`，读 dsh 源码前先查。
 

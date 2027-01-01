@@ -10,6 +10,7 @@ mod install {
         Claude,
         Antigravity,
         Codex,
+        Pi,
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +54,7 @@ mod install {
             AgentArg::Claude => forge_agents::Agent::ClaudeCode,
             AgentArg::Antigravity => forge_agents::Agent::Antigravity,
             AgentArg::Codex => forge_agents::Agent::Codex,
+            AgentArg::Pi => forge_agents::Agent::Pi,
         };
         let scope = match args.scope {
             Scope::User => forge_agents::Scope::User,
@@ -154,6 +156,8 @@ fn arg_of(agent: Agent) -> AgentArg {
         Agent::ClaudeCode => AgentArg::Claude,
         Agent::Antigravity => AgentArg::Antigravity,
         Agent::Codex => AgentArg::Codex,
+        Agent::Pi => AgentArg::Pi,
+        Agent::OpenCode => unreachable!("opencode CLI 参数暂未接入"),
     }
 }
 
@@ -191,6 +195,8 @@ fn skill_dir_for(project: &Path, agent: Agent) -> PathBuf {
     match agent {
         Agent::ClaudeCode => project.join(".claude").join("skills"),
         Agent::Antigravity | Agent::Codex => project.join(".agents").join("skills"),
+        Agent::Pi => project.join(".pi").join("skills"),
+        Agent::OpenCode => project.join(".opencode").join("skills"),
     }
 }
 

@@ -756,6 +756,29 @@ fn register_mcp(
             )?;
             None
         }
+        McpFormat::JsonEntryWithDirectExposure => {
+            install_mcpjson(
+                mcp.exe,
+                paths.mcp_file.as_deref(),
+                uninstall,
+                duplicate,
+                mcpjson::direct_exposure_entry,
+                emit,
+            )?;
+            None
+        }
+        McpFormat::OpenCodeJson => {
+            let Some(file) = &paths.mcp_file else {
+                return Err(missing_mcp_file());
+            };
+            let outcome = if uninstall {
+                mcpjson::uninstall_opencode(file)?
+            } else {
+                mcpjson::install_opencode(file, mcp.exe, duplicate)?
+            };
+            report_mcp(file, &outcome, emit);
+            None
+        }
         McpFormat::Toml => {
             let Some(file) = &paths.mcp_file else {
                 return Err(missing_mcp_file());
@@ -784,7 +807,14 @@ struct ResolvedPaths {
 
 fn resolve_paths(layout: &crate::Layout, root: &Path) -> ResolvedPaths {
     ResolvedPaths {
-        mcp_file: layout.mcp_file.map(|p| p.resolve(root)),
+        mcp_file: layout.mcp_file.map(|p| {
+            let resolved = p.resolve(root);
+            if layout.mcp.format == McpFormat::OpenCodeJson {
+                mcpjson::resolve_opencode_path(&resolved)
+            } else {
+                resolved
+            }
+        }),
         agents_md: layout.agents_md.map(|p| p.resolve(root)),
         skill_dir: layout.skill_dir.resolve(root),
         agents_dir: layout.agents_dir.resolve(root),

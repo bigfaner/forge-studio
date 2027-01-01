@@ -197,10 +197,8 @@ pub(crate) struct ExpertFrontmatter<'a> {
 pub(crate) fn parse_expert_frontmatter(
     source: &str,
 ) -> Result<(ExpertFrontmatter<'_>, &str), RenderError> {
-    let rest = source
-        .strip_prefix("---\n")
-        .ok_or(RenderError::MalformedFrontmatter)?;
-    let (frontmatter, body) = split_at_closing_delimiter(rest)?;
+    let (frontmatter, body) =
+        forge_infra::frontmatter::split(source).ok_or(RenderError::MalformedFrontmatter)?;
     let mut fields = ExpertFrontmatter {
         name: "",
         description: "",
@@ -233,16 +231,6 @@ pub(crate) fn parse_expert_frontmatter(
     Ok((fields, body))
 }
 
-fn split_at_closing_delimiter(rest: &str) -> Result<(&str, &str), RenderError> {
-    if let Some((frontmatter, body)) = rest.split_once("\n---\n") {
-        return Ok((frontmatter, body));
-    }
-    match rest.strip_suffix("\n---") {
-        Some(frontmatter) => Ok((frontmatter, "")),
-        None => Err(RenderError::MalformedFrontmatter),
-    }
-}
-
 fn render_frontmatter_fields(
     definition: &AgentDefinition,
     rules: MarkdownRules,
@@ -261,6 +249,14 @@ fn render_frontmatter_fields(
         out.push_str(": ");
         out.push_str(value);
         out.push('\n');
+    }
+    if !rules.readonly_deny_actions.is_empty() && is_readonly_expert(&fields.tools) {
+        out.push_str("permissions:\n");
+        for action in rules.readonly_deny_actions {
+            out.push_str("  - action: ");
+            out.push_str(action);
+            out.push_str("\n    resource: \"*\"\n    effect: deny\n");
+        }
     }
     out.push_str("---\n");
     Ok(out)
@@ -322,21 +318,7 @@ pub fn render_expert(definition: &AgentDefinition, canonical: &str) -> Result<St
 }
 
 pub(crate) fn has_disable_model_invocation(canonical: &str) -> bool {
-    let rest = canonical
-        .strip_prefix("---\n")
-        .or_else(|| canonical.strip_prefix("---\r\n"));
-    let Some(rest) = rest else {
-        return false;
-    };
-    let frontmatter = if let Some((fm, _)) = rest.split_once("\n---\n") {
-        fm
-    } else if let Some((fm, _)) = rest.split_once("\r\n---\r\n") {
-        fm
-    } else if let Some(fm) = rest.strip_suffix("\n---") {
-        fm
-    } else if let Some(fm) = rest.strip_suffix("\r\n---") {
-        fm
-    } else {
+    let Some((frontmatter, _)) = forge_infra::frontmatter::split(canonical) else {
         return false;
     };
     frontmatter.lines().any(|line| {
@@ -427,28 +409,58 @@ pub(crate) fn normalize_external_expert(
     }
 }
 
+fn parse_indented_frontmatter_line(
+    definition: &AgentDefinition,
+    current_key: Option<&str>,
+    trimmed: &str,
+    tools: &mut Vec<String>,
+    has_deny_effect: &mut bool,
+) {
+    match current_key {
+        Some("tools") => {
+            let item = trimmed.strip_prefix("- ").unwrap_or("").trim();
+            if !item.is_empty() {
+                push_reverse_mapped_tools(definition, item, tools);
+            }
+        }
+        Some("permissions") => {
+            let kv_line = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+            let Some((k, v)) = kv_line.split_once(':') else {
+                return;
+            };
+            let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
+            if k.trim() == "effect" && v == "deny" {
+                *has_deny_effect = true;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn normalize_markdown_expert(
     definition: &AgentDefinition,
     target_name: &str,
     raw: &str,
 ) -> Result<String, RenderError> {
     let normalized = raw.replace("\r\n", "\n");
-    let rest = normalized
-        .strip_prefix("---\n")
-        .ok_or(RenderError::MalformedFrontmatter)?;
-    let (frontmatter, body) = split_at_closing_delimiter(rest)?;
+    let (frontmatter, body) =
+        forge_infra::frontmatter::split(&normalized).ok_or(RenderError::MalformedFrontmatter)?;
+    let rules = markdown_rules(definition);
     let mut description = String::new();
     let mut tools = Vec::new();
     let mut current_key: Option<&str> = None;
+    let mut has_permissions = false;
+    let mut has_deny_effect = false;
     for line in frontmatter.lines() {
         let trimmed = line.trim_start();
-        if line.starts_with(char::is_whitespace) && trimmed.starts_with("- ") {
-            if current_key == Some("tools") {
-                let item = trimmed.strip_prefix("- ").unwrap_or("").trim();
-                if !item.is_empty() {
-                    push_reverse_mapped_tools(definition, item, &mut tools);
-                }
-            }
+        if line.starts_with(char::is_whitespace) {
+            parse_indented_frontmatter_line(
+                definition,
+                current_key,
+                trimmed,
+                &mut tools,
+                &mut has_deny_effect,
+            );
             continue;
         }
         if line.trim().is_empty() {
@@ -467,8 +479,20 @@ fn normalize_markdown_expert(
                     push_reverse_mapped_tools(definition, item, &mut tools);
                 }
             }
+            "permissions" => {
+                has_permissions = true;
+            }
             _ => {}
         }
+    }
+    let has_readonly_rules = rules.is_some_and(|r| !r.readonly_deny_actions.is_empty());
+    if tools.is_empty() && (has_permissions || has_readonly_rules) {
+        let fallback = if has_deny_effect {
+            ["read", "grep", "glob"].as_slice()
+        } else {
+            ["read", "grep", "glob", "edit", "write", "pwsh"].as_slice()
+        };
+        tools.extend(fallback.iter().map(|s| (*s).to_owned()));
     }
     Ok(format_canonical_expert(
         target_name,
@@ -1200,5 +1224,49 @@ developer_instructions = "开发正文。\n"
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_expert_accepts_crlf_frontmatter() {
+        let crlf_canonical = "---\r\nname: win-expert\r\ndescription: Windows CRLF 正本\r\ntools: read, grep\r\n---\r\n正文第一行。\r\n";
+        let codex = render_expert(Agent::Codex.definition(), crlf_canonical)
+            .expect("Codex 渲染应支持 CRLF frontmatter");
+        let doc: toml_edit::DocumentMut = codex.parse().expect("合法 TOML");
+        assert_eq!(doc["name"].as_str(), Some("win-expert"));
+        assert_eq!(doc["description"].as_str(), Some("Windows CRLF 正本"));
+
+        let claude = render_expert(Agent::ClaudeCode.definition(), crlf_canonical)
+            .expect("Claude 渲染应支持 CRLF frontmatter");
+        assert!(claude.contains("name: win-expert\n"));
+        assert!(claude.contains("正文第一行。"));
+    }
+
+    #[test]
+    fn opencode_renders_readonly_permissions_and_normalizes_both_ways() {
+        let readonly_canonical = "---\nname: ro-oc\ndescription: 只读 OpenCode 专家\ntools: read, grep, glob\n---\n只读正文。\n";
+        let readonly_rendered = render_expert(Agent::OpenCode.definition(), readonly_canonical)
+            .expect("OpenCode 只读渲染应成功");
+        assert!(!readonly_rendered.contains("tools:"));
+        assert!(readonly_rendered.contains("mode: subagent\n"));
+        assert!(readonly_rendered.contains(
+            "permissions:\n  - action: edit\n    resource: \"*\"\n    effect: deny\n  - action: write\n    resource: \"*\"\n    effect: deny\n  - action: patch\n    resource: \"*\"\n    effect: deny\n  - action: shell\n    resource: \"*\"\n    effect: deny\n"
+        ));
+
+        let readonly_normalized =
+            normalize_external_expert(Agent::OpenCode.definition(), "ro-oc", &readonly_rendered)
+                .expect("OpenCode 只读逆向规整应成功");
+        assert!(readonly_normalized.contains("tools: read, grep, glob\n"));
+
+        let writable_canonical = "---\nname: rw-oc\ndescription: 可写 OpenCode 专家\ntools: read, grep, glob, edit, write, pwsh\n---\n可写正文。\n";
+        let writable_rendered = render_expert(Agent::OpenCode.definition(), writable_canonical)
+            .expect("OpenCode 可写渲染应成功");
+        assert!(!writable_rendered.contains("tools:"));
+        assert!(writable_rendered.contains("mode: subagent\n"));
+        assert!(!writable_rendered.contains("permissions:"));
+
+        let writable_normalized =
+            normalize_external_expert(Agent::OpenCode.definition(), "rw-oc", &writable_rendered)
+                .expect("OpenCode 可写逆向规整应成功");
+        assert!(writable_normalized.contains("tools: read, grep, glob, edit, write, pwsh\n"));
     }
 }

@@ -1071,7 +1071,7 @@ fn inline_op_for_cell(row: &IntegrationRow, cell: &ScopeCell) -> Option<(SingleO
             IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
         ) => Some((SingleOp::Update, "更新")),
         (
-            CellState::Status(EntryStatus::Foreign),
+            CellState::Status(EntryStatus::Foreign | EntryStatus::Unknown),
             IntegrationOrigin::Builtin | IntegrationOrigin::Custom,
         ) => Some((SingleOp::Update, "覆盖更新")),
         (
@@ -2614,9 +2614,9 @@ impl IntegrationPage {
                 "无法读取用户级注册表状态，请先手工核对已有服务。登记将影响所有项目。",
                 "确认登记",
             ),
-            (_, CellState::Status(EntryStatus::Foreign)) => (
+            (_, CellState::Status(EntryStatus::Foreign | EntryStatus::Unknown)) => (
                 format!("覆盖更新「{}」", item.key.name),
-                "目标文件已被手工修改，继续更新将覆盖手工改动。",
+                "目标文件可能已被手工修改或摘要记录缺失，继续更新将覆盖目标内容。",
                 "确认覆盖更新",
             ),
             _ => (
@@ -2919,6 +2919,7 @@ impl IntegrationPage {
                     .outline()
                     .small()
                     .label("批量安装")
+                    .tooltip("安装或更新表格中已勾选的能力项")
                     .disabled(disabled || no_selection)
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_batch_confirm(RunAction::Install, window, cx);
@@ -2929,6 +2930,7 @@ impl IntegrationPage {
                     .outline()
                     .small()
                     .label("批量卸载")
+                    .tooltip("从当前 Agent 卸载表格中已勾选的能力项")
                     .disabled(disabled || no_selection)
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_batch_confirm(RunAction::Uninstall, window, cx);
@@ -2941,6 +2943,7 @@ impl IntegrationPage {
                     Button::new("batch-retry")
                         .small()
                         .label(format!("重试失败项 ({count})"))
+                        .tooltip("重新执行上次批量操作中失败的能力项")
                         .disabled(disabled)
                         .on_click(cx.listener(move |page, _, window, cx| {
                             page.retry_batch(&pending, window, cx);
@@ -3705,6 +3708,7 @@ impl IntegrationPage {
                     .primary()
                     .small()
                     .label("整体安装")
+                    .tooltip("一键安装或更新当前 Agent 所需的全部 Forge 能力（含全局规则、技能、专家、Hooks 与 MCP）")
                     .disabled(!self.state.install_enabled(forge_found || self.scanning))
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_confirm(RunAction::Install, window, cx);
@@ -3715,6 +3719,7 @@ impl IntegrationPage {
                     .outline()
                     .small()
                     .label("整体卸载")
+                    .tooltip("一键卸载当前 Agent 中已安装的 Forge 全局规则、技能、专家、Hooks 与 MCP 配置")
                     .disabled(!self.state.uninstall_enabled())
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_confirm(RunAction::Uninstall, window, cx);

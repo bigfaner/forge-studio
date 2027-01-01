@@ -58,11 +58,14 @@ use crate::studio_read::{
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color};
 use command_palette::{PaletteSession, PaletteTarget};
-use forge_dispatch::studio_read::ReadError;
-use forge_infra::forge_home::{PlaceError, forge_cli_sibling, place_forge_cli};
+use forge_dispatch::studio_read::{PageCursor, PageCursorScope, ReadError};
+use forge_infra::forge_home::{
+    PlaceError, ast_grep_bundled_source, forge_cli_sibling, place_ast_grep, place_forge_cli,
+};
 use forge_infra::ports::SystemClock;
 
 pub mod command_palette;
+mod db_watch;
 pub mod nav_history;
 pub mod shortcuts;
 
@@ -75,9 +78,24 @@ gpui_kit::actions!(
         ToggleLeftPanel,
         ToggleRightPanel,
         FocusSearch,
+        RefreshPage,
         Save
     ]
 );
+
+#[derive(Default)]
+struct DbWatchState {
+    last_data_version: Option<i64>,
+    last_scope: Option<PageCursorScope>,
+    last_cursor: Option<PageCursor>,
+    in_flight: bool,
+}
+
+struct DbPollOutcome {
+    version: i64,
+    scope: PageCursorScope,
+    cursor_check: Option<(PageCursor, bool)>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EscapeLayer {
@@ -289,7 +307,7 @@ const KEY_ACTIONS: [(NavDirection, ActionFactory); 2] = [
     (NavDirection::Forward, || Box::new(NavigateForward)),
 ];
 
-const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 4] = [
+const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 5] = [
     (shortcuts::Action::CommandPalette, || {
         Box::new(ToggleCommandPalette)
     }),
@@ -300,6 +318,7 @@ const SECONDARY_KEY_ACTIONS: [(shortcuts::Action, ActionFactory); 4] = [
         Box::new(ToggleRightPanel)
     }),
     (shortcuts::Action::Find, || Box::new(FocusSearch)),
+    (shortcuts::Action::Refresh, || Box::new(RefreshPage)),
 ];
 
 /// 挂在特定键位上下文上的 `secondary` 系键位：(上下文, 键位表行, action)。
@@ -670,6 +689,9 @@ pub struct Studio {
     focus_restore: OnceCell<Subscription>,
     escape_window: OnceCell<AnyWindowHandle>,
     escape_arbiter: OnceCell<Subscription>,
+    db_watch_state: DbWatchState,
+    window_activation_sub: OnceCell<Subscription>,
+    db_watch_task: Option<gpui_kit::Task<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -734,7 +756,7 @@ impl Studio {
         load_project: ProjectCountsLoader,
         cx: &mut Context<Self>,
     ) -> Self {
-        let studio = Self::with_loaders_at(
+        let mut studio = Self::with_loaders_at(
             &catalog::forge_home(),
             load_counts,
             load_projects,
@@ -742,7 +764,8 @@ impl Studio {
             Arc::new(|reader, key| load_tree_rail(reader, key, stderr_diag_sink())),
             cx,
         );
-        studio.spawn_forge_cli_placement(cx);
+        studio.spawn_bundled_bin_placement(cx);
+        studio.start_db_watch(cx);
         studio
     }
 
@@ -813,6 +836,9 @@ impl Studio {
             focus_restore: OnceCell::new(),
             escape_window: OnceCell::new(),
             escape_arbiter: OnceCell::new(),
+            db_watch_state: DbWatchState::default(),
+            window_activation_sub: OnceCell::new(),
+            db_watch_task: None,
         };
         let key_bindings = studio_key_bindings(cx);
         cx.bind_keys(key_bindings);
@@ -820,16 +846,20 @@ impl Studio {
         studio
     }
 
-    /// Studio 启动后在后台把与可执行文件同目录的 `forge` 落位到 forge 根；
+    /// Studio 启动后在后台把随包的 `forge` 与 `ast-grep` 顺序落位到 forge 根；
     /// 首屏不等待该 Task，任何落位结果都不改变界面状态，失败只进诊断。
-    fn spawn_forge_cli_placement(&self, cx: &mut Context<Self>) {
+    fn spawn_bundled_bin_placement(&self, cx: &mut Context<Self>) {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        let source = forge_cli_sibling(exe.parent().unwrap_or(&exe));
+        let forge_source = forge_cli_sibling(exe.parent().unwrap_or(&exe));
+        let ast_grep_source = ast_grep_bundled_source(&exe);
         let forge_home = self.forge_root.clone();
         cx.background_spawn(async move {
-            if let Err(error) = place_forge_cli(&source, &forge_home) {
+            if let Err(error) = place_forge_cli(&forge_source, &forge_home) {
+                report_placement_failure(stderr_diag_sink(), &error);
+            }
+            if let Err(error) = place_ast_grep(&ast_grep_source, &forge_home) {
                 report_placement_failure(stderr_diag_sink(), &error);
             }
         })
@@ -894,6 +924,176 @@ impl Studio {
     #[must_use]
     pub fn selected_agent(&self) -> Option<&str> {
         self.selected_agent.as_deref()
+    }
+
+    fn active_cursor_scope(&self, cx: &App) -> Option<PageCursorScope> {
+        let project_key = self.project_key.as_ref()?.clone();
+        match self.current {
+            PageId::Overview => Some(PageCursorScope::Overview { project_key }),
+            PageId::Ledger => Some(PageCursorScope::Ledger { project_key }),
+            PageId::SpecDetail => {
+                let view = self.views.get(&PageId::SpecDetail)?;
+                let page = view
+                    .clone()
+                    .downcast::<crate::pages::project::spec_detail::SpecDetailPage>()
+                    .ok()?;
+                let slug = page.read(cx).current_slug()?.to_owned();
+                Some(PageCursorScope::SpecDetail { project_key, slug })
+            }
+            PageId::RoadmapXray => {
+                let view = self.views.get(&PageId::RoadmapXray)?;
+                let page = view
+                    .clone()
+                    .downcast::<crate::pages::project::roadmap_xray::RoadmapXrayPage>()
+                    .ok()?;
+                let roadmap_slug = page.read(cx).current_roadmap().to_owned();
+                if roadmap_slug.is_empty() {
+                    return None;
+                }
+                Some(PageCursorScope::RoadmapXray {
+                    project_key,
+                    roadmap_slug,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn refresh_active_page(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_shell_counts(cx);
+        match self.current {
+            PageId::Overview => {
+                if let Some(view) = self.views.get(&PageId::Overview)
+                    && let Ok(page) = view
+                        .clone()
+                        .downcast::<crate::pages::project::overview::OverviewPage>()
+                {
+                    page.update(cx, |page, cx| {
+                        page.reload_overview(cx);
+                        page.reload_decisions(cx);
+                        page.reload_specs(cx);
+                        page.reload_bugs(cx);
+                        page.reload_schedule(cx);
+                        page.reload_active(cx);
+                    });
+                }
+            }
+            PageId::SpecDetail => {
+                if let Some(view) = self.views.get(&PageId::SpecDetail)
+                    && let Ok(page) = view
+                        .clone()
+                        .downcast::<crate::pages::project::spec_detail::SpecDetailPage>()
+                {
+                    page.update(
+                        cx,
+                        crate::pages::project::spec_detail::SpecDetailPage::reload,
+                    );
+                }
+            }
+            PageId::Ledger => {
+                if let Some(view) = self.views.get(&PageId::Ledger)
+                    && let Ok(page) = view
+                        .clone()
+                        .downcast::<crate::pages::project::ledger::LedgerPage>()
+                {
+                    page.update(cx, crate::pages::project::ledger::LedgerPage::reload);
+                }
+            }
+            PageId::RoadmapXray => {
+                if let Some(view) = self.views.get(&PageId::RoadmapXray)
+                    && let Ok(page) =
+                        view.clone()
+                            .downcast::<crate::pages::project::roadmap_xray::RoadmapXrayPage>()
+                {
+                    page.update(cx, |page, cx| {
+                        page.reload_tree(cx);
+                        page.reload_graph(cx);
+                    });
+                }
+            }
+            PageId::Integration | PageId::Mcp | PageId::Hooks => {
+                self.invalidate_forge_cli_views(cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn start_db_watch(&mut self, cx: &mut Context<Self>) {
+        self.db_watch_task = Some(db_watch::spawn_global_db_watch(cx));
+    }
+
+    /// 窗口激活时按需执行一次两级过滤探测。
+    fn ensure_window_activation_watch(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.window_activation_sub.get_or_init(|| {
+            cx.observe_window_activation(window, |studio, window, cx| {
+                if window.is_window_active() {
+                    studio.poll_db_once(true, cx);
+                }
+            })
+        });
+    }
+
+    fn poll_db_once(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        if !window_active || self.db_watch_state.in_flight {
+            return;
+        }
+        let Some(scope) = self.active_cursor_scope(cx) else {
+            return;
+        };
+        self.db_watch_state.in_flight = true;
+        let reader = Arc::clone(&self.reader);
+        let prev_version = self.db_watch_state.last_data_version;
+        let prev_scope = self.db_watch_state.last_scope.clone();
+        let prev_cursor = self.db_watch_state.last_cursor.clone();
+        let task =
+            cx.background_executor()
+                .spawn_with_priority(gpui_kit::Priority::Low, async move {
+                    let version = reader.data_version().ok()?;
+                    let same_scope = prev_scope.as_ref() == Some(&scope);
+                    if prev_version == Some(version) && same_scope {
+                        return Some(DbPollOutcome {
+                            version,
+                            scope,
+                            cursor_check: None,
+                        });
+                    }
+                    let cursor = reader.page_cursor(&scope).ok()?;
+                    let changed =
+                        same_scope && prev_cursor.as_ref().is_some_and(|prev| prev != &cursor);
+                    Some(DbPollOutcome {
+                        version,
+                        scope,
+                        cursor_check: Some((cursor, changed)),
+                    })
+                });
+        cx.spawn(async move |studio, cx| {
+            let outcome = task.await;
+            let _ = studio.update(cx, |studio, cx| {
+                studio.apply_db_poll_outcome(outcome, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_db_poll_outcome(&mut self, outcome: Option<DbPollOutcome>, cx: &mut Context<Self>) {
+        self.db_watch_state.in_flight = false;
+        let Some(DbPollOutcome {
+            version,
+            scope,
+            cursor_check,
+        }) = outcome
+        else {
+            return;
+        };
+        self.db_watch_state.last_data_version = Some(version);
+        let Some((cursor, changed)) = cursor_check else {
+            return;
+        };
+        self.db_watch_state.last_scope = Some(scope);
+        self.db_watch_state.last_cursor = Some(cursor);
+        if changed {
+            self.refresh_active_page(cx);
+        }
     }
 
     fn invalidate_shell_counts(&mut self, cx: &mut Context<Self>) {
@@ -3181,6 +3381,7 @@ impl Render for Studio {
                 MouseButton::Left,
                 cx.listener(|studio, _: &MouseUpEvent, _, _| studio.resizing = None),
             );
+        self.ensure_window_activation_watch(window, cx);
         v_flex()
             .key_context(KEY_CONTEXT)
             .track_focus(&focus_handle)
@@ -3201,6 +3402,9 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|studio, _: &FocusSearch, window, cx| {
                 studio.focus_page_search(window, cx);
+            }))
+            .on_action(cx.listener(|studio, _: &RefreshPage, _, cx| {
+                studio.refresh_active_page(cx);
             }))
             .size_full()
             .bg(theme.background)
@@ -3239,6 +3443,7 @@ impl Render for Studio {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use gpui_kit::Keystroke;
     use gpui_kit::component::IndexPath;
@@ -3302,6 +3507,9 @@ mod tests {
             focus_restore: OnceCell::new(),
             escape_window: OnceCell::new(),
             escape_arbiter: OnceCell::new(),
+            db_watch_state: DbWatchState::default(),
+            window_activation_sub: OnceCell::new(),
+            db_watch_task: None,
         }
     }
 
@@ -3779,8 +3987,7 @@ mod tests {
         let calls = Arc::new(AtomicU64::new(0));
         let (window, studio) = open_studio(cx, counting_loader(&calls));
         cx.run_until_parked();
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(5));
+        cx.executor().advance_clock(Duration::from_secs(5));
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -5937,5 +6144,137 @@ mod tests {
             assert!(!studio.can_go(NavDirection::Back), "切项目重置历史");
             assert!(!studio.can_go(NavDirection::Forward));
         });
+    }
+
+    #[gpui_kit::test]
+    fn db_watch_skips_inactive_window_filters_unrelated_writes_and_keeps_single_poller(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let forge_home = tempfile::tempdir().expect("forge_home");
+        let db_file = forge_home.path().join("db").join("forge").join("forge.db");
+        let writer = forge_compose::open_forge_db(forge_home.path(), &TestClock).expect("open db");
+        {
+            let guard = writer.lock().expect("lock");
+            guard
+                .execute(
+                    "INSERT INTO project_projects (id, project_key, title, forge_dir, created_at, updated_at)
+                     VALUES ('p-1', 'proj-a', '甲项目', '/tmp/proj-a/.forge', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z')",
+                    [],
+                )
+                .expect("seed project");
+            guard
+                .execute(
+                    "INSERT INTO spec_specs (id, slug, title, spec_status, tiers_json, project_key, created_at, updated_at)
+                     VALUES ('sp-1', 'spec-dag', 'DAG Spec', 'in_progress', '[]', 'proj-a', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z')",
+                    [],
+                )
+                .expect("seed spec");
+        }
+
+        let mut studio_entity = None;
+        let _window = cx.add_window(|window, cx| {
+            let studio = cx.new(|cx| {
+                Studio::with_loaders_at(
+                    forge_home.path(),
+                    Arc::new(|_, _| ShellCountsLoad::default()),
+                    Arc::new(|_, _| Vec::new()),
+                    Arc::new(|_, _| ProjectCounts::default()),
+                    Arc::new(|_, _| Ok(TreeRailModel::default())),
+                    cx,
+                )
+            });
+            studio_entity = Some(studio.clone());
+            gpui_kit::component::Root::new(studio, window, cx)
+        });
+        let studio = studio_entity.expect("studio entity");
+        studio.update(cx, |studio, cx| {
+            studio.projects = vec![ProjectRow {
+                key: "proj-a".into(),
+                title: "甲项目".into(),
+                path: "/tmp/proj-a".into(),
+                ..ProjectRow::default()
+            }];
+            studio.switch_project("proj-a", cx);
+            studio.navigate(
+                NavTarget::SpecDetail {
+                    slug: "spec-dag".to_owned(),
+                    view: SpecView::Dag,
+                },
+                None,
+            );
+        });
+        cx.run_until_parked();
+
+        let baseline_reloads = studio.read_with(cx, |studio, _| studio.reloads);
+        studio.update(cx, |studio, cx| studio.poll_db_once(true, cx));
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.reloads, baseline_reloads, "基线轮询不重复刷新");
+        });
+
+        {
+            let guard = writer.lock().expect("lock");
+            guard
+                .execute(
+                    "INSERT INTO spec_roadmaps (id, project_key, slug, title, roadmap_status, created_at, updated_at)
+                     VALUES ('rm-1', 'proj-a', 'rm-a', 'Roadmap', 'pending', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z')",
+                    [],
+                )
+                .expect("seed roadmap");
+        }
+        let ver_before_inactive =
+            studio.read_with(cx, |studio, _| studio.db_watch_state.last_data_version);
+        studio.update(cx, |studio, cx| studio.poll_db_once(false, cx));
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(
+                studio.db_watch_state.last_data_version, ver_before_inactive,
+                "失焦窗口不得轮询数据库"
+            );
+        });
+
+        studio.update(cx, |studio, cx| studio.poll_db_once(true, cx));
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert!(
+                studio.db_watch_state.last_data_version > ver_before_inactive,
+                "激活态应更新 data_version"
+            );
+            assert_eq!(
+                studio.reloads, baseline_reloads,
+                "仅改 Roadmap 时 SpecDetail 不得误刷新"
+            );
+        });
+
+        {
+            let guard = writer.lock().expect("lock");
+            guard
+                .execute(
+                    "INSERT INTO task_tasks (id, slug, local_id, title, task_type, task_status, project_key, created_at, updated_at)
+                     VALUES ('tk-1', 'spec-dag', '1.1', '新任务', 'feat', 'in_progress', 'proj-a', '2026-12-30T00:01:00Z', '2026-12-30T00:01:00Z')",
+                    [],
+                )
+                .expect("add task");
+        }
+        studio.update(cx, |studio, cx| studio.poll_db_once(true, cx));
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert!(
+                studio.reloads > baseline_reloads,
+                "目标 Spec 新增任务后应触发刷新"
+            );
+        });
+
+        let gen_before = db_watch::current_generation();
+        studio.update(cx, |studio, cx| {
+            studio.start_db_watch(cx);
+            studio.start_db_watch(cx);
+        });
+        assert_eq!(db_watch::current_generation(), gen_before + 2);
+        drop(db_file);
     }
 }

@@ -120,15 +120,84 @@ impl ImageLru {
     }
 }
 
+#[derive(Clone)]
+struct DecodedImages {
+    preview: Arc<RenderImage>,
+    full: Arc<RenderImage>,
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "视口逻辑像素与缩放因子均为正数，向上取整转像素维度"
+)]
+fn preview_pixel_cap(width: Pixels, height: Pixels, scale_factor: f32) -> (u32, u32) {
+    let scale = scale_factor.max(1.0);
+    let max_w = (width.as_f32() * scale).ceil().max(1.0) as u32;
+    let max_h = (height.as_f32() * scale).ceil().max(1.0) as u32;
+    (max_w, max_h)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "按宽高比等比缩放像素尺寸，维度为正整数"
+)]
+fn build_decoded_images(full: Arc<RenderImage>, preview_cap: Option<(u32, u32)>) -> DecodedImages {
+    let Some((max_w, max_h)) = preview_cap else {
+        return DecodedImages {
+            preview: Arc::clone(&full),
+            full,
+        };
+    };
+    if full.frame_count() != 1 {
+        return DecodedImages {
+            preview: Arc::clone(&full),
+            full,
+        };
+    }
+    let size = full.size(0);
+    let src_w = u32::try_from(size.width.0).unwrap_or(0);
+    let src_h = u32::try_from(size.height.0).unwrap_or(0);
+    if src_w == 0 || src_h == 0 || (src_w <= max_w && src_h <= max_h) {
+        return DecodedImages {
+            preview: Arc::clone(&full),
+            full,
+        };
+    }
+    let ratio = (max_w as f32 / src_w as f32).min(max_h as f32 / src_h as f32);
+    let dst_w = ((src_w as f32 * ratio).round() as u32).max(1);
+    let dst_h = ((src_h as f32 * ratio).round() as u32).max(1);
+    let Some(bytes) = full.as_bytes(0) else {
+        return DecodedImages {
+            preview: Arc::clone(&full),
+            full,
+        };
+    };
+    let Some(buffer) =
+        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(src_w, src_h, bytes.to_vec())
+    else {
+        return DecodedImages {
+            preview: Arc::clone(&full),
+            full,
+        };
+    };
+    let resized =
+        image::imageops::resize(&buffer, dst_w, dst_h, image::imageops::FilterType::Triangle);
+    let preview = Arc::new(RenderImage::new([image::Frame::new(resized)]));
+    DecodedImages { preview, full }
+}
+
 enum DecodedImageState {
     Loading,
-    Ready(Arc<RenderImage>),
+    Ready(DecodedImages),
     Failed,
 }
 
 enum ImageRenderSlot {
     Loading,
-    Ready(Arc<RenderImage>),
+    Ready(DecodedImages),
     Missing,
 }
 
@@ -146,7 +215,7 @@ impl RenderedImageCache {
     fn get(&mut self, path: &Path) -> Option<ImageRenderSlot> {
         let slot = match self.entries.get(path)? {
             DecodedImageState::Loading => ImageRenderSlot::Loading,
-            DecodedImageState::Ready(image) => ImageRenderSlot::Ready(Arc::clone(image)),
+            DecodedImageState::Ready(images) => ImageRenderSlot::Ready(images.clone()),
             DecodedImageState::Failed => ImageRenderSlot::Missing,
         };
         if matches!(slot, ImageRenderSlot::Ready(_)) {
@@ -163,9 +232,9 @@ impl RenderedImageCache {
         self.entries.insert(path, DecodedImageState::Failed);
     }
 
-    fn insert_ready(&mut self, path: &Path, image: Arc<RenderImage>) {
+    fn insert_ready(&mut self, path: &Path, images: DecodedImages) {
         self.entries
-            .insert(path.to_path_buf(), DecodedImageState::Ready(image));
+            .insert(path.to_path_buf(), DecodedImageState::Ready(images));
         self.touch(path);
         while self.order.len() > RENDERED_IMAGE_CACHE_CAP {
             let Some(evicted) = self.order.pop_back() else {
@@ -197,6 +266,7 @@ pub struct DocSequenceState {
     body: String,
     images: ImageLru,
     rendered_images: RenderedImageCache,
+    last_preview_cap: Option<(u32, u32)>,
     decode_count: usize,
     zoomed: Option<usize>,
     opener: FolderOpener,
@@ -383,6 +453,7 @@ impl DocSequenceState {
                 entries: Vec::new(),
             },
             rendered_images: RenderedImageCache::default(),
+            last_preview_cap: None,
             decode_count: 0,
             zoomed: None,
             opener: Arc::new(opener),
@@ -532,27 +603,43 @@ impl DocSequenceState {
             .collect()
     }
 
-    fn current_render_slots(&mut self, cx: &mut Context<Self>) -> Vec<ImageRenderSlot> {
+    fn current_render_slots(
+        &mut self,
+        preview_cap: Option<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) -> Vec<ImageRenderSlot> {
+        self.last_preview_cap = preview_cap;
         let paths = self.image_paths();
         let mut slots = Vec::with_capacity(paths.len());
+        let mut any_loading = false;
         for path in paths {
             let Some(image) = self.decode(&path) else {
                 slots.push(ImageRenderSlot::Missing);
                 continue;
             };
             if let Some(slot) = self.rendered_images.get(&path) {
+                if matches!(slot, ImageRenderSlot::Loading) {
+                    any_loading = true;
+                }
                 slots.push(slot);
                 continue;
             }
             self.rendered_images.mark_loading(path.clone());
-            Self::spawn_render_decode(path, image, Priority::High, cx);
+            Self::spawn_render_decode(path, image, Priority::High, preview_cap, cx);
+            any_loading = true;
             slots.push(ImageRenderSlot::Loading);
         }
-        self.prewarm_adjacent_renders(cx);
+        if !any_loading {
+            self.prewarm_adjacent_renders(preview_cap, cx);
+        }
         slots
     }
 
-    fn prewarm_adjacent_renders(&mut self, cx: &mut Context<Self>) {
+    fn prewarm_adjacent_renders(
+        &mut self,
+        preview_cap: Option<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) {
         let mut adjacent = Vec::with_capacity(2);
         if self.index + 1 < self.files.len() {
             adjacent.push(self.index + 1);
@@ -562,7 +649,7 @@ impl DocSequenceState {
         }
         for adj_index in adjacent {
             for path in self.image_paths_at(adj_index) {
-                self.spawn_prewarm_decode(path, cx);
+                self.spawn_prewarm_decode(path, preview_cap, cx);
             }
         }
     }
@@ -571,15 +658,16 @@ impl DocSequenceState {
         path: PathBuf,
         image: Arc<Image>,
         priority: Priority,
+        preview_cap: Option<(u32, u32)>,
         cx: &mut Context<Self>,
     ) {
         let svg_renderer = cx.svg_renderer();
         let task = cx
             .background_executor()
-            .spawn_with_priority(
-                priority,
-                async move { image.to_image_data(svg_renderer).ok() },
-            );
+            .spawn_with_priority(priority, async move {
+                let full = image.to_image_data(svg_renderer).ok()?;
+                Some(build_decoded_images(full, preview_cap))
+            });
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let decoded = task.await;
@@ -590,7 +678,12 @@ impl DocSequenceState {
         .detach();
     }
 
-    fn spawn_prewarm_decode(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn spawn_prewarm_decode(
+        &mut self,
+        path: PathBuf,
+        preview_cap: Option<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.rendered_images.contains(&path) {
             return;
         }
@@ -603,7 +696,8 @@ impl DocSequenceState {
             .background_executor()
             .spawn_with_priority(Priority::Medium, async move {
                 let image = cached.or_else(|| loader(&read_path))?;
-                image.to_image_data(svg_renderer).ok()
+                let full = image.to_image_data(svg_renderer).ok()?;
+                Some(build_decoded_images(full, preview_cap))
             });
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
@@ -618,19 +712,29 @@ impl DocSequenceState {
     fn finish_render_decode(
         &mut self,
         path: PathBuf,
-        decoded: Option<Arc<RenderImage>>,
+        decoded: Option<DecodedImages>,
         cx: &mut Context<Self>,
     ) {
-        let visible = self.image_paths().contains(&path);
+        let visible_paths = self.image_paths();
+        let visible = visible_paths.contains(&path);
         match decoded {
-            Some(render_image) => {
-                self.rendered_images.insert_ready(&path, render_image);
+            Some(images) => {
+                self.rendered_images.insert_ready(&path, images);
             }
             None => {
                 self.rendered_images.mark_failed(path);
             }
         }
         if visible {
+            let all_settled = visible_paths.iter().all(|item| {
+                !matches!(
+                    self.rendered_images.get(item),
+                    Some(ImageRenderSlot::Loading) | None
+                )
+            });
+            if all_settled {
+                self.prewarm_adjacent_renders(self.last_preview_cap, cx);
+            }
             cx.notify();
             cx.refresh_windows();
         }
@@ -701,16 +805,22 @@ pub fn doc_sequence_dialog(
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
+    let viewport = window.viewport_size();
+    let image_cap = px((viewport.height.as_f32() * 0.72).max(240.));
+    let preview_cap = preview_pixel_cap(
+        crate::common::widgets::dialog::dialog_max_width(viewport.width),
+        image_cap,
+        window.scale_factor(),
+    );
     let mut slots: Vec<ImageRenderSlot> = Vec::new();
     state.update(cx, |dialog, cx| {
-        slots = dialog.current_render_slots(cx);
+        slots = dialog.current_render_slots(Some(preview_cap), cx);
         if !dialog.focus_seeded {
             dialog.focus_seeded = true;
             dialog.focus.focus(window, cx);
         }
     });
     let dialog_state = state.read(cx);
-    let viewport = window.viewport_size();
     let Some(file) = dialog_state.files.get(dialog_state.index) else {
         return crate::common::widgets::dialog::shell_dialog(
             Dialog::new(cx)
@@ -749,7 +859,6 @@ pub fn doc_sequence_dialog(
             cx,
         );
     };
-    let image_cap = px((viewport.height.as_f32() * 0.72).max(240.));
     let default_height = px((viewport.height.as_f32() * 0.90).max(320.));
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
@@ -1168,9 +1277,9 @@ fn image_block(
     mono: SharedString,
     cx: &App,
 ) -> AnyElement {
-    let image = match slot {
+    let images = match slot {
         ImageRenderSlot::Loading => return image_loading_placeholder(ix, height_cap, cx),
-        ImageRenderSlot::Ready(image) => image,
+        ImageRenderSlot::Ready(images) => images,
         ImageRenderSlot::Missing => {
             return v_flex()
                 .id(SharedString::from(format!("doc-image-missing-{ix}")))
@@ -1206,7 +1315,12 @@ fn image_block(
     };
     let toggle = toggle_zoom(weak.clone());
     let exit = toggle_zoom(weak);
-    let element = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain);
+    let active_image = if zoomed {
+        Arc::clone(&images.full)
+    } else {
+        Arc::clone(&images.preview)
+    };
+    let element = img(ImageSource::Render(active_image)).object_fit(ObjectFit::Contain);
     if zoomed {
         // 进入 1:1 有「1:1」标识与退出入口（按钮退出 / 点图退出两条路）。
         v_flex()
@@ -4838,5 +4952,150 @@ index 1111111..2222222 100644
                 .expect("损坏图片应回落到缺失占位而非永久 loading");
         })
         .expect("校验损坏图片回落");
+    }
+
+    #[gpui_kit::test]
+    fn shell_dialog_edge_drag_widens_without_max_w(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Modifiers, MouseButton, VisualTestContext, point};
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.open_dialog(cx, |dialog, _, cx| {
+                crate::common::widgets::dialog::shell_dialog(
+                    dialog.w(px(800.)).title("Resizable").child("body"),
+                    cx,
+                )
+            });
+        })
+        .expect("打开可拖动弹窗");
+
+        let mut vcx = VisualTestContext::from_window(*window, cx);
+        let (before, right_edge) = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            (
+                window.find(ElementId::from("surface")).bounds(),
+                window
+                    .find(ElementId::from("dialog-edge-trailing"))
+                    .bounds()
+                    .center(),
+            )
+        });
+        assert_eq!(before.size.width, px(800.));
+
+        vcx.simulate_mouse_move(right_edge, None, Modifiers::none());
+        vcx.simulate_mouse_down(right_edge, MouseButton::Left, Modifiers::none());
+        for step in 1..=4 {
+            let pos = point(right_edge.x + px(150. * (step as f32 / 4.)), right_edge.y);
+            vcx.simulate_mouse_move(pos, Some(MouseButton::Left), Modifiers::none());
+        }
+        vcx.simulate_mouse_up(
+            point(right_edge.x + px(150.), right_edge.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+
+        let after = vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(ElementId::from("surface")).bounds()
+        });
+        assert!(
+            (after.size.width - px(950.)).abs() < px(2.),
+            "未设 max_w 的弹窗向右拖动右边框应能加宽到 950px：before={before:?}, after={after:?}"
+        );
+        assert!(
+            (after.left() - before.left()).abs() < px(2.),
+            "向右拖动右边框时左边框应保持不动：before={before:?}, after={after:?}"
+        );
+    }
+
+    #[test]
+    fn build_decoded_images_downsamples_oversized_preview_and_keeps_full() {
+        let large_buf = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([10, 20, 30, 255]));
+        let large_full = Arc::new(RenderImage::new([image::Frame::new(large_buf)]));
+        let pair = build_decoded_images(Arc::clone(&large_full), Some((1000, 800)));
+        assert_eq!(pair.full.size(0).width.0, 2000);
+        assert_eq!(pair.full.size(0).height.0, 1000);
+        assert_eq!(pair.preview.size(0).width.0, 1000);
+        assert_eq!(pair.preview.size(0).height.0, 500);
+
+        let small_buf = image::RgbaImage::from_pixel(800, 400, image::Rgba([10, 20, 30, 255]));
+        let small_full = Arc::new(RenderImage::new([image::Frame::new(small_buf)]));
+        let same = build_decoded_images(Arc::clone(&small_full), Some((1000, 800)));
+        assert!(Arc::ptr_eq(&same.preview, &same.full));
+    }
+
+    #[gpui_kit::test]
+    fn doc_sequence_state_defers_adjacent_prewarm_until_current_page_settles(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut png_bytes = Vec::new();
+        let buffer = image::RgbaImage::from_pixel(4, 4, image::Rgba([0x11, 0x22, 0x33, 0xff]));
+        image::DynamicImage::ImageRgba8(buffer)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("编码测试 PNG");
+        let shared = Arc::new(Image::from_bytes(ImageFormat::Png, png_bytes));
+        let p1 = PathBuf::from("/tmp/evidence/p1.png");
+        let p2 = PathBuf::from("/tmp/evidence/p2.png");
+
+        let state = cx.update(|cx| {
+            let img = Arc::clone(&shared);
+            let state = DocSequenceState::new(
+                vec![
+                    DocFile {
+                        name: SharedString::from("p1.png"),
+                        path: p1.clone(),
+                        markdown: SharedString::from("![p1](p1.png)"),
+                        kind: SharedString::from("图片"),
+                        updated: SharedString::from("2026-12-30 14:00"),
+                        size: SharedString::from("1 KB"),
+                        related: Vec::new(),
+                    },
+                    DocFile {
+                        name: SharedString::from("p2.png"),
+                        path: p2.clone(),
+                        markdown: SharedString::from("![p2](p2.png)"),
+                        kind: SharedString::from("图片"),
+                        updated: SharedString::from("2026-12-30 14:00"),
+                        size: SharedString::from("1 KB"),
+                        related: Vec::new(),
+                    },
+                ],
+                |_, _, _| {},
+                move |_| Some(Arc::clone(&img)),
+                cx,
+            );
+            state.update(cx, |dialog, cx| {
+                let slots = dialog.current_render_slots(Some((1200, 800)), cx);
+                assert_eq!(slots.len(), 1);
+                assert!(matches!(slots[0], ImageRenderSlot::Loading));
+                assert!(
+                    !dialog.rendered_images.contains(&p2),
+                    "当前页尚未解码完成前不得启动相邻页预热"
+                );
+            });
+            state
+        });
+
+        cx.run_until_parked();
+        cx.update(|cx| {
+            state.update(cx, |dialog, _| {
+                assert!(matches!(
+                    dialog.rendered_images.get(&p1),
+                    Some(ImageRenderSlot::Ready(_))
+                ));
+                assert!(
+                    matches!(
+                        dialog.rendered_images.get(&p2),
+                        Some(ImageRenderSlot::Ready(_))
+                    ),
+                    "当前页解码完成后应自动预热相邻页"
+                );
+            });
+        });
     }
 }

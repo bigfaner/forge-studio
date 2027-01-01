@@ -113,14 +113,44 @@ mod tests {
         for name in scanned_source_files() {
             let text = std::fs::read_to_string(&name).expect("源文件应可读");
             let cleaned = strip_strings_comments_and_test_mods(&text);
-            for variant in ["ClaudeCode", "Antigravity", "Codex"] {
+            for variant in ["ClaudeCode", "Antigravity", "Codex", "Pi", "OpenCode"] {
                 assert!(
-                    !cleaned.contains(variant),
+                    !contains_identifier_word(&cleaned, variant),
                     "{} 不应出现应用变体名 {variant}（字符串字面量与 cfg(test) 内除外）",
                     name.display()
                 );
             }
         }
+    }
+
+    #[test]
+    fn identifier_word_match_avoids_substrings() {
+        assert!(!contains_identifier_word("Pipe", "Pi"));
+        assert!(!contains_identifier_word("Pid", "Pi"));
+        assert!(!contains_identifier_word("Pi_2", "Pi"));
+        assert!(contains_identifier_word("Pi", "Pi"));
+        assert!(contains_identifier_word("Agent::Pi", "Pi"));
+        assert!(contains_identifier_word("Pipe Agent::Pi,", "Pi"));
+    }
+
+    fn contains_identifier_word(text: &str, word: &str) -> bool {
+        let bytes = text.as_bytes();
+        let mut start = 0;
+        while let Some(offset) = text[start..].find(word) {
+            let idx = start + offset;
+            let end = idx + word.len();
+            let left_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
+            let right_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+            if left_ok && right_ok {
+                return true;
+            }
+            start = idx + 1;
+        }
+        false
+    }
+
+    fn is_ident_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_'
     }
 
     fn scanned_source_files() -> Vec<PathBuf> {

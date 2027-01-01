@@ -16,15 +16,9 @@ pub struct FrontmatterEntry {
 
 #[must_use]
 pub fn split_frontmatter(source: &str) -> Option<(Vec<FrontmatterEntry>, &str)> {
-    let body_start = source.strip_prefix("---\n")?;
-    let closing = body_start.find("\n---")?;
-    let rest = body_start[closing + 1..].strip_prefix("---")?;
-    if !rest.is_empty() && !rest.starts_with('\n') {
-        return None;
-    }
-    let body = rest.strip_prefix('\n').unwrap_or(rest);
-    let body = body.trim_start_matches('\n');
-    let entries = frontmatter_entries(&body_start[..closing])?;
+    let (fm, body) = forge_infra::frontmatter::split(source)?;
+    let body = body.trim_start_matches(['\r', '\n']);
+    let entries = frontmatter_entries(fm)?;
     (!entries.is_empty()).then_some((entries, body))
 }
 
@@ -222,6 +216,17 @@ mod tests {
         assert_eq!(entries[0].value, "read\nwrite");
         assert_eq!(entries[1].value, "第一行\n第二行");
         assert_eq!(entries[2].value, "折叠一段 折叠二段\n新段落");
+    }
+
+    #[test]
+    fn splits_crlf_frontmatter() {
+        let (entries, body) =
+            split_frontmatter("---\r\nname: demo\r\ndescription: 说明\r\n---\r\n\r\n# 正文\r\n")
+                .expect("crlf frontmatter");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].key, "name");
+        assert_eq!(entries[1].value, "说明");
+        assert_eq!(body, "# 正文\r\n");
     }
 
     #[test]

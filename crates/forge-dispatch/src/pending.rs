@@ -4,13 +4,17 @@
 
 use std::collections::HashMap;
 
+use forge_infra::ports::Clock;
 use forge_spec::service::AwaitingItem;
+use forge_task::audit::AuditActor;
+use forge_task::machines::TaskStatus;
+use forge_task::transition::{TransitionInput, transition_human};
 use rusqlite::{Connection, params, params_from_iter};
 
-use crate::attempts;
+use crate::attempts::{self, AttemptClaimedPayload, AttemptReleasedPayload};
 use crate::errors::DispatchError;
 use crate::escalations;
-use crate::events::{DispatchEvent, EventType, Stream};
+use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType, Stream};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingKind {
@@ -122,11 +126,11 @@ fn input_undelivered(events: &[DispatchEvent], tasks: &TaskIndex) -> Vec<Pending
                 .to_owned(),
             phase: "dispatch",
             reason: Some(format!(
-                "任务 {} 派发尚未收到 Worker 启动信号",
+                "未收到 Worker 启动信号：请核实外部会话是否正在执行任务 {}",
                 record.claim.local_id
             )),
             ref_paths: tasks.ref_paths_of(&record.claim.task_id),
-            actions: vec!["重试", "转中断"],
+            actions: vec!["忽略", "转待处理", "转中断"],
         })
         .collect();
     rows.sort_by(|a, b| a.key.cmp(&b.key));
@@ -138,9 +142,88 @@ fn worker_signal_received(events: &[DispatchEvent], attempt_id: &str) -> bool {
         event.entity_id.as_deref() == Some(attempt_id)
             && matches!(
                 event.event_type,
-                EventType::AttemptWorkerStarted | EventType::AttemptWorkerStopped
+                EventType::AttemptWorkerStarted
+                    | EventType::AttemptWorkerStopped
+                    | EventType::AttemptInputIgnored
             )
     })
+}
+
+fn load_attempt_claim(
+    conn: &Connection,
+    project_key: &str,
+    attempt_id: &str,
+) -> Result<(String, AttemptClaimedPayload), DispatchError> {
+    let (slug, payload_json): (Option<String>, String) = conn.query_row(
+        "SELECT slug, payload_json FROM dispatch_events \
+         WHERE project_key = ?1 AND event_type = ?2 AND entity_id = ?3 \
+         ORDER BY seq DESC LIMIT 1",
+        params![project_key, EventType::AttemptClaimed.as_str(), attempt_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let slug = slug
+        .filter(|s| !s.is_empty())
+        .ok_or(DispatchError::SlugConstraint(Stream::Attempt))?;
+    let payload: AttemptClaimedPayload = serde_json::from_str(&payload_json)?;
+    Ok((slug, payload))
+}
+
+/// 忽略「输入未送达」提示：确认外部 Worker 正在执行，仅从待裁决移除此条目，不改变任务状态。
+pub fn ignore_undelivered_attempt(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    attempt_id: &str,
+) -> Result<(), DispatchError> {
+    let (slug, claim) = load_attempt_claim(conn, project_key, attempt_id)?;
+    EventLog::new(conn, clock).append(&DispatchAppend {
+        project_key: project_key.to_owned(),
+        slug: Some(slug),
+        event_type: EventType::AttemptInputIgnored,
+        entity_id: Some(attempt_id.to_owned()),
+        session_id: None,
+        payload: serde_json::json!({
+            "task_id": claim.task_id,
+            "local_id": claim.local_id,
+        }),
+    })?;
+    Ok(())
+}
+
+/// 处置「输入未送达」尝试：按人工选择将任务转入目标状态（`pending` / `interrupted`）并同事务释放 attempt 占用。
+pub fn settle_undelivered_attempt(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    attempt_id: &str,
+    to_status: TaskStatus,
+    reason: &str,
+) -> Result<(), DispatchError> {
+    let (slug, claim) = load_attempt_claim(conn, project_key, attempt_id)?;
+    transition_human(
+        conn,
+        clock,
+        &TransitionInput {
+            project_key,
+            task_id: &claim.task_id,
+            to_status,
+            reason,
+        },
+        AuditActor::Ui,
+    )?;
+    EventLog::new(conn, clock).append(&DispatchAppend {
+        project_key: project_key.to_owned(),
+        slug: Some(slug),
+        event_type: EventType::AttemptReleased,
+        entity_id: Some(attempt_id.to_owned()),
+        session_id: None,
+        payload: serde_json::to_value(AttemptReleasedPayload {
+            task_id: claim.task_id,
+            local_id: claim.local_id,
+            reason: reason.to_owned(),
+        })?,
+    })?;
+    Ok(())
 }
 
 fn escalation_priority(kind: &str) -> Option<u8> {

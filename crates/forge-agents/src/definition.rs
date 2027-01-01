@@ -7,14 +7,24 @@ pub enum Agent {
     ClaudeCode,
     Antigravity,
     Codex,
+    Pi,
+    OpenCode,
 }
 
-pub const AGENTS: [Agent; 3] = [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex];
+pub const AGENTS: [Agent; 5] = [
+    Agent::ClaudeCode,
+    Agent::Antigravity,
+    Agent::Codex,
+    Agent::Pi,
+    Agent::OpenCode,
+];
 
 const _: () = assert!(
     Agent::ClaudeCode as usize == 0
         && Agent::Antigravity as usize == 1
         && Agent::Codex as usize == 2
+        && Agent::Pi as usize == 3
+        && Agent::OpenCode as usize == 4
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +176,10 @@ impl HookEntry {
 pub enum HooksShape {
     HooksKey,
     TopLevelKey(&'static str),
+    ManagedScript {
+        marker: &'static str,
+        template: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,11 +259,13 @@ impl InstallDefinition {
 impl Agent {
     #[must_use]
     pub const fn definition(self) -> &'static AgentDefinition {
-        use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX};
+        use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX, OPENCODE, PI};
         match self {
             Self::ClaudeCode => &CLAUDE_CODE,
             Self::Antigravity => &ANTIGRAVITY,
             Self::Codex => &CODEX,
+            Self::Pi => &PI,
+            Self::OpenCode => &OPENCODE,
         }
     }
 }
@@ -260,10 +276,16 @@ mod tests {
     use crate::format::{DecisionTemplate, EnvelopeFill, MarkdownRules, McpFormat, TomlRules};
 
     #[test]
-    fn agents_holds_exactly_three_variants_in_declaration_order() {
+    fn agents_holds_exactly_five_variants_in_declaration_order() {
         assert_eq!(
             AGENTS,
-            [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex]
+            [
+                Agent::ClaudeCode,
+                Agent::Antigravity,
+                Agent::Codex,
+                Agent::Pi,
+                Agent::OpenCode
+            ]
         );
     }
 
@@ -271,9 +293,9 @@ mod tests {
     fn definition_has_expected_identity_install_builtin_and_hook_slots() {
         for (((agent, cli_name), display_name), extension) in AGENTS
             .iter()
-            .zip(["claude", "agy", "codex"])
-            .zip(["Claude Code", "Antigravity", "Codex"])
-            .zip(["md", "md", "toml"])
+            .zip(["claude", "agy", "codex", "pi", "opencode"])
+            .zip(["Claude Code", "Antigravity", "Codex", "Pi", "OpenCode"])
+            .zip(["md", "md", "toml", "md", "md"])
         {
             let AgentDefinition {
                 identity,
@@ -502,6 +524,14 @@ mod tests {
                 HintScope::ProjectOnly
             ]
         );
+        assert_eq!(
+            scopes(Agent::Pi),
+            vec![HintScope::Always, HintScope::ProjectOnly]
+        );
+        assert_eq!(
+            scopes(Agent::OpenCode),
+            vec![HintScope::Always, HintScope::Always]
+        );
     }
 
     #[test]
@@ -614,6 +644,38 @@ mod tests {
             Agent::Codex.definition().install.expert_tool_map.entries,
             &[] as &[(&str, &[&str])]
         );
+        assert_eq!(
+            Agent::OpenCode.definition().install.expert_tool_map.entries,
+            &[] as &[(&str, &[&str])]
+        );
+        let pi = Agent::Pi.definition().install.expert_tool_map.entries;
+        assert_eq!(
+            pi,
+            &[
+                ("read", &["read"] as &[&str]),
+                ("grep", &["grep"]),
+                ("glob", &["find", "ls"]),
+                ("edit", &["edit"]),
+                ("write", &["write"]),
+                ("pwsh", &["bash"]),
+                ("todo_write", &[]),
+                ("job_list", &[]),
+                ("job_output", &[]),
+                ("job_kill", &[]),
+                ("submit_task", &["mcp__forge__submit_task"]),
+                ("query_task", &["mcp__forge__query_task"]),
+                ("task_stats", &["mcp__forge__task_stats"]),
+                ("list_tasks", &["mcp__forge__list_tasks"]),
+                ("submit_triage", &["mcp__forge__submit_triage"]),
+                ("get_bug", &["mcp__forge__get_bug"]),
+                ("list_bugs", &["mcp__forge__list_bugs"]),
+                ("record_bug", &["mcp__forge__record_bug"]),
+                ("resolve_bug", &["mcp__forge__resolve_bug"]),
+                ("knowledge_search", &["mcp__forge__knowledge_search"]),
+                ("knowledge_browse", &["mcp__forge__knowledge_browse"]),
+                ("knowledge_read", &["mcp__forge__knowledge_read"]),
+            ]
+        );
     }
 
     #[test]
@@ -621,6 +683,8 @@ mod tests {
         let claude = Agent::ClaudeCode.definition().install.expert_file;
         let agy = Agent::Antigravity.definition().install.expert_file;
         let codex = Agent::Codex.definition().install.expert_file;
+        let pi = Agent::Pi.definition().install.expert_file;
+        let opencode = Agent::OpenCode.definition().install.expert_file;
         assert_eq!(
             claude,
             ExpertFileLayout {
@@ -642,6 +706,20 @@ mod tests {
                 nested_file: None
             }
         );
+        assert_eq!(
+            pi,
+            ExpertFileLayout {
+                extension: "md",
+                nested_file: None
+            }
+        );
+        assert_eq!(
+            opencode,
+            ExpertFileLayout {
+                extension: "md",
+                nested_file: None
+            }
+        );
     }
 
     #[test]
@@ -653,6 +731,8 @@ mod tests {
                     McpFormat::Registry
                     | McpFormat::JsonEntry
                     | McpFormat::JsonEntryWithEagerTools
+                    | McpFormat::JsonEntryWithDirectExposure
+                    | McpFormat::OpenCodeJson
                     | McpFormat::Toml => {}
                 }
             }
@@ -661,6 +741,7 @@ mod tests {
                 ExpertFormat::Markdown(MarkdownRules {
                     tools_inline: _,
                     extra_fields: _,
+                    readonly_deny_actions: _,
                 })
                 | ExpertFormat::Toml(TomlRules {
                     readonly_sandbox_mode: _,

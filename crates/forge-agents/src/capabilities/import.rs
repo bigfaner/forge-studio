@@ -324,24 +324,18 @@ fn rewrite_skill_frontmatter_name(text: &str, name: &str) -> Result<String, Capa
         if let Some(updated) = replace_frontmatter_name(text, name) {
             return Ok(updated);
         }
-        let (prefix, rest) = if let Some(rest) = text.strip_prefix("---\r\n") {
-            ("---\r\n", rest)
-        } else {
-            ("---\n", text.strip_prefix("---\n").unwrap_or(""))
-        };
-        let has_closing =
-            rest.contains("\n---\n") || rest.contains("\n---\r\n") || rest.ends_with("\n---");
-        if !has_closing {
-            return Err(CapabilityError::Render(
-                crate::RenderError::MalformedFrontmatter,
-            ));
-        }
-        let line_end = if prefix.ends_with("\r\n") {
+        let parts = forge_infra::frontmatter::split_parts(text).ok_or(CapabilityError::Render(
+            crate::RenderError::MalformedFrontmatter,
+        ))?;
+        let line_end = if parts.opening.ends_with("\r\n") {
             "\r\n"
         } else {
             "\n"
         };
-        return Ok(format!("{prefix}name: {name}{line_end}{rest}"));
+        return Ok(format!(
+            "{}name: {name}{line_end}{}{}",
+            parts.opening, parts.frontmatter, parts.closing_and_body
+        ));
     }
     Ok(format!("---\nname: {name}\n---\n{text}"))
 }
@@ -1424,25 +1418,11 @@ fn rewrite_staged_frontmatter_name(
 }
 
 fn replace_frontmatter_name(text: &str, name: &str) -> Option<String> {
-    let (prefix, rest) = if let Some(rest) = text.strip_prefix("---\r\n") {
-        ("---\r\n", rest)
-    } else {
-        ("---\n", text.strip_prefix("---\n")?)
-    };
-    let (fm_end, suffix_start) = rest
-        .find("\n---\n")
-        .map(|pos| (pos, pos))
-        .or_else(|| rest.find("\n---\r\n").map(|pos| (pos, pos)))
-        .or_else(|| {
-            rest.ends_with("\n---")
-                .then(|| (rest.len() - 4, rest.len() - 4))
-        })?;
-    let frontmatter = &rest[..fm_end];
-    let suffix = &rest[suffix_start..];
+    let parts = forge_infra::frontmatter::split_parts(text)?;
     let mut replaced = false;
     let mut out = String::with_capacity(text.len() + name.len());
-    out.push_str(prefix);
-    for segment in frontmatter.split_inclusive('\n') {
+    out.push_str(parts.opening);
+    for segment in parts.frontmatter.split_inclusive('\n') {
         let (line, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
             (stripped, "\r\n")
         } else if let Some(stripped) = segment.strip_suffix('\n') {
@@ -1466,7 +1446,7 @@ fn replace_frontmatter_name(text: &str, name: &str) -> Option<String> {
     if !replaced {
         return None;
     }
-    out.push_str(suffix);
+    out.push_str(parts.closing_and_body);
     Some(out)
 }
 

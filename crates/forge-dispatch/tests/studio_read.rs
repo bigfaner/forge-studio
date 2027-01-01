@@ -414,6 +414,7 @@ fn claim(
             project_key: KEY,
             slug,
             session_id: SESSION,
+            worktree: None,
         },
     )
     .expect("claim step");
@@ -2798,4 +2799,520 @@ fn pending_five_places_parity_with_awaiting_approval_and_reason() {
     assert_eq!(tree.pending_count, expected);
     assert_eq!(overview.pending_decisions, expected);
     assert_eq!(overview.active_specs, 3);
+}
+
+#[cfg(test)]
+fn explain_details(conn: &rusqlite::Connection, sql: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("prepare explain");
+    let count = stmt.column_count();
+    stmt.query_map([], |row| row.get::<_, String>(count - 1))
+        .expect("query explain")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect explain")
+}
+
+#[cfg(test)]
+fn seed_in_progress_spec_with_task(
+    shared: &forge_db::SharedConn,
+    writer: &FsDocWriter,
+    project_key: &str,
+    slug: &str,
+    title: &str,
+    at_str: &str,
+) {
+    let specs = SpecService::from_shared(Arc::clone(shared));
+    let at = clock_at(at_str).now();
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: project_key.to_owned(),
+                slug: slug.to_owned(),
+                title: title.to_owned(),
+                tiers: Some(vec!["internal-api".to_owned()]),
+                milestone_id: None,
+                doc_rel_path: None,
+                doc_content: None,
+                goals: vec![GoalInput {
+                    title: "目标".to_owned(),
+                    brief: None,
+                    acs: vec!["AC1".to_owned()],
+                }],
+            },
+            writer,
+            at,
+        )
+        .expect("create_spec");
+    for (target, actor) in [
+        (SpecStatus::AwaitingApproval, TransitionActor::PluginTool),
+        (SpecStatus::Approved, TransitionActor::Ui),
+        (SpecStatus::InProgress, TransitionActor::PluginTool),
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: project_key.to_owned(),
+                    slug: slug.to_owned(),
+                    to: target,
+                    note: None,
+                    actor,
+                },
+                writer,
+                at,
+            )
+            .expect("transition_spec");
+    }
+    let conn = lock(shared);
+    add_task(
+        &conn,
+        &clock_at(at_str),
+        &AddTaskInput {
+            project_key,
+            slug,
+            title: &format!("{title} 任务"),
+            brief: Some("简报"),
+            acceptance_criteria_json: Some(r#"["AC1"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add_task");
+}
+
+#[test]
+fn project_schedule_empty_project_returns_empty_view() {
+    let fx = fixture();
+    let view = fx
+        .reader
+        .project_schedule(&ProjectInput {
+            project_key: "empty-proj".to_owned(),
+        })
+        .expect("project_schedule");
+    assert_eq!(
+        view.open,
+        [] as [forge_dispatch::studio_read::OpenScheduleView; 0]
+    );
+    assert_eq!(
+        view.history,
+        [] as [forge_dispatch::studio_read::ClosedScheduleSummary; 0]
+    );
+    let specs = fx
+        .reader
+        .schedulable_specs(&ProjectInput {
+            project_key: "empty-proj".to_owned(),
+        })
+        .expect("schedulable_specs");
+    assert_eq!(
+        specs,
+        [] as [forge_dispatch::studio_read::SchedulableSpecRow; 0]
+    );
+}
+
+#[cfg(test)]
+fn seed_multi_chain_schedule_fixture(
+    shared: &forge_db::SharedConn,
+    writer: &FsDocWriter,
+) -> (String, String) {
+    for (slug, title) in [
+        ("c1-a", "链一甲"),
+        ("c1-b", "链一乙"),
+        ("c2-a", "链二甲"),
+        ("c2-b", "链二乙"),
+        ("c3-a", "链三甲"),
+        ("other-a", "他项目"),
+    ] {
+        let project = if slug == "other-a" { OTHER_KEY } else { KEY };
+        seed_in_progress_spec_with_task(
+            shared,
+            writer,
+            project,
+            slug,
+            title,
+            "2026-06-01T08:00:00Z",
+        );
+    }
+
+    let mut conn = lock(shared);
+    let clk1 = clock_at("2026-06-01T08:01:00Z");
+    let log1 = forge_dispatch::schedule::ScheduleLog::new(&conn, &clk1);
+    let c1_id = log1
+        .create_chain(KEY, &["c1-a".to_owned(), "c1-b".to_owned()])
+        .expect("create c1")
+        .chain_id;
+    let c2_id = log1
+        .create_chain(KEY, &["c2-a".to_owned(), "c2-b".to_owned()])
+        .expect("create c2")
+        .chain_id;
+    let _c3_id = log1
+        .create_chain(KEY, &["c3-a".to_owned()])
+        .expect("create c3")
+        .chain_id;
+    let _other_id = log1
+        .create_chain(OTHER_KEY, &["other-a".to_owned()])
+        .expect("create other")
+        .chain_id;
+
+    let clk2 = clock_at("2026-06-01T08:02:00Z");
+    for (slug, session_id, worktree) in [
+        ("c1-a", "claude-code:s-c1", "/repo/wt-1"),
+        ("c2-a", "claude-code:s-c2", "/repo/wt-2"),
+    ] {
+        let receipt = claim_step(
+            &mut conn,
+            &clk2,
+            &ClaimStepInput {
+                project_key: KEY,
+                slug,
+                session_id,
+                worktree: Some(worktree),
+            },
+        )
+        .expect("claim");
+        assert!(matches!(receipt, ClaimReceipt::Claimed(_)));
+    }
+
+    forge_dispatch::schedule::ScheduleLog::new(&conn, &clk2)
+        .mark_node_done(KEY, "c2-a")
+        .expect("done c2-a");
+    (c1_id, c2_id)
+}
+
+#[cfg(test)]
+fn find_open_chain<'a>(
+    view: &'a forge_dispatch::studio_read::ProjectScheduleView,
+    chain_id: &str,
+) -> &'a forge_dispatch::studio_read::OpenScheduleView {
+    view.open
+        .iter()
+        .find(|c| c.chain_id == chain_id)
+        .expect("open chain")
+}
+
+#[cfg(test)]
+fn assert_conflict_after_same_worktree_claim(
+    shared: &forge_db::SharedConn,
+    reader: &SqliteStudioReader,
+    c1_id: &str,
+    c2_id: &str,
+) {
+    {
+        let mut conn = lock(shared);
+        let clk3 = clock_at("2026-06-01T08:03:00Z");
+        let receipt = claim_step(
+            &mut conn,
+            &clk3,
+            &ClaimStepInput {
+                project_key: KEY,
+                slug: "c2-b",
+                session_id: "claude-code:s-c2b",
+                worktree: Some("/repo/wt-1/"),
+            },
+        )
+        .expect("claim c2-b");
+        assert!(matches!(receipt, ClaimReceipt::Claimed(_)));
+    }
+    let view = reader
+        .project_schedule(&ProjectInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("project_schedule conflict");
+    assert!(find_open_chain(&view, c1_id).worktree_conflict);
+    assert!(find_open_chain(&view, c2_id).worktree_conflict);
+    let c3 = view
+        .open
+        .iter()
+        .find(|c| c.head.as_deref() == Some("c3-a"))
+        .expect("c3 after");
+    assert!(!c3.worktree_conflict);
+}
+
+#[test]
+fn project_schedule_multi_chain_worktree_projection_and_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("forge.db");
+    let shared = open_forge_db(&db_path);
+    let writer = FsDocWriter {
+        project_root: dir.path().to_path_buf(),
+    };
+    let (c1_id, c2_id) = seed_multi_chain_schedule_fixture(&shared, &writer);
+
+    let reader = SqliteStudioReader::new(&db_path);
+    let view = reader
+        .project_schedule(&ProjectInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("project_schedule");
+    assert_eq!(view.open.len(), 3);
+    assert_eq!(
+        view.history,
+        [] as [forge_dispatch::studio_read::ClosedScheduleSummary; 0]
+    );
+
+    let c1 = find_open_chain(&view, &c1_id);
+    assert_eq!(c1.head.as_deref(), Some("c1-a"));
+    assert_eq!(c1.worktree.as_deref(), Some("/repo/wt-1"));
+    assert!(!c1.worktree_conflict);
+    assert_eq!(c1.nodes.len(), 2);
+    assert_eq!(c1.nodes[0].title, "链一甲");
+    assert_eq!(c1.nodes[0].spec_status.as_deref(), Some("in_progress"));
+    assert_eq!((c1.nodes[0].task_done, c1.nodes[0].task_total), (0, 1));
+    assert!(c1.nodes[0].is_head);
+    assert!(!c1.nodes[0].done);
+
+    let c2 = find_open_chain(&view, &c2_id);
+    assert_eq!(c2.head.as_deref(), Some("c2-b"));
+    assert_eq!(c2.worktree.as_deref(), Some("/repo/wt-2"));
+    assert!(!c2.worktree_conflict);
+    assert!(c2.nodes[0].done);
+    assert!(c2.nodes[1].is_head);
+
+    let c3 = view
+        .open
+        .iter()
+        .find(|c| c.head.as_deref() == Some("c3-a"))
+        .expect("c3");
+    assert_eq!(c3.worktree, None);
+    assert!(!c3.worktree_conflict);
+
+    assert_conflict_after_same_worktree_claim(&shared, &reader, &c1_id, &c2_id);
+}
+
+#[test]
+fn project_schedule_history_reverse_chronological_with_auto_and_manual_close() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("forge.db");
+    let shared = open_forge_db(&db_path);
+    {
+        let conn = lock(&shared);
+        let clk1 = clock_at("2026-06-01T08:00:00Z");
+        let log1 = forge_dispatch::schedule::ScheduleLog::new(&conn, &clk1);
+        let c1 = log1
+            .create_chain(KEY, &["h1-a".to_owned()])
+            .expect("create h1")
+            .chain_id;
+        let c2 = log1
+            .create_chain(KEY, &["h2-a".to_owned(), "h2-b".to_owned()])
+            .expect("create h2")
+            .chain_id;
+
+        let clk2 = clock_at("2026-06-01T08:05:00Z");
+        let log2 = forge_dispatch::schedule::ScheduleLog::new(&conn, &clk2);
+        log2.mark_node_done(KEY, "h1-a").expect("auto complete h1");
+
+        let clk3 = clock_at("2026-06-01T08:10:00Z");
+        let log3 = forge_dispatch::schedule::ScheduleLog::new(&conn, &clk3);
+        log3.stop_chain(KEY, Some(&c2), "人工提前停止", false)
+            .expect("manual stop h2");
+        let _ = c1;
+    }
+
+    let reader = SqliteStudioReader::new(&db_path);
+    let view = reader
+        .project_schedule(&ProjectInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("project_schedule");
+    assert_eq!(
+        view.open,
+        [] as [forge_dispatch::studio_read::OpenScheduleView; 0]
+    );
+    assert_eq!(view.history.len(), 2);
+    assert_eq!(view.history[0].slugs, vec!["h2-a", "h2-b"]);
+    assert_eq!(view.history[0].done, [] as [String; 0]);
+    assert_eq!(
+        view.history[0].close_kind,
+        forge_dispatch::studio_read::ScheduleCloseKind::ManualStopped
+    );
+    assert_eq!(view.history[0].reason.as_deref(), Some("人工提前停止"));
+
+    assert_eq!(view.history[1].slugs, vec!["h1-a"]);
+    assert_eq!(view.history[1].done, vec!["h1-a"]);
+    assert_eq!(
+        view.history[1].close_kind,
+        forge_dispatch::studio_read::ScheduleCloseKind::AutoCompleted
+    );
+    assert_eq!(
+        view.history[1].reason.as_deref(),
+        Some(forge_dispatch::schedule::CHAIN_COMPLETED_REASON)
+    );
+}
+
+#[test]
+fn schedulable_specs_filters_in_progress_and_approved_in_sql_with_task_counts() {
+    let fx = fixture();
+    let writer = FsDocWriter {
+        project_root: fx.dir.path().to_path_buf(),
+    };
+    let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+    let at = clock_at("2026-06-01T09:00:00Z").now();
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: KEY.to_owned(),
+                slug: "sched-approved".to_owned(),
+                title: "已批准规格".to_owned(),
+                tiers: Some(vec!["internal-api".to_owned()]),
+                milestone_id: None,
+                doc_rel_path: None,
+                doc_content: None,
+                goals: vec![GoalInput {
+                    title: "G".to_owned(),
+                    brief: None,
+                    acs: vec!["AC1".to_owned()],
+                }],
+            },
+            &writer,
+            at,
+        )
+        .expect("create approved");
+    for (target, actor) in [
+        (SpecStatus::AwaitingApproval, TransitionActor::PluginTool),
+        (SpecStatus::Approved, TransitionActor::Ui),
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: KEY.to_owned(),
+                    slug: "sched-approved".to_owned(),
+                    to: target,
+                    note: None,
+                    actor,
+                },
+                &writer,
+                at,
+            )
+            .expect("transition approved");
+    }
+    seed_in_progress_spec_with_task(
+        &fx.shared,
+        &writer,
+        KEY,
+        "sched-in-progress",
+        "进行中规格",
+        "2026-06-01T09:01:00Z",
+    );
+
+    let rows = fx
+        .reader
+        .schedulable_specs(&ProjectInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("schedulable_specs");
+    let slugs: Vec<&str> = rows.iter().map(|r| r.slug.as_str()).collect();
+    assert_eq!(slugs, vec!["sched-in-progress", "sched-approved"]);
+    assert_eq!(rows[0].status, "in_progress");
+    assert_eq!((rows[0].task_done, rows[0].task_total), (0, 1));
+    assert_eq!(rows[1].status, "approved");
+    assert_eq!((rows[1].task_done, rows[1].task_total), (0, 0));
+}
+
+#[test]
+fn project_schedule_explain_query_plan_uses_v3_and_scope_indexes() {
+    let fx = fixture();
+    let conn = lock(&fx.shared);
+
+    let scope_plan = explain_details(
+        &conn,
+        "SELECT seq, id, project_key, slug, stream, event_type, entity_id, session_id, payload_json, created_at
+         FROM dispatch_events
+         WHERE project_key = 'proj-a' AND stream = 'schedule' AND slug IS NULL
+         ORDER BY seq ASC",
+    );
+    let scope_joined = scope_plan.join(" | ");
+    assert!(
+        scope_joined.contains("idx_dispatch_events_scope"),
+        "expected idx_dispatch_events_scope in plan: {scope_joined}"
+    );
+    assert!(
+        !scope_joined.contains("SCAN dispatch_events"),
+        "unexpected full scan in scope plan: {scope_joined}"
+    );
+
+    let wt_plan = explain_details(
+        &conn,
+        "SELECT seq, json_extract(payload_json, '$.worktree') AS worktree
+         FROM dispatch_events INDEXED BY idx_dispatch_events_attempt_claimed
+         WHERE project_key = 'proj-a'
+           AND slug = 'spec-linked-a'
+           AND stream = 'attempt'
+           AND event_type = 'attempt.claimed'
+           AND json_extract(payload_json, '$.worktree') IS NOT NULL
+           AND length(trim(json_extract(payload_json, '$.worktree'))) > 0
+         ORDER BY seq DESC
+         LIMIT 1",
+    );
+    let wt_joined = wt_plan.join(" | ");
+    assert!(
+        wt_joined.contains("idx_dispatch_events_attempt_claimed"),
+        "expected idx_dispatch_events_attempt_claimed in plan: {wt_joined}"
+    );
+    assert!(
+        !wt_joined.contains("SCAN dispatch_events"),
+        "unexpected full scan in worktree plan: {wt_joined}"
+    );
+}
+
+#[test]
+fn spec_detail_card_projects_standalone_evidence_for_unmatched_evidence_tasks() {
+    let fx = fixture();
+    let at = clock_at("2026-06-01T08:00:00.000Z");
+    let shot_dir = fx.dir.path().join("walkthrough");
+    std::fs::create_dir_all(&shot_dir).expect("mkdir");
+    let shot = shot_dir.join("shot.png");
+    std::fs::write(&shot, b"png").expect("write png");
+
+    let added = add_task_at(
+        &fx.shared,
+        &at,
+        "spec-linked-a",
+        "独立真机走查",
+        Some("独立真机走查并输出截图证据"),
+    );
+    {
+        let mut guard = lock(&fx.shared);
+        let pass = |_: &rusqlite::Connection| Ok(true);
+        forge_task::claim::claim(
+            &mut guard,
+            &at,
+            &forge_task::claim::ClaimInput {
+                project_key: KEY,
+                slug: "spec-linked-a",
+                session_id: SESSION,
+                local_id: Some(&added.local_id),
+                predicate: Some(&pass),
+            },
+        )
+        .expect("claim standalone task");
+    }
+    let shot_str = shot.to_string_lossy().into_owned();
+    settle(
+        &fx.shared,
+        &at,
+        "spec-linked-a",
+        &added.local_id,
+        true,
+        &[&shot_str],
+        Some(fx.dir.path()),
+    );
+
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    assert_eq!(card.standalone_evidence.len(), 1);
+    assert_eq!(card.standalone_evidence[0].task_id, added.task_id);
+    assert!(
+        card.standalone_evidence[0]
+            .artifacts
+            .iter()
+            .any(|path| path.ends_with("shot.png"))
+    );
 }

@@ -1904,6 +1904,7 @@ fn build_worker_inspector_fixture() {
             project_key: PROJECT_KEY,
             slug: INSP_SLUG,
             session_id: INSP_SESSION,
+            worktree: None,
         },
     )
     .expect("夹具领取任务")

@@ -42,6 +42,7 @@ pub(crate) const CLAUDE_CODE: AgentDefinition = AgentDefinition {
         expert: ExpertFormat::Markdown(MarkdownRules {
             tools_inline: true,
             extra_fields: &[],
+            readonly_deny_actions: &[],
         }),
         expert_file: ExpertFileLayout {
             extension: "md",

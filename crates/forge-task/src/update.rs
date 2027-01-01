@@ -8,7 +8,7 @@
 //! 字段整体置换的形制校验（判据、档位、范围、上下文、专家键）对齐 `add.rs` 的口径；
 //! 事务内被拒（悬空依赖、remove 非前置、成环）走事务回滚，效果等同零写入。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use chrono::SecondsFormat;
@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
-use crate::machines::{TaskStatus, parse_status};
+use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::TaskRepo;
 
 #[derive(Debug)]
@@ -454,11 +454,8 @@ fn scope_issue(json: &str) -> Option<String> {
             let Some(path) = entry.as_str() else {
                 return Some(format!("scope.{key} 含非字符串条目"));
             };
-            if path.is_empty() {
-                return Some(format!("scope.{key} 含空路径"));
-            }
-            if is_absolute_path(path) {
-                return Some(format!("scope.{key} 含绝对路径 '{path}'"));
+            if let Err(detail) = validate_scope_path(path) {
+                return Some(format!("scope.{key} {detail}"));
             }
             if !seen_paths.insert(path) {
                 return Some(format!("路径 '{path}' 跨列表重复"));
@@ -468,10 +465,22 @@ fn scope_issue(json: &str) -> Option<String> {
     None
 }
 
+pub fn validate_scope_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("含空路径".to_owned());
+    }
+    if is_absolute_path(path) {
+        return Err(format!("含绝对路径 '{path}'"));
+    }
+    if path.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(format!("含越界路径段 '..' '{path}'"));
+    }
+    Ok(())
+}
+
 fn is_absolute_path(path: &str) -> bool {
     let bytes = path.as_bytes();
-    bytes[0] == b'/'
-        || bytes[0] == b'\\'
+    bytes.first().is_some_and(|&b| b == b'/' || b == b'\\')
         || (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
 }
 
@@ -529,4 +538,236 @@ fn local_label(conn: &Connection, task_id: &str) -> Result<String, TaskError> {
     Ok(TaskRepo::new(conn)
         .local_id_of(task_id)?
         .unwrap_or_else(|| task_id.to_owned()))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScopeDelta {
+    #[serde(default)]
+    pub created: Vec<String>,
+    #[serde(default)]
+    pub modified: Vec<String>,
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct ExpandScopeInput<'a> {
+    pub project_key: &'a str,
+    pub slug: &'a str,
+    pub local_id: &'a str,
+    pub scope_add: &'a ScopeDelta,
+    pub reason: &'a str,
+    pub session_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpandScopeOutcome {
+    pub task_id: String,
+    pub local_id: String,
+    pub merged_scope_json: String,
+    pub added_count: usize,
+}
+
+pub fn expand_scope_and_restore_in_tx(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &ExpandScopeInput<'_>,
+) -> Result<ExpandScopeOutcome, TaskError> {
+    validate_scope_delta(input.local_id, input.scope_add)?;
+
+    let repo = TaskRepo::new(conn);
+    let task_id = repo
+        .container_task_id(input.project_key, input.slug, input.local_id)?
+        .ok_or_else(|| TaskError::TaskNotFound {
+            project_key: input.project_key.to_owned(),
+            task_id: input.local_id.to_owned(),
+        })?;
+    let from_raw = repo
+        .status_of(input.project_key, &task_id)?
+        .ok_or_else(|| TaskError::TaskNotFound {
+            project_key: input.project_key.to_owned(),
+            task_id: input.local_id.to_owned(),
+        })?;
+    let from = parse_status(&from_raw)?;
+    if from != TaskStatus::Blocked {
+        return Err(TaskError::TaskLocked {
+            task_id: input.local_id.to_owned(),
+            status: from.as_str().to_owned(),
+        });
+    }
+
+    assert_expand_scope_transition()?;
+
+    let existing_json: Option<String> = conn
+        .query_row(
+            "SELECT scope_json FROM task_tasks WHERE id = ?1 AND project_key = ?2",
+            params![task_id, input.project_key],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let existing = match existing_json.as_deref().map(str::trim) {
+        None | Some("" | "null") => ScopeDelta::default(),
+        Some(raw) => serde_json::from_str::<ScopeDelta>(raw)
+            .map_err(|err| scope_err(input.local_id, format!("既有 scope_json 解析失败: {err}")))?,
+    };
+
+    let (merged, added_count) = merge_scope_delta(input.local_id, &existing, input.scope_add)?;
+    let merged_scope_json = serde_json::to_string(&merged)
+        .map_err(|err| scope_err(input.local_id, format!("scope_json 序列化失败: {err}")))?;
+
+    let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    conn.execute(
+        "UPDATE task_tasks SET scope_json = ?1, task_status = ?2, updated_at = ?3 WHERE id = ?4 AND project_key = ?5",
+        params![
+            merged_scope_json,
+            TaskStatus::Pending.as_str(),
+            now,
+            task_id,
+            input.project_key
+        ],
+    )?;
+
+    TaskRecordRepo::new(conn, clock).append(&AuditAppend {
+        task_id: &task_id,
+        verb: "expand-scope",
+        from_status: Some(TaskStatus::Blocked.as_str()),
+        to_status: Some(TaskStatus::Pending.as_str()),
+        note: (!input.reason.trim().is_empty()).then_some(input.reason),
+        payload_json: Some(&merged_scope_json),
+        dispatch_digest: None,
+        loop_sourced: false,
+        actor: AuditActor::Core,
+        session_id: input.session_id,
+    })?;
+
+    Ok(ExpandScopeOutcome {
+        task_id,
+        local_id: input.local_id.to_owned(),
+        merged_scope_json,
+        added_count,
+    })
+}
+
+fn scope_err(local_id: &str, detail: impl Into<String>) -> TaskError {
+    TaskError::UpdateFieldInvalid {
+        task_id: local_id.to_owned(),
+        code: "ERR_SCOPE_INVALID",
+        detail: detail.into(),
+    }
+}
+
+fn assert_expand_scope_transition() -> Result<(), TaskError> {
+    if !machines()
+        .program()
+        .can_transition(TaskStatus::Blocked, TaskStatus::Pending)
+    {
+        return Err(TaskError::InvalidTransition {
+            from: TaskStatus::Blocked.as_str().to_owned(),
+            to: TaskStatus::Pending.as_str().to_owned(),
+            face: "program",
+        });
+    }
+    if !machines().is_action_allowed(
+        TaskStatus::Blocked,
+        TaskStatus::Pending,
+        TaskAction::UnblockTask,
+    ) {
+        return Err(TaskError::ActionNotAllowed {
+            action: TaskAction::UnblockTask.as_str().to_owned(),
+            from: TaskStatus::Blocked.as_str().to_owned(),
+            to: TaskStatus::Pending.as_str().to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_scope_delta(local_id: &str, delta: &ScopeDelta) -> Result<(), TaskError> {
+    if delta.created.is_empty() && delta.modified.is_empty() && delta.removed.is_empty() {
+        return Err(scope_err(local_id, "scope_add 须至少包含一条路径"));
+    }
+    let mut seen: HashMap<&str, &str> = HashMap::new();
+    for (key, list) in [
+        ("created", &delta.created),
+        ("modified", &delta.modified),
+        ("removed", &delta.removed),
+    ] {
+        for path in list {
+            validate_scope_path(path)
+                .map_err(|detail| scope_err(local_id, format!("scope_add.{key} {detail}")))?;
+            if let Some(&prev_key) = seen.get(path.as_str())
+                && prev_key != key
+            {
+                return Err(scope_err(
+                    local_id,
+                    format!("路径 '{path}' 在 scope_add 跨数组重复 ({prev_key} / {key})"),
+                ));
+            }
+            seen.insert(path.as_str(), key);
+        }
+    }
+    Ok(())
+}
+
+fn merge_scope_delta(
+    local_id: &str,
+    existing: &ScopeDelta,
+    delta: &ScopeDelta,
+) -> Result<(ScopeDelta, usize), TaskError> {
+    let mut existing_map: HashMap<&str, &str> = HashMap::new();
+    for (key, list) in [
+        ("created", &existing.created),
+        ("modified", &existing.modified),
+        ("removed", &existing.removed),
+    ] {
+        for path in list {
+            existing_map.insert(path.as_str(), key);
+        }
+    }
+    for (key, list) in [
+        ("created", &delta.created),
+        ("modified", &delta.modified),
+        ("removed", &delta.removed),
+    ] {
+        for path in list {
+            if let Some(&prev_key) = existing_map.get(path.as_str())
+                && prev_key != key
+            {
+                return Err(scope_err(
+                    local_id,
+                    format!("路径 '{path}' 与既有 scope.{prev_key} 跨数组冲突"),
+                ));
+            }
+        }
+    }
+
+    let (created, added_created) = merge_scope_array(&existing.created, &delta.created);
+    let (modified, added_modified) = merge_scope_array(&existing.modified, &delta.modified);
+    let (removed, added_removed) = merge_scope_array(&existing.removed, &delta.removed);
+    Ok((
+        ScopeDelta {
+            created,
+            modified,
+            removed,
+        },
+        added_created + added_modified + added_removed,
+    ))
+}
+
+fn merge_scope_array(existing: &[String], additions: &[String]) -> (Vec<String>, usize) {
+    let mut merged = Vec::with_capacity(existing.len() + additions.len());
+    let mut seen = HashSet::with_capacity(existing.len() + additions.len());
+    for path in existing {
+        if seen.insert(path.clone()) {
+            merged.push(path.clone());
+        }
+    }
+    let mut added = 0;
+    for path in additions {
+        if seen.insert(path.clone()) {
+            merged.push(path.clone());
+            added += 1;
+        }
+    }
+    (merged, added)
 }

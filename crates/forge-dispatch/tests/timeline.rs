@@ -527,11 +527,7 @@ fn open_shared_wiring_keeps_studio_domain_anchor() {
             "SELECT version FROM schema_meta WHERE domain = '{STUDIO_DOMAIN}' ORDER BY version"
         ),
     );
-    assert_eq!(
-        versions,
-        [1, 2, 3],
-        "studio 域版本链 v1→v3（v2 = timeline 取证索引）"
-    );
+    assert_eq!(versions, [1, 2, 3], "studio 域版本链 v1→v2→v3");
 }
 
 /// 索引取证：两 SQL 源查询里 dispatch_events 分支必须命中 v2 timeline 索引、

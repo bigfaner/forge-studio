@@ -26,8 +26,14 @@ pub enum DispatchError {
     ReasonRequired,
     #[error("容器 slug 非法：{0}")]
     SlugInvalid(String),
+    #[error("重排清单与当前编排链节点集合不一致")]
+    ScheduleReorderMismatch,
+    #[error("容器 `{slug}` 已在活跃执行队列 `{chain_id}` 中，禁止跨队列重复编组")]
+    ScheduleSlugConflict { slug: String, chain_id: String },
+    #[error("当前项目存在多条活跃执行队列，请显式指定 chain_id：{active_chains}")]
+    ScheduleAmbiguous { active_chains: String },
     #[error(
-        "越权处置动作——{0}（封闭四动作枚举 add-fix/wait-external/escalate/split-remainder 之外）"
+        "越权处置动作——{0}（封闭五动作枚举 add-fix/expand-scope/wait-external/escalate/split-remainder 之外）"
     )]
     TriageActionInvalid(String),
     #[error("处置决策/报告不合格——{0}")]
@@ -66,6 +72,9 @@ impl DispatchError {
             Self::ScheduleClosed => "ERR_SCHEDULE_CLOSED",
             Self::ReasonRequired => "ERR_REASON_REQUIRED",
             Self::SlugInvalid(_) => "ERR_CONTAINER_SLUG_INVALID",
+            Self::ScheduleReorderMismatch => "ERR_SCHEDULE_REORDER_MISMATCH",
+            Self::ScheduleSlugConflict { .. } => "ERR_SCHEDULE_SLUG_CONFLICT",
+            Self::ScheduleAmbiguous { .. } => "ERR_SCHEDULE_AMBIGUOUS",
             Self::TriageActionInvalid(_) => "ERR_TRIAGE_ACTION_INVALID",
             Self::TriageDecisionInvalid(_) => "ERR_TRIAGE_REPORT_INVALID",
             Self::TriageSessionMismatch => "ERR_TRIAGE_SESSION_MISMATCH",

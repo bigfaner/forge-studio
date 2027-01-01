@@ -91,6 +91,7 @@ pub enum Action {
     ToggleRightPanel,
     Save,
     Find,
+    Refresh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +164,7 @@ pub fn forward_binding(platform: Platform) -> KeyBinding {
 }
 
 #[must_use]
-pub fn secondary_bindings(platform: Platform) -> [KeyBinding; 5] {
+pub fn secondary_bindings(platform: Platform) -> [KeyBinding; 6] {
     [
         KeyBinding {
             action: Action::CommandPalette,
@@ -190,6 +191,11 @@ pub fn secondary_bindings(platform: Platform) -> [KeyBinding; 5] {
             key: "f",
             modifiers: Modifiers::secondary(platform),
         },
+        KeyBinding {
+            action: Action::Refresh,
+            key: "r",
+            modifiers: Modifiers::secondary(platform),
+        },
     ]
 }
 
@@ -204,6 +210,7 @@ pub fn bindings(platform: Platform) -> Vec<KeyBinding> {
         secondary[2],
         secondary[3],
         secondary[4],
+        secondary[5],
     ]
 }
 
@@ -298,7 +305,7 @@ mod tests {
             .iter()
             .map(|b| b.label(Platform::Macos))
             .collect();
-        assert_eq!(labels, ["⌘[", "⌘]", "⌘K", "⌘B", "⌘⇧B", "⌘S", "⌘F"]);
+        assert_eq!(labels, ["⌘[", "⌘]", "⌘K", "⌘B", "⌘⇧B", "⌘S", "⌘F", "⌘R"]);
         let labels: Vec<_> = bindings(Platform::WindowsOrLinux)
             .iter()
             .map(|b| b.label(Platform::WindowsOrLinux))
@@ -312,7 +319,8 @@ mod tests {
                 "Ctrl+B",
                 "Ctrl+Shift+B",
                 "Ctrl+S",
-                "Ctrl+F"
+                "Ctrl+F",
+                "Ctrl+R"
             ]
         );
     }

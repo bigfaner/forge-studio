@@ -94,6 +94,7 @@ fn claim_step_at(shared: &forge_db::SharedConn, clock: &FixedClock) -> ClaimRece
             project_key: PROJECT_KEY,
             slug: SLUG,
             session_id: SESSION,
+            worktree: None,
         },
     )
     .expect("claim step")
@@ -902,4 +903,339 @@ fn submit_from_a_foreign_session_is_rejected() {
     .expect_err("foreign session rejected");
     drop(guard);
     assert_eq!(error.code(), "ERR_TRIAGE_SESSION_MISMATCH", "{error}");
+}
+
+#[cfg(test)]
+fn setup_scoped_blocked_task(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    title: &str,
+    scope_json: &str,
+) -> forge_task::add::AddTaskResult {
+    let guard = lock(shared);
+    let added = forge_task::add::add_task(
+        &guard,
+        clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title,
+            brief: Some("简报"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: Some(scope_json),
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add task");
+    drop(guard);
+    assert!(matches!(
+        claim_step_at(shared, clock),
+        ClaimReceipt::Claimed(_)
+    ));
+    let guard = lock(shared);
+    transition_programmatic(
+        &guard,
+        clock,
+        &TransitionInput {
+            project_key: PROJECT_KEY,
+            task_id: &added.task_id,
+            to_status: TaskStatus::Blocked,
+            reason: "scope-mismatch",
+        },
+        TaskAction::SubmitTask,
+    )
+    .expect("block");
+    added
+}
+
+#[cfg(test)]
+fn assert_expand_scope_rejected(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    task_id: &str,
+    local_id: &str,
+    label: &str,
+    delta: forge_task::update::ScopeDelta,
+    expected_code: &str,
+) {
+    assert!(matches!(
+        claim_step_at(shared, clock),
+        ClaimReceipt::TriageRequired(_)
+    ));
+    let mut guard = lock(shared);
+    let records_before: i64 = guard
+        .query_row(
+            "SELECT COUNT(*) FROM task_records WHERE task_id = ?1",
+            rusqlite::params![task_id],
+            |row| row.get(0),
+        )
+        .expect("records before");
+    let err = submit_decision(
+        &mut guard,
+        clock,
+        &SubmitTriageInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            local_id,
+            session_id: SESSION,
+            decision: &RawTriageDecision {
+                action: Some(TriageAction::ExpandScope.as_str().to_owned()),
+                scope_add: Some(delta),
+                ..RawTriageDecision::default()
+            },
+            report: "尝试扩域",
+        },
+    )
+    .expect_err(label);
+    assert_eq!(err.code(), expected_code, "{label}: {err}");
+
+    let records_after: i64 = guard
+        .query_row(
+            "SELECT COUNT(*) FROM task_records WHERE task_id = ?1",
+            rusqlite::params![task_id],
+            |row| row.get(0),
+        )
+        .expect("records after");
+    assert_eq!(
+        records_before, records_after,
+        "{label}: task_records 零写入"
+    );
+
+    let status: String = guard
+        .query_row(
+            "SELECT task_status FROM task_tasks WHERE id = ?1",
+            rusqlite::params![task_id],
+            |row| row.get(0),
+        )
+        .expect("status");
+    assert_eq!(status, "blocked", "{label}: task_tasks 状态不变");
+
+    let submitted_payload: String = guard
+        .query_row(
+            "SELECT payload_json FROM dispatch_events WHERE stream = 'triage' AND event_type = 'triage.submitted' ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("submitted payload");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&submitted_payload).expect("parse submitted");
+    assert_eq!(parsed["outcome"], "report_invalid", "{label}");
+    assert_eq!(parsed["counted"], true, "{label}");
+    assert_eq!(parsed["cached"], false, "{label}: 不得缓存重放");
+}
+
+#[test]
+fn expand_scope_merges_paths_restores_pending_and_skips_fix_card() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = setup_scoped_blocked_task(
+        &shared,
+        &clock,
+        "扩域源任务",
+        r#"{"created":[],"modified":["src/a.rs"],"removed":[]}"#,
+    );
+    assert!(matches!(
+        claim_step_at(&shared, &clock),
+        ClaimReceipt::TriageRequired(_)
+    ));
+
+    let mut guard = lock(&shared);
+    let applied = submit_decision(
+        &mut guard,
+        &clock,
+        &SubmitTriageInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            local_id: &task.local_id,
+            session_id: SESSION,
+            decision: &RawTriageDecision {
+                action: Some(TriageAction::ExpandScope.as_str().to_owned()),
+                scope_add: Some(forge_task::update::ScopeDelta {
+                    created: vec!["src/new.rs".to_owned()],
+                    modified: vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+                    removed: Vec::new(),
+                }),
+                ..RawTriageDecision::default()
+            },
+            report: "漏列 src/new.rs 与 src/b.rs",
+        },
+    )
+    .expect("expand-scope applied");
+    let TriageApplied::ExpandScope {
+        added_count,
+        merged_scope_json,
+    } = applied
+    else {
+        panic!("expected ExpandScope, got {applied:?}");
+    };
+    assert_eq!(added_count, 2);
+    assert!(merged_scope_json.contains("src/new.rs"));
+    assert!(merged_scope_json.contains("src/b.rs"));
+
+    let (status, scope_json): (String, Option<String>) = guard
+        .query_row(
+            "SELECT task_status, scope_json FROM task_tasks WHERE id = ?1",
+            rusqlite::params![task.task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("query task");
+    assert_eq!(status, "pending");
+    let parsed_scope: forge_task::update::ScopeDelta =
+        serde_json::from_str(scope_json.as_deref().expect("scope_json")).expect("parse scope");
+    assert_eq!(parsed_scope.created, vec!["src/new.rs"]);
+    assert_eq!(parsed_scope.modified, vec!["src/a.rs", "src/b.rs"]);
+
+    let task_count: i64 = guard
+        .query_row(
+            "SELECT COUNT(*) FROM task_tasks WHERE project_key = ?1 AND slug = ?2",
+            rusqlite::params![PROJECT_KEY, SLUG],
+            |row| row.get(0),
+        )
+        .expect("count tasks");
+    assert_eq!(task_count, 1, "expand-scope 不得派生 fix-* 卡");
+
+    let progress_payload: String = guard
+        .query_row(
+            "SELECT payload_json FROM dispatch_events WHERE stream = 'progress' ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("progress payload");
+    let progress_val: serde_json::Value =
+        serde_json::from_str(&progress_payload).expect("parse progress");
+    assert_eq!(progress_val["verb"], "blocked/scope-expanded");
+    assert_eq!(progress_val["status"], "pending");
+}
+
+#[test]
+fn expand_scope_rejects_invalid_and_cross_array_conflicts_without_cache() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task1 = setup_scoped_blocked_task(
+        &shared,
+        &clock,
+        "扩域校验任务1",
+        r#"{"created":[],"modified":["src/existing.rs"],"removed":[]}"#,
+    );
+    for (label, delta, expected_code) in [
+        (
+            "empty",
+            forge_task::update::ScopeDelta::default(),
+            "ERR_TRIAGE_REPORT_INVALID",
+        ),
+        (
+            "absolute",
+            forge_task::update::ScopeDelta {
+                modified: vec!["/etc/passwd".to_owned()],
+                ..Default::default()
+            },
+            "ERR_TRIAGE_REPORT_INVALID",
+        ),
+        (
+            "traversal",
+            forge_task::update::ScopeDelta {
+                modified: vec!["../outside.rs".to_owned()],
+                ..Default::default()
+            },
+            "ERR_TRIAGE_REPORT_INVALID",
+        ),
+    ] {
+        assert_expand_scope_rejected(
+            &shared,
+            &clock,
+            &task1.task_id,
+            &task1.local_id,
+            label,
+            delta,
+            expected_code,
+        );
+    }
+
+    let root2 = tempfile::tempdir().expect("tempdir2");
+    let shared2 = open_forge_db(&root2.path().join("t2.db"));
+    let task2 = setup_scoped_blocked_task(
+        &shared2,
+        &clock,
+        "扩域校验任务2",
+        r#"{"created":[],"modified":["src/existing.rs"],"removed":[]}"#,
+    );
+    for (label, delta, expected_code) in [
+        (
+            "self-cross-array",
+            forge_task::update::ScopeDelta {
+                created: vec!["src/dup.rs".to_owned()],
+                modified: vec!["src/dup.rs".to_owned()],
+                ..Default::default()
+            },
+            "ERR_TRIAGE_REPORT_INVALID",
+        ),
+        (
+            "existing-cross-array",
+            forge_task::update::ScopeDelta {
+                created: vec!["src/existing.rs".to_owned()],
+                ..Default::default()
+            },
+            "ERR_SCOPE_INVALID",
+        ),
+    ] {
+        assert_expand_scope_rejected(
+            &shared2,
+            &clock,
+            &task2.task_id,
+            &task2.local_id,
+            label,
+            delta,
+            expected_code,
+        );
+    }
+}
+
+#[test]
+fn expand_scope_non_blocked_task_has_zero_writes() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let guard = lock(&shared);
+    let task = add(&guard, &clock, "非受阻任务", "简报");
+    drop(guard);
+    assert!(matches!(
+        claim_step_at(&shared, &clock),
+        ClaimReceipt::Claimed(_)
+    ));
+    let mut guard = lock(&shared);
+    let events_before: i64 = guard
+        .query_row("SELECT COUNT(*) FROM dispatch_events", [], |row| row.get(0))
+        .expect("events before");
+    let err = submit_decision(
+        &mut guard,
+        &clock,
+        &SubmitTriageInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            local_id: &task.local_id,
+            session_id: SESSION,
+            decision: &RawTriageDecision {
+                action: Some(TriageAction::ExpandScope.as_str().to_owned()),
+                scope_add: Some(forge_task::update::ScopeDelta {
+                    modified: vec!["src/x.rs".to_owned()],
+                    ..Default::default()
+                }),
+                ..RawTriageDecision::default()
+            },
+            report: "非 blocked 扩域",
+        },
+    )
+    .expect_err("non-blocked rejected");
+    let events_after: i64 = guard
+        .query_row("SELECT COUNT(*) FROM dispatch_events", [], |row| row.get(0))
+        .expect("events after");
+    assert_eq!(events_before, events_after, "全库零写入");
+    assert_eq!(err.code(), "ERR_TRIAGE_NOT_PENDING");
 }

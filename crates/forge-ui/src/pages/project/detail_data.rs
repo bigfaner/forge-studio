@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use forge_dispatch::studio_read::{SpecDetailCard, SpecDetailInput, TaskCard};
+use forge_dispatch::studio_read::{SpecDetailCard, SpecDetailInput, Task};
 
 use crate::common::highlight::{EdgeStatus, Kinship, NodeId};
 use crate::common::widgets::PillVariant;
@@ -87,7 +87,7 @@ fn met_task_ids(card: &SpecDetailCard) -> HashSet<String> {
 
 /// KPI 过滤投影：同一份任务缓存上的过滤（None = 全部任务），不重读库。
 #[must_use]
-pub fn filtered_tasks(filter: Option<KpiKind>, card: &SpecDetailCard) -> Vec<TaskCard> {
+pub fn filtered_tasks(filter: Option<KpiKind>, card: &SpecDetailCard) -> Vec<Task> {
     match filter {
         None => card.tasks.clone(),
         Some(kind) => {
@@ -113,8 +113,8 @@ pub fn filtered_tasks(filter: Option<KpiKind>, card: &SpecDetailCard) -> Vec<Tas
 /// 泳道四列投影（ui-usage §3.4）：列序 0 待办 / 1 进行中 / 2 阻塞与中断 / 3 已完成；
 /// pending 归待办，其余状态（suspended / skipped 等）也归待办。
 #[must_use]
-pub fn swimlane_columns(tasks: &[TaskCard]) -> [Vec<TaskCard>; 4] {
-    let mut lanes: [Vec<TaskCard>; 4] = Default::default();
+pub fn swimlane_columns(tasks: &[Task]) -> [Vec<Task>; 4] {
+    let mut lanes: [Vec<Task>; 4] = Default::default();
     for task in tasks {
         let lane = match task.status.as_str() {
             "in_progress" => 1,
@@ -187,7 +187,7 @@ fn task_meta(expert: Option<&str>, commit: Option<&str>) -> Option<String> {
 /// 一条 AC 对每个命中任务一条边（任务不在投影内的边不画）；任务的 Kinship
 /// 父 = 首个命中它的 AC。`tasks` 传 KPI 过滤后的任务集即得筛选态连线面。
 #[must_use]
-pub fn ac_link_wire(card: &SpecDetailCard, tasks: &[TaskCard]) -> AcLinkWire {
+pub fn ac_link_wire(card: &SpecDetailCard, tasks: &[Task]) -> AcLinkWire {
     let mut next_id: NodeId = 0;
     let mut model = WireModel::default();
     let mut kin_map = HashMap::new();
@@ -272,7 +272,7 @@ pub fn ac_link_wire(card: &SpecDetailCard, tasks: &[TaskCard]) -> AcLinkWire {
 }
 
 /// DAG 读面模型（ui-usage §3.3）：节点 = 任务卡（id + 状态 pill / 标题 /
-/// 专家 · 提交），边 = 前置（`TaskCard.deps`）→ 后继。
+/// 专家 · 提交），边 = 前置（`Task.deps`）→ 后继。
 #[derive(Clone, Debug, Default)]
 pub struct DagWire {
     pub model: WireModel,
@@ -297,7 +297,7 @@ pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
 }
 
 #[must_use]
-pub fn dag_task_wire_for(card: &SpecDetailCard, tasks: &[TaskCard]) -> DagWire {
+pub fn dag_task_wire_for(card: &SpecDetailCard, tasks: &[Task]) -> DagWire {
     let mut commit_by_task: HashMap<&str, &str> = HashMap::new();
     for reference in card
         .goals
@@ -363,8 +363,8 @@ pub fn dag_task_wire_for(card: &SpecDetailCard, tasks: &[TaskCard]) -> DagWire {
 /// (view, kpi_filter) 键下的视图投影：过滤任务集、泳道四列、DAG 与 AC 连线读面模型。
 #[derive(Clone, Debug)]
 pub struct ViewProjection {
-    pub tasks: Vec<TaskCard>,
-    pub swimlane: [Vec<TaskCard>; 4],
+    pub tasks: Vec<Task>,
+    pub swimlane: [Vec<Task>; 4],
     pub dag: DagWire,
     pub aclink: AcLinkWire,
 }
@@ -425,8 +425,8 @@ mod tests {
 
     use super::*;
 
-    fn task(id: &str, status: &str) -> TaskCard {
-        TaskCard {
+    fn task(id: &str, status: &str) -> Task {
+        Task {
             id: id.to_owned(),
             slug: "sd".to_owned(),
             local_id: id.to_owned(),
@@ -459,7 +459,7 @@ mod tests {
     }
 
     fn fixture(
-        tasks: &[TaskCard],
+        tasks: &[Task],
         acs: &[AcEvidence],
         roadmap: Option<&str>,
         milestone: Option<&str>,
@@ -486,6 +486,7 @@ mod tests {
                 title: "G1".to_owned(),
                 acs: acs.to_vec(),
             }],
+            standalone_evidence: Vec::new(),
             tasks: tasks.to_vec(),
             bugs: Vec::new(),
             history: Vec::new(),
@@ -675,7 +676,7 @@ mod tests {
     }
 
     mod ac_link {
-        use forge_dispatch::studio_read::{AcTaskRef, GoalNode, SpecDetailCard, TaskCard};
+        use forge_dispatch::studio_read::{AcTaskRef, GoalNode, SpecDetailCard, Task};
 
         use super::super::{AcLinkWire, KpiKind, ac_link_wire, filtered_tasks};
         use super::{fixture, task};
@@ -683,8 +684,8 @@ mod tests {
         use crate::common::widgets::PillVariant;
         use crate::common::wire::WireNodeKind;
 
-        fn expert_task(id: &str, status: &str, expert: Option<&str>) -> TaskCard {
-            TaskCard {
+        fn expert_task(id: &str, status: &str, expert: Option<&str>) -> Task {
+            Task {
                 expert: expert.map(str::to_owned),
                 ..task(id, status)
             }
@@ -915,16 +916,16 @@ mod tests {
         use super::super::{DagWire, dag_task_wire};
         use super::{fixture, task};
         use crate::common::wire::WireNodeKind;
-        use forge_dispatch::studio_read::TaskCard;
+        use forge_dispatch::studio_read::Task;
 
-        fn dep_task(id: &str, status: &str, deps: &[&str]) -> TaskCard {
-            TaskCard {
+        fn dep_task(id: &str, status: &str, deps: &[&str]) -> Task {
+            Task {
                 deps: deps.iter().map(|dep| (*dep).to_owned()).collect(),
                 ..task(id, status)
             }
         }
 
-        fn diamond_card() -> Vec<TaskCard> {
+        fn diamond_card() -> Vec<Task> {
             vec![
                 dep_task("a", "completed", &[]),
                 dep_task("b", "completed", &["a"]),

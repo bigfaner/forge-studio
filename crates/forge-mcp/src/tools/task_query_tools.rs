@@ -312,7 +312,7 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
             return Ok((
                 stats,
                 None,
-                forge_dispatch::schedule::ScheduleState::default(),
+                forge_dispatch::schedule::MultiScheduleState::default(),
                 run_status,
             ));
         }
@@ -331,10 +331,10 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
         let chain_events = log
             .list_by_scope(&project_key, forge_dispatch::events::Stream::Schedule, None)
             .map_err(from_dispatch)?;
-        let chain = forge_dispatch::schedule::fold(&chain_events);
-        Ok((stats, container, chain, None))
+        let schedules = forge_dispatch::schedule::fold_schedules(&chain_events);
+        Ok((stats, container, schedules, None))
     })?;
-    let (stats, container, chain, kernel_run_status) = snapshot;
+    let (stats, container, schedules, kernel_run_status) = snapshot;
     let pending = stats.by_status.get("pending").copied().unwrap_or(0);
     let mut json_line = json!({
         "total": stats.total,
@@ -366,12 +366,26 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
             "openEscalations": container.escalations.len(),
         });
     }
-    if chain.chain_id.is_some() {
-        json_line["schedule"] = json!({
-            "open": chain.open,
-            "slugs": chain.slugs,
-            "done": chain.done,
-        });
+    if !schedules.open.is_empty() {
+        json_line["schedules"] = json!(
+            schedules
+                .open
+                .iter()
+                .map(|chain| json!({
+                    "chainId": chain.chain_id,
+                    "slugs": chain.slugs,
+                    "done": chain.done,
+                }))
+                .collect::<Vec<_>>()
+        );
+        if let [only] = schedules.open.as_slice() {
+            json_line["schedule"] = json!({
+                "open": true,
+                "chainId": only.chain_id,
+                "slugs": only.slugs,
+                "done": only.done,
+            });
+        }
     }
     let mut lines = vec![
         format!("json: {json_line}"),
@@ -440,8 +454,14 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
         let count = stats.by_status.get(status.as_str()).copied().unwrap_or(0);
         lines.push(format!("- {}: {}", status.as_str(), count));
     }
-    if include_loop_status && chain.chain_id.is_some() {
-        lines.push(format!("- 编排链：{}", chain_line(&chain)));
+    if include_loop_status {
+        for active in &schedules.open {
+            lines.push(format!(
+                "- 编排链：{}（{}）",
+                active_chain_line(active),
+                active.chain_id
+            ));
+        }
     }
     let suggestion = if pending > 0 {
         Some(format!(
@@ -583,9 +603,9 @@ fn attempt_flags(
     flags
 }
 
-fn chain_line(chain: &forge_dispatch::schedule::ScheduleState) -> String {
-    let head = forge_dispatch::schedule::chain_head_of(chain);
-    let nodes = chain
+fn active_chain_line(chain: &forge_dispatch::schedule::ActiveSchedule) -> String {
+    let head = forge_dispatch::schedule::active_head_of(chain);
+    chain
         .slugs
         .iter()
         .map(|slug| {
@@ -599,12 +619,7 @@ fn chain_line(chain: &forge_dispatch::schedule::ScheduleState) -> String {
             format!("{slug}{marker}")
         })
         .collect::<Vec<_>>()
-        .join(" → ");
-    if chain.open {
-        nodes
-    } else {
-        format!("{nodes}（已关闭）")
-    }
+        .join(" → ")
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -657,4 +672,147 @@ pub struct TaskStatsArgs {
     #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use chrono::{DateTime, Utc};
+    use forge_dispatch::schedule::ScheduleLog;
+    use forge_infra::ports::{Canonicalize, Clock, CommandRunner, EnvProbe, RunError, RunOutput};
+
+    use super::{TaskStatsArgs, handle_task_stats};
+    use crate::db::BlockingDb;
+    use crate::server::{ServerCtx, ServerDeps};
+    use crate::tools::claim_tools::{ExpertProbe, ProbeContext};
+
+    struct FixedClock(DateTime<Utc>);
+    impl Clock for FixedClock {
+        fn now(&self) -> DateTime<Utc> {
+            self.0
+        }
+    }
+
+    struct TestEnv(PathBuf);
+    impl EnvProbe for TestEnv {
+        fn env_var(&self, _name: &str) -> Option<String> {
+            None
+        }
+        fn path_exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+        fn cwd(&self) -> PathBuf {
+            self.0.clone()
+        }
+    }
+
+    struct PassCanonicalize;
+    impl Canonicalize for PassCanonicalize {
+        fn canonical(&self, path: &Path) -> std::io::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
+    }
+
+    struct NoopRunner;
+    impl CommandRunner for NoopRunner {
+        fn run(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _cwd: Option<&Path>,
+        ) -> Result<RunOutput, RunError> {
+            Ok(RunOutput {
+                code: 1,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    struct AlwaysExpert;
+    impl ExpertProbe for AlwaysExpert {
+        fn is_installed(&self, _expert: &str, _ctx: &ProbeContext<'_>) -> bool {
+            true
+        }
+    }
+
+    fn test_ctx(root: &Path) -> (ServerCtx, Arc<dyn Clock>, String) {
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(
+            DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+                .expect("timestamp")
+                .with_timezone(&Utc),
+        ));
+        let shared = forge_compose::open_forge_db(root, clock.as_ref()).expect("open db");
+        let service = forge_spec::service::SpecService::from_shared(shared);
+        let deps = ServerDeps {
+            expert_probe: Arc::new(AlwaysExpert),
+            probe: Arc::new(TestEnv(root.to_path_buf())),
+            canonicalize: Arc::new(PassCanonicalize),
+            runner: Arc::new(NoopRunner),
+            clock: Arc::clone(&clock),
+        };
+        let ctx = ServerCtx::new(deps, BlockingDb::new(service));
+        let project_path = root.to_string_lossy().into_owned();
+        (ctx, clock, project_path)
+    }
+
+    #[tokio::test]
+    async fn task_stats_include_loop_status_lists_all_active_parallel_chains() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ctx, clock, project_path) = test_ctx(dir.path());
+        let project_key = ctx
+            .resolver
+            .resolve(Some(&project_path))
+            .expect("resolve")
+            .project_key;
+
+        let empty_receipt = handle_task_stats(
+            &ctx,
+            TaskStatsArgs {
+                slug: None,
+                include_loop_status: Some(true),
+                project_path: Some(project_path.clone()),
+            },
+        )
+        .await
+        .expect("task_stats empty");
+        assert!(!empty_receipt.contains("- 编排链："), "{empty_receipt}");
+
+        let (c1, c2) = {
+            let conn = ctx.task_conn.lock().expect("lock");
+            let log = ScheduleLog::new(&conn, clock.as_ref());
+            let c1 = log
+                .create_chain(&project_key, &["alpha".to_owned(), "beta".to_owned()])
+                .expect("c1");
+            log.mark_node_done(&project_key, "alpha").expect("done");
+            let c2 = log
+                .create_chain(&project_key, &["gamma".to_owned(), "delta".to_owned()])
+                .expect("c2");
+            (c1.chain_id, c2.chain_id)
+        };
+
+        let multi_receipt = handle_task_stats(
+            &ctx,
+            TaskStatsArgs {
+                slug: None,
+                include_loop_status: Some(true),
+                project_path: Some(project_path),
+            },
+        )
+        .await
+        .expect("task_stats multi");
+        assert!(
+            multi_receipt.contains(&format!(
+                "- 编排链：alpha [已完成] → beta [当前链头]（{c1}）"
+            )),
+            "{multi_receipt}"
+        );
+        assert!(
+            multi_receipt.contains(&format!("- 编排链：gamma [当前链头] → delta（{c2}）")),
+            "{multi_receipt}"
+        );
+        assert!(multi_receipt.contains("\"schedules\""), "{multi_receipt}");
+    }
 }

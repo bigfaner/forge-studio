@@ -38,6 +38,7 @@ scenario_modules!(
     transition_dialog,
     tree_rail,
     overview,
+    schedule,
     spec_detail,
     ledger,
     three_state,
