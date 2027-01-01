@@ -8,8 +8,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, SharedString, Window, point, px};
 
 use super::support::{
-    filter_tab_present, pick_agent, rendered_entry_names, rendered_row_ix, scenario, scenarios_on,
-    texts,
+    FILTER_BAR, click, filter_tab_present, filter_tab_text, observed, pick_agent,
+    rendered_entry_names, rendered_row_ix, scenario, scenarios_on, texts,
 };
 use crate::harness::{Anchor, Scenario, Step, settle_when};
 
@@ -17,6 +17,7 @@ const PI_SKILLS: [&str; 2] = ["grilling", "to-tasks"];
 const PI_EXPERTS: [&str; 2] = ["ui-craftsman", "forge-worker"];
 const OC_SKILL: &str = "ext-oc-skill";
 const OC_EXPERT: &str = "ext-oc-agent";
+const OC_BUILTIN_ROWS: [&str; 6] = ["opencode", "report", "build", "explore", "general", "plan"];
 
 fn clear_agent_dirs() -> Step {
     Step::Act {
@@ -94,21 +95,29 @@ fn assert_entry_text(window: &Window, expected: &str) {
     assert!(
         texts(window).iter().any(|text| text.text() == expected),
         "应渲染行文本 {expected:?}，实际：{:?}",
-        texts(window).iter().map(|text| text.text().to_owned()).collect::<Vec<_>>()
+        texts(window)
+            .iter()
+            .map(|text| text.text().to_owned())
+            .collect::<Vec<_>>()
     );
 }
 
-fn assert_user_cell_installed(window: &Window, name: &str) {
+fn row_cell_text(window: &Window, name: &str, cell: &str) -> String {
     let ix = rendered_row_ix(window, name).unwrap_or_else(|| panic!("行 {name} 应已渲染"));
-    let key = ElementId::Name(SharedString::from(format!("integration-row-{ix}-user-cell")));
-    let cell = texts(window)
+    let key = ElementId::Name(SharedString::from(format!("integration-row-{ix}-{cell}")));
+    texts(window)
         .into_iter()
         .find(|text| text.path().last() == Some(&key))
-        .map_or_default(|text| text.text().to_owned());
+        .map_or_default(|text| text.text().to_owned())
+}
+
+fn assert_user_cell_installed(window: &Window, name: &str) {
+    let cell = row_cell_text(window, name, "user-cell");
     assert!(
         cell.starts_with("用户级|") && cell.contains("|已安装|") && cell.contains(name),
         "{name} 用户级格应显示已安装与落点：{cell:?}"
     );
+    let ix = rendered_row_ix(window, name).expect("行号");
     assert!(
         window
             .try_find(ElementId::Name(SharedString::from(format!(
@@ -117,6 +126,43 @@ fn assert_user_cell_installed(window: &Window, name: &str) {
             .is_some_and(|element| element.visible()),
         "{name} 用户级落点路径应在场"
     );
+}
+
+fn assert_opencode_app_builtin(window: &Window) {
+    assert_eq!(
+        filter_tab_text(window, 3).as_deref(),
+        Some("OpenCode内置"),
+        "第四筛片标签随应用显示名"
+    );
+    assert!(
+        filter_tab_present(window, 3),
+        "有内置来源的应用应显示第四筛片"
+    );
+    assert_eq!(
+        observed(window, "integration-builtin-group-header").as_deref(),
+        Some("OpenCode内置 · 取证 2.7.0 · 2027-01-01"),
+        "内置组头带静态表取证版本与日期"
+    );
+    assert!(
+        observed(window, "integration-builtin-warning").is_none(),
+        "纯静态表探查不得产生警告行"
+    );
+    for skill in ["opencode", "report"] {
+        assert_entry_text(window, &format!("{skill}|技能 · 编译内置"));
+        assert_eq!(
+            row_cell_text(window, skill, "builtin-cell"),
+            "OpenCode内置|随应用|编译内置",
+            "编译内置技能行路径位显示编译内置"
+        );
+    }
+    for agent in ["build", "explore", "general", "plan"] {
+        assert_entry_text(window, &format!("{agent}|子代理 · 编译内置"));
+        assert_eq!(
+            row_cell_text(window, agent, "builtin-cell"),
+            "OpenCode内置|随应用|编译内置",
+            "编译内置子代理行路径位显示编译内置"
+        );
+    }
 }
 
 fn pi_scenario() -> Scenario {
@@ -193,20 +239,42 @@ fn opencode_scenario() -> Scenario {
                 at: Anchor::At(point(px(600.), px(500.))),
                 delta: point(px(0.), px(-3000.)),
             },
-            settle_when("外部技能行与外部子代理行滚入视口", |_, window, _| {
+            settle_when("外部行与静态表内置行滚入视口", |_, window, _| {
                 let rendered = rendered_entry_names(window);
-                [OC_SKILL, OC_EXPERT]
+                [OC_SKILL, OC_EXPERT, "opencode", "plan"]
                     .iter()
                     .all(|name| rendered.iter().any(|rendered| rendered == name))
             }),
             Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                assert_no_app_builtin(window, "OpenCode");
                 assert_entry_text(window, &format!("{OC_SKILL}|技能 · 外部"));
                 assert_entry_text(window, &format!("{OC_EXPERT}|专家 · 外部"));
                 assert_user_cell_installed(window, OC_SKILL);
                 assert_user_cell_installed(window, OC_EXPERT);
+                assert_opencode_app_builtin(window);
             })),
             Step::Snapshot("integration-opencode-rows"),
+            click(
+                "切到第四筛片",
+                Anchor::Segment {
+                    bar: FILTER_BAR,
+                    index: 3,
+                },
+            ),
+            settle_when("第四筛片下只剩静态表内置行", |_, window, _| {
+                let rendered = rendered_entry_names(window);
+                rendered.len() == OC_BUILTIN_ROWS.len()
+                    && rendered
+                        .iter()
+                        .zip(OC_BUILTIN_ROWS)
+                        .all(|(rendered, expected)| rendered == expected)
+            }),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert_opencode_app_builtin(window);
+                assert!(
+                    texts(window).iter().all(|text| !text.text().contains("外部")),
+                    "内置筛片下不渲染外部行"
+                );
+            })),
             clear_agent_dirs(),
         ])
         .collect(),
