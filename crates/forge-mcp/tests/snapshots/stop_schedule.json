@@ -1,5 +1,9 @@
 {
   "properties": {
+    "chain_id": {
+      "description": "Target active chain_id; optional when only one active chain exists, required when multiple active chains exist.",
+      "type": "string"
+    },
     "project_path": {
       "description": "Project root (abs path).",
       "type": "string"
