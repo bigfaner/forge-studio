@@ -12,6 +12,9 @@ use std::path::PathBuf;
 const ISOLATION_MARKER: &str = "FORGE_WALKTHROUGH_ISOLATED";
 const WALKTHROUGH_HOME_MARKER: &str = "FORGE_WALKTHROUGH_HOME";
 
+#[cfg(windows)]
+const CREATE_DEFAULT_ERROR_MODE: u32 = 0x0400_0000;
+
 #[cfg(test)]
 struct WallClock;
 
@@ -126,16 +129,23 @@ fn run_isolated() -> ! {
         &std::env::var_os("PATH").unwrap_or_default(),
     )))
     .expect("拼接替身 PATH");
-    let status = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    command
         .arg("--run")
         .env(ISOLATION_MARKER, "1")
         .env(WALKTHROUGH_HOME_MARKER, &temp_home)
         .env("FORGE_HOME", &temp_home)
         .env("USERPROFILE", &temp_home)
         .env("HOME", &temp_home)
-        .env("PATH", &path)
-        .status()
-        .expect("启动隔离走查子进程");
+        .env("PATH", &path);
+    // agent 宿主（pi / codex）的 shell 链带 SEM_FAILCRITICALERRORS，会压制子进程 CreateProcess 失败时的硬错误框
+    // 致「无系统弹框」假绿：隔离子进程不继承父进程 error mode，从系统默认值起跑。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(CREATE_DEFAULT_ERROR_MODE);
+    }
+    let status = command.status().expect("启动隔离走查子进程");
     if preset.is_none() {
         let _ = std::fs::remove_dir_all(&temp_home);
     }
