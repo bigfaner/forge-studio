@@ -35,6 +35,9 @@
 # 项目知识库（learn 技能机器管理区，本机数据落点）
 /.knowledge/
 
+# dsh 本地技能发现区（DSH 本地发现 rank 100 根）
+/.dsh/
+
 # SQLite 旁车文件与迁移快照、日志、操作系统杂项
 *.db-wal
 *.db-shm
